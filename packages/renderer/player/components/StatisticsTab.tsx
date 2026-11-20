@@ -54,26 +54,19 @@ import {
 import { supportsFeature } from '/@common/capabilities';
 import { host, isRemoteSession, port, version } from '/@common/remote';
 
-type SortKey =
-  | 'filename'
-  | 'starts'
-  | 'completed'
-  | 'confirmed'
-  | 'partial'
-  | 'unconfirmed'
-  | 'playedMs'
-  | 'errors'
-  | 'skipped';
-const columns: { key: SortKey; label: string }[] = [
+type SortKey = 'filename' | 'starts' | 'completed' | 'confirmed' | 'playedMs' | 'errors';
+const durationLabel = 'Общее время / Исправный вывод · чч:мм:сс';
+const columns: { key: SortKey; label: string; title?: string }[] = [
   { key: 'filename', label: 'Ролик' },
   { key: 'starts', label: 'Запуски' },
-  { key: 'completed', label: 'Источник завершён' },
+  { key: 'completed', label: 'Завершено' },
   { key: 'confirmed', label: 'Подтверждено' },
-  { key: 'partial', label: 'Частично' },
-  { key: 'unconfirmed', label: 'Не подтверждено' },
-  { key: 'playedMs', label: 'Время: общее / исправное' },
-  { key: 'errors', label: 'Ошибки' },
-  { key: 'skipped', label: 'Пропуски' },
+  { key: 'playedMs', label: 'Время', title: durationLabel },
+  {
+    key: 'errors',
+    label: 'Ошибки / Пропуски',
+    title: 'Сортировка по ошибкам, при равенстве — по пропускам',
+  },
 ];
 const dateLabel = (date: string) => date.split('-').reverse().join('.');
 const rangeLabel = (range: PlaybackStatisticsRange) =>
@@ -172,10 +165,11 @@ const StatisticsTab: React.FC = () => {
   const sortedRows = React.useMemo(
     () =>
       [...(data?.rows ?? [])].sort((a, b) => {
-        const comparison =
+        let comparison =
           sortKey === 'filename'
             ? a.filename.localeCompare(b.filename, 'ru')
             : a[sortKey] - b[sortKey];
+        if (sortKey === 'errors' && comparison === 0) comparison = a.skipped - b.skipped;
         return (descending ? -1 : 1) * comparison;
       }),
     [data?.rows, sortKey, descending],
@@ -352,12 +346,17 @@ const StatisticsTab: React.FC = () => {
               <Typography variant="h6" sx={{ fontVariantNumeric: 'tabular-nums', my: 0.5 }}>
                 {data.totals.confirmed} подтверждено
               </Typography>
-              <Typography variant="body2">
-                Частично: {data.totals.partial} · Не подтверждено: {data.totals.unconfirmed}
-              </Typography>
               <Typography variant="caption" color="text.secondary">
                 Завершено воспроизведений: {data.totals.completed} · Запусков: {data.totals.starts}
               </Typography>
+              <Box component="details">
+                <Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>
+                  Качество вывода
+                </Typography>
+                <Typography variant="body2">
+                  Частично: {data.totals.partial} · Не подтверждено: {data.totals.unconfirmed}
+                </Typography>
+              </Box>
             </Box>
             <Box>
               <Typography variant="subtitle2">Ошибки и пропуски</Typography>
@@ -440,6 +439,7 @@ const StatisticsTab: React.FC = () => {
                       <TableCell
                         key={column.key}
                         align={column.key === 'filename' ? 'left' : 'right'}
+                        title={column.title}
                         sx={{ whiteSpace: 'nowrap' }}
                       >
                         <TableSortLabel
@@ -470,17 +470,12 @@ const StatisticsTab: React.FC = () => {
                       <TableCell align="right">{row.starts}</TableCell>
                       <TableCell align="right">{row.completed}</TableCell>
                       <TableCell align="right">{row.confirmed}</TableCell>
-                      <TableCell align="right">{row.partial}</TableCell>
-                      <TableCell align="right">{row.unconfirmed}</TableCell>
-                      <TableCell
-                        align="right"
-                        sx={{ whiteSpace: 'nowrap' }}
-                        title="Общее время / Исправный вывод · чч:мм:сс"
-                      >
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }} title={durationLabel}>
                         {formatDurationPair(row.playedMs, row.successfulMs)}
                       </TableCell>
-                      <TableCell align="right">{row.errors}</TableCell>
-                      <TableCell align="right">{row.skipped}</TableCell>
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        {row.errors} / {row.skipped}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -544,6 +539,11 @@ const StatisticsTab: React.FC = () => {
       <Dialog open={!!selected} onClose={() => setSelected(null)} maxWidth="md" fullWidth>
         <DialogTitle>История: {selected?.filename}</DialogTitle>
         <DialogContent dividers>
+          {selected && (
+            <Typography variant="body2" sx={{ mb: 1 }}>
+              Частично: {selected.partial} · Не подтверждено: {selected.unconfirmed}
+            </Typography>
+          )}
           {history.isFetching && !historyData && <CircularProgress size={20} />}
           {history.isError && (
             <Alert

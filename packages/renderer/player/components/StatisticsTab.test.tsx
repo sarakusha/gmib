@@ -107,6 +107,51 @@ describe('StatisticsTab', () => {
     expect(html).not.toContain('Попыток с неполными данными');
   });
 
+  it('shows five content metrics and sorts the error pair by errors then skips', () => {
+    statisticsQuery.mockReturnValue({
+      currentData: {
+        ...data,
+        rows: [
+          { ...data.rows[0], errors: 3, skipped: 0 },
+          { ...metrics, mediaId: 'clip-2', filename: 'second.mp4', errors: 2, skipped: 2 },
+          { ...metrics, mediaId: 'clip-3', filename: 'third.mp4', errors: 3, skipped: 1 },
+        ],
+      },
+    });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      act(() => root.render(<StatisticsTab />));
+      const table = container.querySelector('table')!;
+      const headers = Array.from(table.querySelectorAll('thead th'));
+      expect(headers.map(cell => cell.textContent)).toEqual([
+        'Ролик',
+        'Запуски',
+        'Завершено',
+        'Подтверждено',
+        'Время',
+        'Ошибки / Пропуски',
+      ]);
+      const sortLabel = headers[5].querySelector<HTMLElement>('[role="button"]')!;
+      const pairs = () =>
+        Array.from(table.querySelectorAll('tbody td:last-child'), cell => cell.textContent);
+      act(() => sortLabel.click());
+      expect(pairs()).toEqual(['3 / 1', '3 / 0', '2 / 2']);
+      act(() => sortLabel.click());
+      expect(pairs()).toEqual(['2 / 2', '3 / 0', '3 / 1']);
+
+      const quality = container.querySelector('details');
+      expect(quality?.open).toBe(false);
+      const summary = quality?.querySelector('summary');
+      expect(summary?.textContent).toBe('Качество вывода');
+      act(() => summary?.click());
+      expect(quality?.open).toBe(true);
+      expect(quality?.textContent).toContain('Частично: 1 · Не подтверждено: 0');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it.each([
     { version: '5.6.5', isRemoteSession: true, durationBasis: 'wall-clock', expected: false },
     { version: '5.6.6', isRemoteSession: true, durationBasis: 'wall-clock', expected: true },
@@ -422,7 +467,9 @@ describe('StatisticsTab', () => {
     act(() => {
       row?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(document.body.textContent).toContain('выходы не настроены');
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Частично: 1 · Не подтверждено: 0');
+    expect(dialog?.textContent).toContain('выходы не настроены');
     act(() => root.unmount());
     container.remove();
   });
