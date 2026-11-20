@@ -458,7 +458,12 @@ const StatisticsTab: React.FC = () => {
                     <TableRow key={row.mediaId} hover>
                       <TableCell>
                         <Button
-                          sx={{ textTransform: 'none', textAlign: 'left' }}
+                          sx={{
+                            textTransform: 'none',
+                            textAlign: 'left',
+                            fontSize: 'caption.fontSize',
+                            overflowWrap: 'anywhere',
+                          }}
                           onClick={() => {
                             setSelected(row);
                             setOffset(0);
