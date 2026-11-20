@@ -135,12 +135,12 @@ describe('playback statistics', () => {
     expect(result.totals.skipped).toBe(0);
   });
 
-  it('splits midnight intervals, counts starts and ends at their own timestamps', async () => {
+  it('splits midnight durations and counts the completion on the start day', async () => {
     const events = successful('2026-10-07T23:59:55.000Z', '2026-10-08T00:00:05.000Z');
     const all = await aggregatePlaybackStatistics(events, query, now);
     expect(all.days.map(day => [day.date, day.starts, day.completed, day.successfulMs])).toEqual([
-      ['2026-10-07', 1, 0, 5000],
-      ['2026-10-08', 0, 1, 5000],
+      ['2026-10-07', 1, 1, 5000],
+      ['2026-10-08', 0, 0, 5000],
     ]);
     const lastDay = await aggregatePlaybackStatistics(
       events,
@@ -148,7 +148,7 @@ describe('playback statistics', () => {
       now,
     );
     expect(lastDay.totals.starts).toBe(0);
-    expect(lastDay.totals.completed).toBe(1);
+    expect(lastDay.totals.completed).toBe(0);
     expect(lastDay.totals.successfulMs).toBe(5000);
   });
 

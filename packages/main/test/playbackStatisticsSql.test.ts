@@ -143,8 +143,45 @@ describe('SQLite playback reports', () => {
         playedMs: 8000,
       }),
     );
-    await parity(records, { ...query, from: '2026-10-08', to: '2026-10-08' });
-    expect((await reader.statistics(query)).totals.playedMs).toBe(10000);
+    const startDay = { ...query, from: '2026-10-07', to: '2026-10-07' };
+    const endDay = { ...query, from: '2026-10-08', to: '2026-10-08' };
+    await append(records.slice(0, 1));
+    expect((await reader.statistics(startDay)).totals).toMatchObject({ starts: 1, completed: 0 });
+    await append(records.slice(1));
+
+    const startMetrics = {
+      starts: 1,
+      completed: 1,
+      confirmed: 1,
+      playedMs: 5000,
+      successfulMs: 5000,
+    };
+    const startReport = await reader.statistics(startDay);
+    expect(startReport.totals).toMatchObject(startMetrics);
+    expect(startReport.rows[0]).toMatchObject(startMetrics);
+    expect(startReport.days[0]).toMatchObject(startMetrics);
+    expect(startReport.outputs[0]).toMatchObject(startMetrics);
+    const endReport = await reader.statistics(endDay);
+    expect(endReport.totals).toMatchObject({
+      starts: 0,
+      completed: 0,
+      confirmed: 0,
+      playedMs: 5000,
+      successfulMs: 5000,
+    });
+    const week = await reader.statistics({ playerId: 1, preset: 'week' });
+    expect(week.totals).toMatchObject({ starts: 1, completed: 1, playedMs: 10000 });
+    expect(week.days.map(day => [day.date, day.completed])).toEqual([
+      ['2026-10-07', 1],
+      ['2026-10-08', 0],
+    ]);
+    expect((await reader.history({ ...startDay, mediaId: 'clip' })).entries[0]).toMatchObject({
+      timestamp: records[3].timestamp,
+      outcome: 'completed',
+      playedMs: 5000,
+    });
+    expect(startReport).toEqual(await aggregatePlaybackStatistics(records, startDay, now));
+    expect(endReport).toEqual(await aggregatePlaybackStatistics(records, endDay, now));
   });
   it('does not duplicate an event or infer completion after a restart', async () => {
     const records = successful();
@@ -178,32 +215,49 @@ describe('SQLite playback reports', () => {
       ],
     };
     const records = [
-      event(id, 'started', '2026-10-08T10:00:00.000Z', { output: { outputs: [screen, second] } }),
-      event(id, 'progress', '2026-10-08T10:00:10.000Z', {
-        segmentStartedAt: '2026-10-08T10:00:00.000Z',
+      event(id, 'started', '2026-10-07T23:59:55.000Z'),
+      event(id, 'progress', '2026-10-08T00:00:05.000Z', {
+        segmentStartedAt: '2026-10-07T23:59:55.000Z',
         playedMs: 10000,
         output: { outputs: [screen, second] },
       }),
-      event(id, 'completed', '2026-10-08T10:00:10.000Z', {
+      event(id, 'completed', '2026-10-08T00:00:05.000Z', {
         output: { outputs: [screen, second] },
         outputResult: partial,
       }),
     ];
     await parity(records);
+    const startDay = { ...query, from: '2026-10-07', to: '2026-10-07' };
+    const endDay = { ...query, from: '2026-10-08', to: '2026-10-08' };
+    expect((await reader.statistics(startDay)).totals).toMatchObject({ completed: 1, partial: 1 });
+    expect((await reader.statistics(startDay)).outputs[1]).toMatchObject({
+      id: second.id,
+      unconfirmed: 1,
+      reasons: [{ reason: 'hidden', count: 1 }],
+    });
+    expect((await reader.statistics(endDay)).outputs[1]).toMatchObject({
+      id: second.id,
+      completed: 0,
+      reasons: [],
+    });
     for (const outputId of [10, 20, 999]) {
-      expect(await reader.statistics({ ...query, outputId })).toEqual(
-        await aggregatePlaybackStatistics(records, { ...query, outputId }, now),
+      expect(await reader.statistics({ ...startDay, outputId })).toEqual(
+        await aggregatePlaybackStatistics(records, { ...startDay, outputId }, now),
       );
       expect(await reader.history({ ...query, mediaId: 'clip', outputId })).toEqual(
         await aggregatePlaybackHistory(records, { ...query, mediaId: 'clip', outputId }, now),
       );
     }
   });
-  it('counts a repeated metric only once in each selected period', async () => {
+  it('counts repeated completions only once and only in the launch period', async () => {
     const records = successful();
     records.push({ ...records[2], eventId: randomUUID(), timestamp: '2026-10-09T10:00:00.000Z' });
     await parity(records, { ...query, from: '2026-10-09', to: '2026-10-09' });
     expect((await reader.statistics(query)).totals.completed).toBe(1);
+    expect(
+      (await reader.statistics({ ...query, from: '2026-10-09', to: '2026-10-09' })).totals
+        .completed,
+    ).toBe(0);
   });
   it('does not invent observed time or success after the clock moves backwards', async () => {
     const records = successful();
@@ -549,13 +603,16 @@ it('keeps an output breakdown for a declared interval with only a later terminal
   const record = event(randomUUID(), 'completed', '2026-10-09T01:00:00.000Z', {
     startedAt: '2026-10-07T23:00:00.000Z',
   });
-  const part = { ...query, from: '2026-10-08', to: '2026-10-08' };
+  const part = { ...query, from: '2026-10-07', to: '2026-10-07' };
   await parity([record], part);
   const report = await reader.statistics(part);
   expect(report.outputs).toHaveLength(1);
   expect(report.outputs[0]).toMatchObject({
     id: screen.id,
-    playedMs: 86400000,
-    successfulMs: 86400000,
+    starts: 0,
+    completed: 1,
+    confirmed: 1,
+    playedMs: 3600000,
+    successfulMs: 3600000,
   });
 });

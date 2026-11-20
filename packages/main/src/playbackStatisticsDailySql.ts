@@ -5,21 +5,21 @@ days AS MATERIALIZED (
   SELECT json_extract(value,'$.date') AS date,json_extract(value,'$.from') AS lo,
     json_extract(value,'$.to') AS hi FROM json_each(?)
 ),
--- MIN каждого типа берётся из metric_times за весь выбранный период.
+-- metric_times задаёт день каждого счётчика, включая завершения по дню запуска.
 -- Группируем счётчики сразу: строк сегментов в этой ветке нет.
 daily_event_counts AS MATERIALIZED (
   SELECT d.date,
     SUM(m.starts_at>=d.lo AND m.starts_at<d.hi) AS starts,
-    SUM(m.completed_at>=d.lo AND m.completed_at<d.hi) AS completed,
+    SUM(m.completion_count_at>=d.lo AND m.completion_count_at<d.hi) AS completed,
     SUM(m.errors_at>=d.lo AND m.errors_at<d.hi) AS errors,
     SUM(m.skipped_at>=d.lo AND m.skipped_at<d.hi) AS skipped,
     SUM(m.interrupted_at>=d.lo AND m.interrupted_at<d.hi) AS interrupted,
-    SUM((m.completed_at>=d.lo AND m.completed_at<d.hi) AND a.status='confirmed') AS confirmed,
-    SUM((m.completed_at>=d.lo AND m.completed_at<d.hi) AND a.status='partial') AS partial,
-    SUM((m.completed_at>=d.lo AND m.completed_at<d.hi) AND a.status='unconfirmed') AS unconfirmed
+    SUM((m.completion_count_at>=d.lo AND m.completion_count_at<d.hi) AND a.status='confirmed') AS confirmed,
+    SUM((m.completion_count_at>=d.lo AND m.completion_count_at<d.hi) AND a.status='partial') AS partial,
+    SUM((m.completion_count_at>=d.lo AND m.completion_count_at<d.hi) AND a.status='unconfirmed') AS unconfirmed
   FROM days d JOIN attempt_metrics a ON a.scope='selected'
   JOIN metric_times m ON m.attempt_id=a.id
-  WHERE (m.starts_at>=d.lo AND m.starts_at<d.hi) OR (m.completed_at>=d.lo AND m.completed_at<d.hi)
+  WHERE (m.starts_at>=d.lo AND m.starts_at<d.hi) OR (m.completion_count_at>=d.lo AND m.completion_count_at<d.hi)
     OR (m.errors_at>=d.lo AND m.errors_at<d.hi) OR (m.skipped_at>=d.lo AND m.skipped_at<d.hi)
     OR (m.interrupted_at>=d.lo AND m.interrupted_at<d.hi)
   GROUP BY d.date

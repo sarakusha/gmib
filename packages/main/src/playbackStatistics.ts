@@ -245,26 +245,32 @@ export const aggregatePlaybackStatistics = async (
     return ms >= lower && ms <= upper && ms < period.to;
   };
   let processed = 0;
-  const relevantAttempts: PlaybackStatisticsEvent[][] = [];
+  const relevantAttempts: {
+    events: PlaybackStatisticsEvent[];
+    completion?: PlaybackStatisticsEvent;
+  }[] = [];
   for (const attempt of attempts) {
     if (++processed % 250 === 0) await yieldToLoop();
     const validEvents = attempt.events.filter(
       event => Date.parse(event.timestamp) <= now.getTime(),
     );
-    if (
-      !validEvents.length ||
-      (query.outputId !== undefined && !attemptOutputs(validEvents).has(query.outputId))
-    )
-      continue;
+    if (!validEvents.length) continue;
     const span = attemptInterval(validEvents);
+    const completion = validEvents.find(event => event.event === 'completed');
+    const completionAt =
+      completion && span.start <= Date.parse(completion.timestamp)
+        ? span.startedAt
+        : completion?.timestamp;
+    const countedCompletion = completionAt && inPeriod(completionAt) ? completion : undefined;
     const relevant = validEvents.filter(
       event =>
         inPeriod(event.timestamp) ||
         (event.event === 'progress' &&
           rangeOverlap(legacyInterval(event).start, legacyInterval(event).end, lower, upper) > 0),
     );
-    if (!relevant.length && !attemptOverlaps(span, lower, upper)) continue;
-    relevantAttempts.push(validEvents);
+    if (!relevant.length && !countedCompletion && !attemptOverlaps(span, lower, upper)) continue;
+    relevantAttempts.push({ events: validEvents, completion: countedCompletion });
+    if (query.outputId !== undefined && !attemptOutputs(validEvents).has(query.outputId)) continue;
     const attribution = validEvents[0];
     let row = rows.get(attribution.mediaId);
     if (!row) {
@@ -281,9 +287,14 @@ export const aggregatePlaybackStatistics = async (
     if (!terminal || (terminal.event === 'completed' && !span.valid))
       result.quality.incompleteAttempts += 1;
     const counted = new Set<string>();
-    for (const event of relevant) {
-      const day = dayMap.get(localDate(new Date(event.timestamp)));
-      if (day && inPeriod(event.timestamp)) day.hasRecords = true;
+    for (const event of validEvents) {
+      const observed = inPeriod(event.timestamp);
+      if (observed) {
+        const observedDay = dayMap.get(localDate(new Date(event.timestamp)));
+        if (observedDay) observedDay.hasRecords = true;
+      }
+      if (event.event === 'completed' ? event !== countedCompletion : !observed) continue;
+      const timestamp = event.event === 'completed' ? completionAt : event.timestamp;
       const metric = (
         {
           started: 'starts',
@@ -293,7 +304,9 @@ export const aggregatePlaybackStatistics = async (
           interrupted: 'interrupted',
         } as const
       )[event.event as 'started' | 'completed' | 'error' | 'skipped' | 'interrupted'];
-      if (metric && inPeriod(event.timestamp) && !counted.has(metric)) {
+      if (metric && !counted.has(metric)) {
+        const day = timestamp ? dayMap.get(localDate(new Date(timestamp))) : undefined;
+        if (day) day.hasRecords = true;
         counted.add(metric);
         row[metric] += 1;
         result.totals[metric] += 1;
@@ -343,10 +356,13 @@ export const aggregatePlaybackStatistics = async (
     );
     const outputs = attemptOutputs(observedInPeriod);
     // Bridge intervals whose only events lie outside the requested days.
-    for (const attempt of relevantAttempts) {
-      const historical = attempt.filter(event => Date.parse(event.timestamp) <= upper);
-      for (const [id, output] of attemptOutputs(historical.length ? historical : attempt))
+    for (const { events, completion } of relevantAttempts) {
+      const historical = events.filter(event => Date.parse(event.timestamp) <= upper);
+      for (const [id, output] of attemptOutputs(historical.length ? historical : events))
         if (!outputs.has(id)) outputs.set(id, output);
+      if (completion)
+        for (const [id, output] of attemptOutputs([completion]))
+          if (!outputs.has(id)) outputs.set(id, output);
     }
     for (const [id, output] of outputs) {
       const part = await aggregatePlaybackStatistics(
@@ -359,11 +375,9 @@ export const aggregatePlaybackStatistics = async (
       );
       if (!part.rows.length) continue;
       const reasons = new Map<PlaybackOutputState, number>();
-      for (const attempt of attempts) {
-        const terminal = attempt.events.find(event => event.event === 'completed');
-        if (!terminal || !inPeriod(terminal.timestamp) || !attemptOutputs(attempt.events).has(id))
-          continue;
-        for (const reason of new Set(scopedResult(terminal, id).reasons))
+      for (const { events, completion } of relevantAttempts) {
+        if (!completion || !attemptOutputs(events).has(id)) continue;
+        for (const reason of new Set(scopedResult(completion, id).reasons))
           reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
       }
       result.outputs.push({

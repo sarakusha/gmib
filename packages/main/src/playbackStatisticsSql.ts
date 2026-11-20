@@ -113,8 +113,18 @@ selected_events AS MATERIALIZED (
   SELECT e.attempt_id,e.at,e.type,e.output FROM ${pageOnly ? 'events e JOIN own a ON a.id=e.attempt_id, bounds b' : 'own a CROSS JOIN events e ON a.id=e.attempt_id CROSS JOIN bounds b'}
   WHERE e.at>=b.lo AND e.at<=b.hi AND e.at<b.finish AND e.at<=b.now
 ),
+-- completed_at уже ограничен now. Счётчик относится к началу попытки,
+-- а при неизвестном начале или обратном порядке времён — к самому завершению.
+selected_completions AS MATERIALIZED (
+  SELECT c.attempt_id,c.at FROM (
+    SELECT a.id AS attempt_id,CASE
+      WHEN COALESCE(a.started_at,a.declared_started_at)<=a.completed_at
+      THEN COALESCE(a.started_at,a.declared_started_at) ELSE a.completed_at END AS at
+    FROM own a WHERE a.completed_at IS NOT NULL
+  ) c,bounds b WHERE c.at>=b.lo AND c.at<=b.hi AND c.at<b.finish
+),
 -- Пересечения first_at/last_at мало: между фактами могли быть паузы.
--- Оставляем попытки с событием, концом сегмента или активным временем в периоде.
+-- Оставляем попытки с событием, счётчиком завершения или пересечением интервала.
 -- UNION убирает дубли попыток; он не складывает число событий.
 ${
   pageOnly
@@ -130,6 +140,7 @@ ${
 ),`
     : `relevant AS (
   SELECT attempt_id FROM selected_events UNION
+  SELECT attempt_id FROM selected_completions UNION
   SELECT a.id FROM own a,bounds b
   WHERE a.terminal_at>COALESCE(a.started_at,a.declared_started_at)
     AND a.terminal_at>b.lo AND COALESCE(a.started_at,a.declared_started_at)<b.hi UNION
@@ -149,9 +160,10 @@ observed_outputs AS MATERIALIZED (
   ${pageOnly ? 'JOIN segments_output so ON so.segment_id=s.id,bounds b' : 'CROSS JOIN segments_output so ON so.segment_id=s.id CROSS JOIN bounds b'}
   WHERE (s.end_at>=b.lo AND s.end_at<=b.hi AND s.end_at<b.finish)
      OR (s.start_at<b.hi AND s.end_at>b.lo) UNION ALL
-  SELECT ao.output_id,a.completed_at FROM ${pageOnly ? 'attempt_outputs ao JOIN own a ON a.id=ao.attempt_id,bounds b' : 'own a CROSS JOIN attempt_outputs ao ON a.id=ao.attempt_id CROSS JOIN bounds b'}
-  WHERE a.completed_at>=b.lo AND a.completed_at<=b.hi AND a.completed_at<b.finish
-    AND ao.completed_status IS NOT NULL UNION ALL
+  SELECT ao.output_id,MIN(a.completed_at,b.hi) FROM ${pageOnly ? 'attempt_outputs ao JOIN own a ON a.id=ao.attempt_id,bounds b' : 'own a CROSS JOIN attempt_outputs ao ON a.id=ao.attempt_id CROSS JOIN bounds b'}
+  WHERE ao.completed_status IS NOT NULL AND (
+    (a.completed_at>=b.lo AND a.completed_at<=b.hi AND a.completed_at<b.finish)
+    OR a.id IN (SELECT attempt_id FROM selected_completions)) UNION ALL
   -- Попытка может пересекать весь период без единого события внутри него.
   SELECT ao.output_id,MIN(a.terminal_at,b.hi) FROM own a
   CROSS JOIN attempt_outputs ao ON ao.attempt_id=a.id CROSS JOIN bounds b
@@ -187,17 +199,19 @@ scoped_attempts AS MATERIALIZED (
         SELECT 1 FROM events ev,json_each(ev.output,'$.outputs') j WHERE ev.attempt_id=a.id
           AND ev.at<=b.now AND CAST(json_extract(j.value,'$.id') AS INTEGER)=s.output_id)))
 ),
--- Каждый тип события даёт не больше единицы на попытку В ВЫБРАННОМ ПЕРИОДЕ.
--- MIN нужен также для отнесения счётчика к дню; поля attempts.*_at описывают
--- всю попытку и не заменяют поиск события внутри запрошенного периода.
+-- Завершение привязано к началу попытки; остальные счётчики — к первому
+-- событию своего типа внутри выбранного периода.
 metric_times AS (
   SELECT attempt_id,
     MIN(CASE WHEN type='started' THEN at END) AS starts_at,
-    MIN(CASE WHEN type='completed' THEN at END) AS completed_at,
+    MIN(CASE WHEN type='completed' THEN at END) AS completion_count_at,
     MIN(CASE WHEN type='error' THEN at END) AS errors_at,
     MIN(CASE WHEN type='skipped' THEN at END) AS skipped_at,
     MIN(CASE WHEN type='interrupted' THEN at END) AS interrupted_at
-  FROM selected_events GROUP BY attempt_id
+  FROM (
+    SELECT attempt_id,at,type FROM selected_events WHERE type<>'completed'
+    UNION ALL SELECT attempt_id,at,'completed' FROM selected_completions
+  ) GROUP BY attempt_id
 ),
 -- Одна попытка даёт один интервал: первый принятый кадр → первый исход.
 -- Паузы, ожидание кадров и перемотки не вычитаем. Незавершённую попытку
@@ -225,7 +239,7 @@ durations AS (
 -- incomplete — отсутствие исхода либо completed без корректной пары начало/конец.
 attempt_metrics AS MATERIALIZED (
   SELECT ${pageOnly ? 'a.*' : 'a.scope,a.id,a.media_id,a.filename,a.filename_at'},COALESCE(d.playedMs,0) AS playedMs,COALESCE(d.successfulMs,0) AS successfulMs,
-    m.starts_at IS NOT NULL AS starts,m.completed_at IS NOT NULL AS completed,
+    m.starts_at IS NOT NULL AS starts,m.completion_count_at IS NOT NULL AS completed,
     m.errors_at IS NOT NULL AS errors,m.skipped_at IS NOT NULL AS skipped,
     m.interrupted_at IS NOT NULL AS interrupted,
     CASE WHEN a.output_id IS NULL THEN COALESCE(a.completed_status,'unconfirmed')
@@ -323,9 +337,9 @@ const outputsQuery = `SELECT o.output_id AS id,o.name,o.display,o.resolved_displ
 const reasonsQuery = `SELECT ao.output_id,j.value AS reason,COUNT(DISTINCT ao.attempt_id) AS count,
         MIN(a.first_at) AS reasonOrderAt,MIN(CAST(j.key AS INTEGER)) AS reasonOrderIndex
         FROM attempt_outputs ao JOIN scoped_attempts a ON a.id=ao.attempt_id
-          AND a.scope=CAST(ao.output_id AS TEXT),
-          bounds b,json_each(COALESCE(ao.completed_reasons,'["unknown"]')) j
-        WHERE a.completed_at>=b.lo AND a.completed_at<=b.hi AND a.completed_at<b.finish
+          AND a.scope=CAST(ao.output_id AS TEXT)
+        JOIN selected_completions c ON c.attempt_id=a.id,
+          json_each(COALESCE(ao.completed_reasons,'["unknown"]')) j
         GROUP BY ao.output_id,j.value`;
 
 export class PlaybackStatisticsSqlReader {
