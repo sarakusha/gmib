@@ -11,7 +11,7 @@ import type {
 } from '/@common/taurusConfiguration';
 import type { FilterNames } from '/@common/helpers';
 
-import master from './MasterBrowser';
+import master, { ScreenWriteTargetError } from './MasterBrowser';
 import { saveTaurusNcpDataGroupOrder } from './taurusNcp';
 
 const api = express.Router();
@@ -290,7 +290,7 @@ const makeHandler =
       // debug('Ok');
     } catch (e) {
       // debug(`error: ${e}`);
-      res.status(500).send((e as Error).message);
+      res.status(e instanceof ScreenWriteTargetError ? e.status : 500).send((e as Error).message);
     }
   };
 
@@ -307,7 +307,7 @@ api.put('/screens/brightness', async (req, res) => {
     await master.setBrightness({ path, screen }, value, persist === true);
     res.end();
   } catch (e) {
-    res.status(500).send((e as Error).message);
+    res.status(e instanceof ScreenWriteTargetError ? e.status : 500).send((e as Error).message);
   }
 });
 api.post('/serial', (req, res) => {

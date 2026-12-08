@@ -103,6 +103,29 @@ type Options = {
   interval?: number;
 };
 
+export class ScreenWriteTargetError extends Error {
+  constructor(
+    readonly status: 400 | 409,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function getScreenWriteTarget(controller: ScreenConfigurator, screen: number): number {
+  if (screen === -1) return screen;
+  if (!Number.isSafeInteger(screen) || screen < 0) {
+    throw new ScreenWriteTargetError(400, 'Индекс экрана должен быть целым числом от 0 или -1');
+  }
+  if (controller.screens.length === 0) {
+    throw new ScreenWriteTargetError(409, 'Топология экрана ещё не загружена');
+  }
+  if (screen >= controller.screens.length) {
+    throw new ScreenWriteTargetError(400, `Неизвестный индекс экрана: ${screen}`);
+  }
+  return screen;
+}
+
 class SafeScreenConfigurator extends ScreenConfigurator {
   #isBusy = 0;
 
@@ -261,20 +284,6 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
   };
 
-  private openNetDevice(address: string): void {
-    const session = net.open(address);
-    const fullAddress = address.includes(':') ? address : `${address}:5200`;
-    let handled = false;
-    const handleOpen = () => {
-      if (handled) return;
-      handled = true;
-      session.connection.off('open', handleOpen);
-      this.openHandler(fullAddress);
-    };
-    session.connection.once('open', handleOpen);
-    setTimeout(handleOpen, 1000).unref();
-  }
-
   private hasNetDevice(address: string): boolean {
     const fullAddress = address.includes(':') ? address : `${address}:5200`;
     return this.novastarControls.has(fullAddress) || net.sessions[fullAddress] != null;
@@ -394,21 +403,33 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   async setDisplayMode(screenId: ScreenId, value: Screen['mode']) {
     const controller = this.novastarControls.get(screenId.path);
     if (!controller) return;
-    if (value == null || (await controller.WriteDisplayMode(value, screenId.screen)))
+    if (
+      value == null ||
+      (await controller.WriteDisplayMode(value, getScreenWriteTarget(controller, screenId.screen)))
+    )
       this.emit('screen', screenId, 'mode', value);
   }
 
   async setGamma(screenId: ScreenId, value: Screen['gamma']) {
     const controller = this.novastarControls.get(screenId.path);
     if (!controller) return;
-    if (value == null || (await controller.WriteGamma(value, screenId.screen)))
+    if (
+      value == null ||
+      (await controller.WriteGamma(value, getScreenWriteTarget(controller, screenId.screen)))
+    )
       this.emit('screen', screenId, 'gamma', value);
   }
 
   async setRGBVBrightness(screenId: ScreenId, value: Screen['rgbv']) {
     const controller = this.novastarControls.get(screenId.path);
     if (!controller) return;
-    if (value == null || (await controller.WriteRGBVBrightness(value, screenId.screen)))
+    if (
+      value == null ||
+      (await controller.WriteRGBVBrightness(
+        value,
+        getScreenWriteTarget(controller, screenId.screen),
+      ))
+    )
       this.emit('screen', screenId, 'rgbv', value);
   }
 
@@ -458,7 +479,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       return;
     }
     this.#unknownPath.delete(screenId.path);
-    if (await controller.WriteBrightness(percent, screenId.screen)) {
+    if (
+      await controller.WriteBrightness(percent, getScreenWriteTarget(controller, screenId.screen))
+    ) {
       clearTimeout(controller.timeout);
       controller.timeout = setTimeout(() => {
         void (async () => {
@@ -1180,7 +1203,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     ).filter(address => reIPv4.test(address));
     if (!this.running) return;
     hardAddresses.forEach(address => {
-      if (!this.hasNetDevice(address)) this.openNetDevice(address);
+      if (!this.hasNetDevice(address)) net.open(address);
     });
     const taurusAllowed = hasLicenseCapability('taurus');
     const [addresses, taurusPlayers] = await Promise.all([
@@ -1193,7 +1216,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     addresses.forEach(address => {
       if (taurusAddresses.has(address)) return;
       if (!this.hasNetDevice(address) && !hardAddresses.includes(address)) {
-        this.openNetDevice(address);
+        net.open(address);
       }
     });
     taurusPlayers.forEach(player => this.addTaurus(player));
@@ -1251,6 +1274,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     net.off('open', this.openHandler);
     net.off('disconnect', this.disconnectHandler);
     net.off('close', this.closeHandler);
+    Object.keys(net.sessions).forEach(address => net.close(address));
     [...this.novastarControls.values()].forEach(control => control.session.close());
     this.novastarControls.clear();
     [...this.taurusControls.values()].forEach(control => {

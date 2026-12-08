@@ -1,12 +1,31 @@
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
   convertScrToTaurusConfiguration,
+  inspectTaurusScr,
   verifyTaurusConfiguration,
   writeAndVerifyTaurusConfiguration,
 } from '../src/taurusScr';
 
 describe('Taurus SCR conversion', () => {
+  it('imports a NovaLCT SCR with a DVI extension through the file inspection API', () => {
+    // Fixture from sarakusha/novastar, cfg/test.scr at @novastar/screen@3.0.0.
+    const filename = path.join(import.meta.dirname, 'fixtures', 'novastar-test.scr');
+    const { target } = inspectTaurusScr(filename, { screens: [] }, false);
+
+    expect(target.screens).toHaveLength(1);
+    const [screen] = target.screens;
+    expect(screen).toMatchObject({
+      source: 255,
+      size: { width: 200, height: 120 },
+      portOrder: [0, 1, 2],
+    });
+    expect(screen.receivingCards).toHaveLength(15);
+    expect(screen.receivingCards.at(-1)).toMatchObject({ port: 2, connection: 4, x: 160, y: 80 });
+  });
+
   it('converts explicit NovaLCT regions to Taurus topology', () => {
     const result = convertScrToTaurusConfiguration({
       version: 1006,
