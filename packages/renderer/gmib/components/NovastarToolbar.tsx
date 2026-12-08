@@ -1,7 +1,15 @@
+import PinIcon from '@mui/icons-material/Pin';
+import PinOutlinedIcon from '@mui/icons-material/PinOutlined';
 import ReloadIcon from '@mui/icons-material/Refresh';
+import { IconButton, Tooltip } from '@mui/material';
+import { useSnackbar } from 'notistack';
 import React from 'react';
 
-import { useNovastar, useReloadMutation } from '../api/novastar';
+import { supportsFeature } from '/@common/capabilities';
+import { isTaurusPath } from '/@common/novastar';
+import { isRemoteSession, version } from '/@common/remote';
+
+import { useNovastar, useReloadMutation, useSetMappingMutation } from '../api/novastar';
 import { useSelector } from '../store';
 import { selectCurrentDeviceId } from '../store/selectors';
 
@@ -9,19 +17,65 @@ import BusyButton from './BusyButton';
 
 const NovastarToolbar: React.FC = () => {
   const path = useSelector(selectCurrentDeviceId);
-  const { novastar } = useNovastar(path);
+  const { novastar, isFetching } = useNovastar(path);
   const [reload] = useReloadMutation();
+  const [setMapping, { isLoading: isMappingPending }] = useSetMappingMutation({
+    fixedCacheKey: path,
+  });
+  const { enqueueSnackbar } = useSnackbar();
+  const unavailable = !novastar?.connected || novastar.isBusy;
+  const mappingSupported =
+    novastar?.mappingEnabled !== undefined &&
+    !isTaurusPath(novastar.path) &&
+    supportsFeature('novastarMapping', version, isRemoteSession);
+  const mappingEnabled = novastar?.mappingEnabled === true;
+  const mappingDisabled = unavailable || isMappingPending || isFetching;
+
+  const toggleMapping = async () => {
+    if (!path || !mappingSupported || mappingDisabled) return;
+    try {
+      await setMapping({ path, enabled: !mappingEnabled }).unwrap();
+    } catch (error) {
+      const missingEndpoint =
+        typeof error === 'object' && error !== null && 'status' in error && error.status === 404;
+      enqueueSnackbar(
+        missingEndpoint
+          ? 'Управление номерами кабинетов недоступно на этом хосте'
+          : 'Не удалось переключить номера кабинетов',
+        { variant: 'error' },
+      );
+    }
+  };
+
   return (
-    <BusyButton
-      className="yu6ODejliBoLEEgGBmOEe rlXINR-cZo5bnISD5TaUT"
-      icon={<ReloadIcon />}
-      title="Обновить"
-      onClick={() => {
-        if (path) void reload(path);
-      }}
-      isBusy={novastar && novastar.isBusy}
-      disabled={!novastar || !novastar.connected || novastar.isBusy}
-    />
+    <>
+      <BusyButton
+        className="yu6ODejliBoLEEgGBmOEe rlXINR-cZo5bnISD5TaUT"
+        icon={<ReloadIcon />}
+        title="Обновить"
+        onClick={() => {
+          if (path) void reload(path);
+        }}
+        isBusy={novastar?.isBusy}
+        disabled={unavailable}
+      />
+      {mappingSupported && (
+        <Tooltip title="Номера кабинетов" enterDelay={1000} describeChild>
+          <span>
+            <IconButton
+              color="inherit"
+              size="large"
+              aria-label="Номера кабинетов"
+              aria-pressed={mappingEnabled}
+              disabled={mappingDisabled}
+              onClick={() => void toggleMapping()}
+            >
+              {mappingEnabled ? <PinIcon /> : <PinOutlinedIcon />}
+            </IconButton>
+          </span>
+        </Tooltip>
+      )}
+    </>
   );
 };
 

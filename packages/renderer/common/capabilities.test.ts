@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest';
 
 import { supportsFeature } from '/@common/capabilities';
 
+describe('NovaStar cabinet mapping compatibility', () => {
+  it.each([
+    ['5.7.8', false],
+    ['5.8.0', true],
+    ['5.8.1', true],
+    [undefined, true],
+  ])('uses the remote host version %s', (version, supported) => {
+    expect(supportsFeature('novastarMapping', version, true)).toBe(supported);
+  });
+
+  it('allows local control before release versioning', () => {
+    expect(supportsFeature('novastarMapping', '5.7.8', false)).toBe(true);
+  });
+});
+
 describe('safe image import compatibility', () => {
   it.each([
     ['5.7.3', false],

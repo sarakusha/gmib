@@ -24,6 +24,7 @@ import { waitWebContents } from './mainWindow';
 import { getGmibServiceHostname, getNovastarServiceName } from './serviceIdentity';
 
 import generateSignature from '/@common/generateSignature';
+import { supportsFeature } from '/@common/capabilities';
 import Deferred from '/@common/Deferred';
 
 import relaunch from './relaunch';
@@ -396,6 +397,15 @@ const middleware = express.Router();
 
 middleware.use('/novastar', async (req, res, next) => {
   await ready.promise;
+  if (
+    masterProxy &&
+    req.method === 'PUT' &&
+    req.path === '/mapping' &&
+    !supportsFeature('novastarMapping', masterProxy.version, true)
+  ) {
+    res.sendStatus(404);
+    return;
+  }
   if (masterProxy) void masterProxy(req, res, next);
   else next();
 });

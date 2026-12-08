@@ -125,3 +125,74 @@ describe('NovaStar event snapshot recovery', () => {
     store.dispatch(api.util.resetApiState());
   });
 });
+
+describe('NovaStar cabinet mapping', () => {
+  it('updates the device on success when a change event is missed', async () => {
+    const { api, store } = await load();
+    const device = {
+      path: 'MCTRL-300',
+      connected: true,
+      isBusy: false,
+      mappingEnabled: null,
+    };
+    transport.baseQuery.mockResolvedValueOnce({ data: [device] });
+    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+
+    transport.baseQuery.mockResolvedValueOnce({ data: '' });
+    const command = { path: device.path, enabled: true };
+    await store.dispatch(api.endpoints.setMapping.initiate(command)).unwrap();
+    expect(
+      api.endpoints.getNovastars.select()(store.getState()).data?.entities[device.path],
+    ).toMatchObject({ mappingEnabled: true });
+    expect(transport.baseQuery).toHaveBeenLastCalledWith(
+      { url: 'novastar/mapping', method: 'PUT', body: command, responseHandler: 'text' },
+      expect.anything(),
+      undefined,
+    );
+    expect(transport.baseQuery).toHaveBeenCalledTimes(2);
+    store.dispatch(api.util.resetApiState());
+  });
+
+  it('does not send the command to a known older host', async () => {
+    const { api, store } = await load(true, '?host=10.20.0.123&version=5.6.7');
+    await expect(
+      store
+        .dispatch(api.endpoints.setMapping.initiate({ path: 'MCTRL-300', enabled: true }))
+        .unwrap(),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(transport.baseQuery).not.toHaveBeenCalled();
+    store.dispatch(api.util.resetApiState());
+  });
+
+  it('ignores a late acknowledgement after disconnect and reconnect', async () => {
+    const { api, store } = await load();
+    const path = 'MCTRL-300';
+    const device = { path, connected: true, isBusy: false, mappingEnabled: null };
+    transport.baseQuery.mockResolvedValueOnce({ data: [device] });
+    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+
+    let acknowledge!: (value: { data: string }) => void;
+    transport.baseQuery.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          acknowledge = resolve;
+        }),
+    );
+    const pending = store.dispatch(api.endpoints.setMapping.initiate({ path, enabled: true }));
+    for (const connected of [false, true]) {
+      store.dispatch(
+        api.util.updateQueryData('getNovastars', undefined, snapshot => {
+          const current = snapshot.entities[path];
+          if (current) current.connected = connected;
+        }),
+      );
+    }
+
+    acknowledge({ data: '' });
+    await pending.unwrap();
+    expect(
+      api.endpoints.getNovastars.select()(store.getState()).data?.entities[path],
+    ).toMatchObject({ connected: true, mappingEnabled: null });
+    store.dispatch(api.util.resetApiState());
+  });
+});

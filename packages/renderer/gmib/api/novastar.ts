@@ -18,7 +18,8 @@ import type {
 } from '/@common/taurusConfiguration';
 import type { CabinetInfo } from '/@common/helpers';
 import { NovastarSelector } from '/@common/helpers';
-import { host, port } from '/@common/remote';
+import { supportsFeature } from '/@common/capabilities';
+import { host, isRemoteSession, port, version } from '/@common/remote';
 
 import { type SetStateAction, useEffect, useState } from 'react';
 
@@ -132,6 +133,37 @@ const novastarApi = createApi({
         method: 'POST',
         body: { path },
       }),
+    }),
+    setMapping: build.mutation<void, { path: string; enabled: boolean }>({
+      queryFn: async (body, _api, _extraOptions, query) => {
+        if (!supportsFeature('novastarMapping', version, isRemoteSession)) {
+          return { error: { status: 404, data: undefined } };
+        }
+        const { error } = await query({
+          url: 'novastar/mapping',
+          method: 'PUT',
+          body,
+          responseHandler: 'text',
+        });
+        return error ? { error } : { data: undefined };
+      },
+      async onQueryStarted({ path, enabled }, { dispatch, getState, queryFulfilled }) {
+        const getDevice = () =>
+          novastarApi.endpoints.getNovastars.select()(getState() as RootState).data?.entities[path];
+        const device = getDevice();
+        try {
+          await queryFulfilled;
+        } catch {
+          return;
+        }
+        if (!device?.connected || getDevice() !== device) return;
+        // Acknowledge locally when the matching change has not reached this client yet.
+        dispatch(
+          novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
+            adapter.updateOne(draft, { id: path, changes: { mappingEnabled: enabled } });
+          }),
+        );
+      },
     }),
     discover: build.mutation<void, void>({
       query: () => ({
@@ -353,6 +385,7 @@ export const {
   useApplyTaurusNcpConfigurationMutation,
   useApplyTaurusScreenConfigurationMutation,
   useReloadMutation,
+  useSetMappingMutation,
   useGetTaurusScreenConfigurationQuery,
   useInspectTaurusScreenConfigurationMutation,
   useInspectTaurusNcpConfigurationMutation,

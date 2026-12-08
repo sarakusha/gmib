@@ -1,4 +1,5 @@
 export type FeatureName =
+  | 'novastarMapping'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
   | 'playerEngine'
@@ -26,6 +27,7 @@ export type FeatureName =
   | 'mediaFileDownload';
 
 const minimumVersions: Record<FeatureName, string> = {
+  novastarMapping: '5.8.0',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
   playerEngine: '4.11.0',

@@ -18,6 +18,9 @@ const controller = {
   WriteGamma: vi.fn(),
   WriteRGBVBrightness: vi.fn(),
   WriteBrightness: vi.fn(),
+  setMapping: vi.fn(),
+  mappingEnabled: null as boolean | null,
+  session: { connection: { isConnected: true } },
 };
 
 describe('NovaStar screen writes over HTTP', () => {
@@ -43,6 +46,8 @@ describe('NovaStar screen writes over HTTP', () => {
 
   beforeEach(() => {
     controller.screens = [];
+    controller.mappingEnabled = null;
+    controller.session.connection.isConnected = true;
     vi.resetAllMocks();
   });
 
@@ -52,6 +57,59 @@ describe('NovaStar screen writes over HTTP', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: device, value, screen }),
     });
+
+  const mapping = (body: object) =>
+    fetch(new URL('/mapping', url), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  it('accepts explicit mapping off with empty receiver topology and reports only acknowledged commands', async () => {
+    const changed = vi.fn();
+    master.on('change', changed);
+    try {
+      expect((await mapping({ path: device, enabled: false })).status).toBe(204);
+      expect(controller.setMapping).toHaveBeenCalledExactlyOnceWith(false);
+      controller.setMapping.mockRejectedValueOnce(new Error('timeout'));
+      expect((await mapping({ path: device, enabled: true })).status).toBe(502);
+      expect(controller.mappingEnabled).toBe(false);
+      expect(changed).toHaveBeenCalledExactlyOnceWith(device, { mappingEnabled: false });
+    } finally {
+      master.off('change', changed);
+    }
+  });
+
+  it('rejects invalid mapping requests before issuing a command', async () => {
+    for (const body of [
+      { enabled: true },
+      { path: device },
+      { path: device, enabled: 1 },
+      { path: 'taurus:*', enabled: false },
+    ]) {
+      expect((await mapping(body)).status).toBe(400);
+    }
+    expect((await mapping({ path: 'missing', enabled: true })).status).toBe(404);
+    controller.session.connection.isConnected = false;
+    expect((await mapping({ path: device, enabled: false })).status).toBe(409);
+    expect(controller.setMapping).not.toHaveBeenCalled();
+  });
+
+  it('rejects concurrent commands and ignores a late acknowledgement after disconnect', async () => {
+    let finish!: () => void;
+    controller.setMapping.mockReturnValueOnce(
+      new Promise<void>(resolve => {
+        finish = resolve;
+      }),
+    );
+    const first = master.setMapping(device, true);
+    expect((await mapping({ path: device, enabled: false })).status).toBe(409);
+    master['disconnectHandler'](device);
+    expect((await mapping({ path: device, enabled: false })).status).toBe(204);
+    finish();
+    await expect(first).rejects.toMatchObject({ status: 409 });
+    expect(controller.mappingEnabled).toBe(false);
+  });
 
   it.each([
     ['mode', controller.WriteDisplayMode, 1],

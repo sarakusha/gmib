@@ -60,6 +60,8 @@ export type Novastar = {
   screens?: ReadonlyArray<Screen>;
   isBusy: boolean;
   connected: boolean;
+  /** Last acknowledged cabinet mapping command on the current connection. */
+  mappingEnabled?: boolean | null;
   error?: string;
   isSerial?: boolean;
   taurus?: {

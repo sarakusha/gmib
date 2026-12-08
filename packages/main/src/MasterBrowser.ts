@@ -105,7 +105,7 @@ type Options = {
 
 export class ScreenWriteTargetError extends Error {
   constructor(
-    readonly status: 400 | 409,
+    readonly status: 400 | 404 | 409,
     message: string,
   ) {
     super(message);
@@ -130,6 +130,10 @@ class SafeScreenConfigurator extends ScreenConfigurator {
   #isBusy = 0;
 
   isSerial = false;
+
+  mappingEnabled: boolean | null = null;
+
+  mappingRequest?: symbol;
 
   safeReload(): Promise<void> {
     this.#isBusy += 1;
@@ -276,7 +280,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     } else {
       const controller = new SafeScreenConfigurator(session);
       this.novastarControls.set(address, controller);
-      this.emit('add', { path: address, isBusy: controller.isBusy, connected: true });
+      this.emit('add', {
+        path: address,
+        isBusy: controller.isBusy,
+        connected: true,
+        mappingEnabled: controller.mappingEnabled,
+      });
       void this.reload(address, true);
       setTimeout(() => {
         void this.updateState(address);
@@ -294,7 +303,15 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   private disconnectHandler = (address: string) => {
-    this.emit('change', address, { connected: false });
+    const controller = this.novastarControls.get(address);
+    if (controller) {
+      controller.mappingEnabled = null;
+      controller.mappingRequest = undefined;
+    }
+    this.emit('change', address, {
+      connected: false,
+      mappingEnabled: null,
+    });
   };
 
   private closeHandler = (address: string) => {
@@ -366,6 +383,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         hasDVISignalIn,
         isBusy: true,
         connected: true,
+        mappingEnabled: controller.mappingEnabled,
         isSerial: controller.isSerial,
       };
     } catch (err) {
@@ -398,6 +416,37 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     const novastar = await this.getNovastar(address, first);
     if (novastar) this.emit('update', novastar);
     else this.emit('change', address, { isBusy: controller.isBusy });
+  }
+
+  async setMapping(address: string, enabled: boolean): Promise<void> {
+    if (isTaurusPath(address)) {
+      throw new ScreenWriteTargetError(400, 'Mapping недоступен для Taurus');
+    }
+    const controller = this.novastarControls.get(address);
+    if (!controller) throw new ScreenWriteTargetError(404, 'Контроллер не найден');
+    if (!controller.session.connection.isConnected) {
+      throw new ScreenWriteTargetError(409, 'Контроллер отключён');
+    }
+    if (controller.mappingRequest) {
+      throw new ScreenWriteTargetError(409, 'Предыдущая команда Mapping ещё выполняется');
+    }
+
+    const request = Symbol();
+    controller.mappingRequest = request;
+    try {
+      await controller.setMapping(enabled);
+      if (
+        this.novastarControls.get(address) !== controller ||
+        controller.mappingRequest !== request ||
+        !controller.session.connection.isConnected
+      ) {
+        throw new ScreenWriteTargetError(409, 'Соединение с контроллером изменилось');
+      }
+      controller.mappingEnabled = enabled;
+      this.emit('change', address, { mappingEnabled: enabled });
+    } finally {
+      if (controller.mappingRequest === request) controller.mappingRequest = undefined;
+    }
   }
 
   async setDisplayMode(screenId: ScreenId, value: Screen['mode']) {
@@ -1302,7 +1351,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           novastar ?? {
             path: address,
             isBusy: controller.isBusy,
-            connected: true,
+            connected: controller.session.connection.isConnected,
+            mappingEnabled: controller.mappingEnabled,
             isSerial: controller.isSerial,
           }
         );
@@ -1338,7 +1388,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           // console.log('SESSION', Object.keys(ctrl.session));
           this.novastarControls.get(id)?.session.close();
           this.novastarControls.set(id, ctrl);
-          this.emit('add', { path: id, isBusy: ctrl.isBusy, connected: true });
+          this.emit('add', {
+            path: id,
+            isBusy: ctrl.isBusy,
+            connected: true,
+            mappingEnabled: ctrl.mappingEnabled,
+          });
           setTimeout(() => {
             void this.reload(id, true);
           }, 1000);

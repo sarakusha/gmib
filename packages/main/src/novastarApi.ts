@@ -90,6 +90,22 @@ api.post('/reload', async (req, res) => {
   // else res.json(device);
 });
 
+api.put('/mapping', async (req, res) => {
+  const { path, enabled } = req.body ?? {};
+  if (typeof path !== 'string' || !path.trim() || typeof enabled !== 'boolean') {
+    res.status(400).send('Требуются путь контроллера и логическое значение enabled');
+    return;
+  }
+  try {
+    await master.setMapping(path, enabled);
+    res.sendStatus(204);
+  } catch (error) {
+    res
+      .status(error instanceof ScreenWriteTargetError ? error.status : 502)
+      .send((error as Error).message);
+  }
+});
+
 api.post('/taurus/login', async (req, res) => {
   const { path, password } = req.body as { path?: string; password?: string };
   if (!path || typeof password !== 'string') {

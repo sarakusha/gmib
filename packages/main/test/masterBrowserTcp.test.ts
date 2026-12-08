@@ -59,7 +59,12 @@ it('waits for TCP, reuses the pending session, and handles the open event once',
   expect(open).toHaveBeenCalledTimes(1);
 
   connection.emit('open');
-  expect(added).toHaveBeenCalledExactlyOnceWith({ path, isBusy: false, connected: true });
+  expect(added).toHaveBeenCalledExactlyOnceWith({
+    path,
+    isBusy: false,
+    connected: true,
+    mappingEnabled: null,
+  });
   expect(changed).not.toHaveBeenCalled();
   expect(master.reload).toHaveBeenCalledExactlyOnceWith(path, true);
 });
