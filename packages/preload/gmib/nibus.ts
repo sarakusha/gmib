@@ -69,7 +69,7 @@ import type {
 import { toErrorMessage } from '/@common/helpers';
 import { host, isRemoteSession, port } from '/@common/remote';
 
-import { getSecret } from '../common/identify';
+import { getSecret, initialized } from '../common/identify';
 
 import Finder from './Finder';
 import Minihost2Loader from './Minihost2Loader';
@@ -466,14 +466,20 @@ function startSession() {
   // TODO: REMOTE
   const addForeignDeviceHandler = ({ portInfo: { path }, description }: PortArg): void => {
     if (description.category !== 'novastar') return;
-    void fetch(`http://${host}:${port + 1}/api/novastar/serial`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        authorization: `Bearer ${getSecret()}`,
-      },
-      body: JSON.stringify({ path, port }),
-    });
+    void Promise.all([addForeign, initialized])
+      .then(async ([enabled, authenticated]) => {
+        if (!enabled || !authenticated || isDisposed || sessionAttempt !== currentAttempt) return;
+        const response = await fetch(`http://${host}:${port + 1}/api/novastar/serial`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            authorization: `Bearer ${getSecret()}`,
+          },
+          body: JSON.stringify({ path, port }),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      })
+      .catch(error => debug(`Could not connect NovaStar port ${path}: ${toErrorMessage(error)}`));
   };
 
   const sensorsState = new Map<string, Omit<SensorsData, 'address'>>();
@@ -535,12 +541,7 @@ function startSession() {
   session.on('config', configHandler);
   session.once('host', hostHandler);
   session.on('informationReport', informationListener);
-  if (!isRemoteSession) {
-    void addForeign.then(val => {
-      if (val && sessionAttempt === currentAttempt && !isDisposed)
-        session.on('foreign', addForeignDeviceHandler);
-    });
-  }
+  if (!isRemoteSession) session.on('foreign', addForeignDeviceHandler);
   session.on('health', healthHandler);
   session.devices.on('new', newDeviceHandler);
   session.devices.on('delete', deleteDeviceHandler);
