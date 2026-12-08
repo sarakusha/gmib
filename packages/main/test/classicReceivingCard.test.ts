@@ -1,0 +1,361 @@
+import AddressMapping from '@novastar/native/AddressMapping';
+import { ChipTypeEnum } from '@novastar/native/ChipType';
+import type { NcpSendOptions } from '@novastar/screen';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  applyClassicReceivingCard,
+  inspectClassicReceivingCard,
+} from '../src/classicReceivingCard';
+
+const mocks = vi.hoisted(() => ({
+  decodeNcp: vi.fn(),
+  decodeRcfgx: vi.fn(),
+  getParameters: vi.fn(),
+  readTopology: vi.fn(),
+}));
+vi.mock('@novastar/screen', async importOriginal => ({
+  ...(await importOriginal<typeof import('@novastar/screen')>()),
+  decodeNcpConfig: mocks.decodeNcp,
+  decodeReceivingCardConfig: mocks.decodeRcfgx,
+  getReceivingCardParameters: mocks.getParameters,
+}));
+vi.mock('../src/classicTopology', () => ({ readClassicTopology: mocks.readTopology }));
+
+const first = { sender: 0, port: 0, receivingCard: 0 };
+const second = { sender: 1, port: 1, receivingCard: 2 };
+const bytes = Buffer.from('archive');
+const parameter = {
+  address: AddressMapping.GlobalBrightnessAddr,
+  data: Buffer.from([254]),
+  delay: 0,
+  pollingTime: 0,
+  pollingWaitTime: 0,
+};
+const rccb = {
+  property: {
+    Width: 320,
+    Height: 120,
+    StandardLedModuleProp: { DriverChipType: ChipTypeEnum.Chip_ICN2053 },
+  },
+};
+const cabinet = {
+  name: 'Cabinet',
+  baseInfo: { cardModel: 'Model' },
+  binary: bytes,
+  parameters: [parameter],
+};
+const matched = { status: 'match', comparisons: [{}], skipped: [] };
+
+function fixture() {
+  const hardware = {
+    session: {
+      connection: {
+        send: vi.fn().mockResolvedValue({
+          data: Buffer.alloc(AddressMapping.ScannerFunctionTableOccupancy),
+        }),
+      },
+    },
+    applyReceivingCardConfig: vi.fn().mockResolvedValue(undefined),
+    verifyReceivingCardConfig: vi.fn().mockResolvedValue(matched),
+    persistReceivingCardConfig: vi.fn().mockResolvedValue(undefined),
+    sendClassicNcp: vi
+      .fn<(cfg: typeof cabinet, target: typeof first, options: NcpSendOptions) => Promise<void>>()
+      .mockResolvedValue(undefined),
+  };
+  return {
+    ...hardware,
+    apply: (
+      filename: string,
+      index = 0,
+      targets = [first, second],
+      persist = false,
+      assertCurrent?: () => void,
+      confirmEmbeddedFlash?: boolean,
+    ) =>
+      applyClassicReceivingCard(
+        hardware as unknown as Parameters<typeof applyClassicReceivingCard>[0],
+        bytes,
+        filename,
+        index,
+        targets,
+        persist,
+        assertCurrent,
+        confirmEmbeddedFlash,
+      ),
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.decodeNcp.mockResolvedValue({ cabinets: [cabinet] });
+  mocks.decodeRcfgx.mockReturnValue(rccb);
+  mocks.getParameters.mockReturnValue([parameter]);
+  mocks.readTopology.mockResolvedValue({ current: { targets: [first, second] } });
+});
+
+describe('classic receiving card configuration', () => {
+  it('inspects file type, cabinet model and writable records', async () => {
+    await expect(inspectClassicReceivingCard(bytes, 'test.NCP')).resolves.toEqual({
+      format: 'ncp',
+      cabinets: [{ index: 0, name: 'Cabinet', model: 'Model', parameterCount: 1 }],
+    });
+    await expect(inspectClassicReceivingCard(bytes, 'test.RCFGX')).resolves.toEqual({
+      format: 'rcfgx',
+      cabinets: [
+        { index: 0, name: 'test.RCFGX', model: 'ICN2053, 320 × 120 px', parameterCount: 1 },
+      ],
+    });
+    await expect(inspectClassicReceivingCard(bytes, 'test.rcfg')).rejects.toThrow(/\.rcfgx/);
+  });
+
+  it('keeps the original index of writable cabinets in a mixed NCP package', async () => {
+    const unsupported = {
+      ...cabinet,
+      parameters: [],
+    };
+    mocks.decodeNcp.mockResolvedValue({ cabinets: [unsupported, cabinet] });
+    await expect(inspectClassicReceivingCard(bytes, 'test.ncp')).resolves.toEqual({
+      format: 'ncp',
+      cabinets: [{ index: 1, name: 'Cabinet', model: 'Model', parameterCount: 1 }],
+    });
+    const controller = fixture();
+    await expect(controller.apply('test.ncp', 1, [first])).resolves.toMatchObject({
+      message: expect.any(String),
+    });
+    expect(controller.sendClassicNcp).toHaveBeenCalledWith(cabinet, first, expect.any(Object));
+  });
+
+  it('accepts an RCFGX table write whose range overlaps a flash command address', async () => {
+    const data = Buffer.alloc(91, 1);
+    mocks.getParameters.mockReturnValueOnce([{ ...parameter, address: 0x0200_014f, data }]);
+    await expect(inspectClassicReceivingCard(bytes, 'test.rcfgx')).resolves.toMatchObject({
+      cabinets: [{ parameterCount: 1 }],
+    });
+  });
+
+  it('recognizes explicit NCP flash commands but allows zero padding inside SDRAM settings', async () => {
+    const sdramStart = 0x0200_014f;
+    const vendorCabinet = {
+      ...cabinet,
+      parameters: [
+        { ...parameter, address: sdramStart, data: Buffer.alloc(91) },
+        {
+          ...parameter,
+          address: AddressMapping.ParameterStore2SpiFlashAddr,
+          data: Buffer.from([0x0d]),
+        },
+        {
+          ...parameter,
+          address: AddressMapping.ParameterStore2SpiFlashAddr,
+          data: Buffer.from([0]),
+        },
+        {
+          ...parameter,
+          address: AddressMapping.CoefficientInSpiFlashEraseAddr,
+          data: Buffer.from([1]),
+        },
+      ],
+    };
+    mocks.decodeNcp.mockResolvedValue({ cabinets: [vendorCabinet] });
+    await expect(inspectClassicReceivingCard(bytes, 'test.ncp')).resolves.toMatchObject({
+      cabinets: [
+        {
+          flashOperations: [
+            {
+              record: 1,
+              kind: 'store',
+              address: AddressMapping.ParameterStore2SpiFlashAddr,
+              value: '0d',
+            },
+            {
+              record: 2,
+              kind: 'store',
+              address: AddressMapping.ParameterStore2SpiFlashAddr,
+              value: '00',
+            },
+            {
+              record: 3,
+              kind: 'erase',
+              address: AddressMapping.CoefficientInSpiFlashEraseAddr,
+              value: '01',
+            },
+          ],
+        },
+      ],
+    });
+    const controller = fixture();
+    await expect(controller.apply('test.ncp', 0, [first])).rejects.toThrow(/Подтвердите/);
+    expect(mocks.readTopology).not.toHaveBeenCalled();
+    expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+    await expect(
+      controller.apply('test.ncp', 0, [first], false, undefined, true),
+    ).resolves.toMatchObject({
+      message: expect.any(String),
+    });
+    expect(controller.sendClassicNcp).toHaveBeenCalledWith(
+      vendorCabinet,
+      first,
+      expect.any(Object),
+    );
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('rejects bytes that are not a NovaLCT archive', async () => {
+    const screen = await vi.importActual<typeof import('@novastar/screen')>('@novastar/screen');
+    mocks.decodeNcp.mockImplementationOnce(screen.decodeNcpConfig);
+    mocks.decodeRcfgx.mockImplementationOnce(screen.decodeReceivingCardConfig);
+    await expect(inspectClassicReceivingCard(bytes, 'test.rcfgx')).rejects.toThrow();
+    await expect(inspectClassicReceivingCard(bytes, 'test.ncp')).rejects.toThrow();
+  });
+
+  it('rejects invalid addresses, topologies and cabinet indices before writing', async () => {
+    const controller = fixture();
+    await expect(controller.apply('test.ncp', -1)).rejects.toThrow(/индекс/);
+    await expect(controller.apply('test.ncp', 1)).rejects.toThrow(/не найдена/);
+    await expect(controller.apply('test.ncp', 0, [{ ...first, port: 255 }])).rejects.toThrow(
+      /адрес/,
+    );
+    await expect(controller.apply('test.ncp', 0, [{ ...first, receivingCard: 1 }])).rejects.toThrow(
+      /топологии/,
+    );
+    expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+    expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('checks every RCFGX target for NCP-only support before writing', async () => {
+    const controller = fixture();
+    const flags = Buffer.alloc(AddressMapping.ScannerFunctionTableOccupancy);
+    flags[AddressMapping.NcpIsolateAddr - AddressMapping.ScannerFunctionTableAddr] = 16;
+    controller.session.connection.send
+      .mockResolvedValueOnce({ data: Buffer.alloc(flags.length) })
+      .mockResolvedValueOnce({ data: flags });
+    await expect(controller.apply('test.rcfgx')).rejects.toThrow(/2\/2\/3.*только.*NCP/);
+    expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('stops after the connection changes during topology preflight', async () => {
+    const controller = fixture();
+    let current = true;
+    const assertCurrent = () => {
+      if (!current) throw new Error('Подключение изменилось');
+    };
+    mocks.readTopology.mockImplementationOnce(async () => {
+      current = false;
+      return { current: { targets: [first, second] } };
+    });
+    await expect(controller.apply('test.ncp', 0, [first], false, assertCurrent)).rejects.toThrow(
+      'Подключение изменилось',
+    );
+    expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+  });
+
+  it('stops before verification and flash save after the connection changes during an active write', async () => {
+    const controller = fixture();
+    let current = true;
+    const assertCurrent = () => {
+      if (!current) throw new Error('Подключение изменилось');
+    };
+    controller.applyReceivingCardConfig.mockImplementationOnce(async () => {
+      current = false;
+    });
+    await expect(
+      controller.apply('test.rcfgx', 0, [first, second], true, assertCurrent),
+    ).rejects.toThrow('Подключение изменилось');
+    expect(controller.applyReceivingCardConfig.mock.calls).toEqual([[first, rccb]]);
+    expect(controller.verifyReceivingCardConfig).not.toHaveBeenCalled();
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('writes and verifies each explicit card before any flash save', async () => {
+    const controller = fixture();
+    controller.verifyReceivingCardConfig.mockResolvedValueOnce({
+      ...matched,
+      status: 'incomplete',
+      skipped: [{ reason: 'command' }],
+    });
+    await expect(
+      controller.apply('test.rcfgx', 0, [first, first, second], true),
+    ).resolves.toMatchObject({
+      message: expect.stringMatching(/Совпали.*параметры.*сохранение/),
+    });
+    expect(controller.applyReceivingCardConfig.mock.calls).toEqual([
+      [first, rccb],
+      [second, rccb],
+    ]);
+    expect(controller.persistReceivingCardConfig.mock.calls).toEqual([[first], [second]]);
+    expect(controller.verifyReceivingCardConfig.mock.invocationCallOrder[1]).toBeLessThan(
+      controller.persistReceivingCardConfig.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('reports the failing address with partial progress and does not save on mismatch', async () => {
+    const controller = fixture();
+    controller.verifyReceivingCardConfig.mockResolvedValueOnce(matched).mockResolvedValueOnce({
+      status: 'mismatch',
+      comparisons: [{ status: 'mismatch', field: 'GlobalBrightness' }],
+      skipped: [],
+    });
+    await expect(controller.apply('test.rcfgx', 0, [first, second], true)).rejects.toThrow(
+      /2\/2\/3.*GlobalBrightness.*Завершено карт: 1 из 2/,
+    );
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('does not save when a comparable RCFGX range could not be read', async () => {
+    const controller = fixture();
+    controller.verifyReceivingCardConfig.mockResolvedValueOnce({
+      ...matched,
+      status: 'incomplete',
+      skipped: [{ reason: 'read-failed' }],
+    });
+    await expect(controller.apply('test.rcfgx', 0, [first], true)).rejects.toThrow(
+      /не удалось прочитать параметры для проверки/,
+    );
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('rejects encoded flash writes and NCP persistence requests before transfer', async () => {
+    const controller = fixture();
+    await expect(controller.apply('test.ncp', 0, [first], true)).rejects.toThrow(
+      /доступно для RCFGX/,
+    );
+    mocks.getParameters.mockReturnValueOnce([
+      { ...parameter, address: AddressMapping.ParameterStore2SpiFlashAddr },
+    ]);
+    await expect(controller.apply('test.rcfgx')).rejects.toThrow(/команду записи/);
+    expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
+    expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+    expect(mocks.readTopology).not.toHaveBeenCalled();
+  });
+
+  it('sends NCP per address and reports acknowledged bytes on failure', async () => {
+    const controller = fixture();
+    controller.sendClassicNcp
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async (_, __, options) => {
+        options.onProgress?.({
+          completed: 0,
+          total: 1,
+          completedBytes: 512,
+          totalBytes: 1024,
+          address: parameter.address,
+        });
+        throw new Error('timeout');
+      });
+    await expect(controller.apply('test.ncp')).rejects.toThrow(
+      /2\/2\/3.*timeout.*Завершено карт: 1 из 2.*512/,
+    );
+    expect(
+      controller.sendClassicNcp.mock.calls.map(([cfg, target, options]) => [
+        cfg,
+        target,
+        options.allReceivingCards,
+      ]),
+    ).toEqual([
+      [cabinet, first, undefined],
+      [cabinet, second, undefined],
+    ]);
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+});

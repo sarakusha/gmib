@@ -126,6 +126,39 @@ describe('NovaStar event snapshot recovery', () => {
   });
 });
 
+describe('classic configuration transport', () => {
+  it.each([
+    ['?host=remote&version=5.7.8', false],
+    ['?host=remote&version=5.8.0', true],
+    ['?host=remote&version=5.8.1', true],
+    ['', true],
+  ])('supports configuration requests for %s', async (search, supported) => {
+    const { api, store } = await load(true, search);
+    const { default: classic } = await import('./classicConfiguration');
+    const request = { path: '/dev/COM1', connectionId: 'session' };
+    const response = { current: { screens: [], targets: [] }, backupAvailable: false };
+    transport.baseQuery.mockResolvedValue({ data: response });
+    const result = store
+      .dispatch(classic.endpoints.getClassicConfiguration.initiate(request))
+      .unwrap();
+    if (supported) {
+      await expect(result).resolves.toEqual(response);
+      expect(transport.baseQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ url: 'novastar/configuration/read', body: request }),
+        expect.anything(),
+        undefined,
+      );
+    } else {
+      await expect(result).rejects.toMatchObject({ status: 404 });
+      await expect(
+        store.dispatch(classic.endpoints.restoreClassicTopology.initiate(request)).unwrap(),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(transport.baseQuery).not.toHaveBeenCalled();
+    }
+    store.dispatch(api.util.resetApiState());
+  });
+});
+
 describe('NovaStar cabinet mapping', () => {
   it('updates the device on success when a change event is missed', async () => {
     const { api, store } = await load();

@@ -1,0 +1,31 @@
+/** Zero-based physical address of a single receiving card. */
+export interface ClassicCardTarget {
+  sender: number;
+  port: number;
+  receivingCard: number;
+}
+
+export interface ClassicCardFlashOperation {
+  kind: 'store' | 'erase';
+  register: string;
+  address: number;
+  /** Zero-based index of the RCCB record containing the command. */
+  record: number;
+  /** First byte of the command argument in hexadecimal. */
+  value: string;
+}
+
+export interface ClassicCardInspection {
+  format: 'rcfgx' | 'ncp';
+  cabinets: {
+    index: number;
+    name: string;
+    model?: string;
+    parameterCount: number;
+    flashOperations?: ClassicCardFlashOperation[];
+  }[];
+}
+
+export interface ClassicCardApplyResult {
+  message: string;
+}

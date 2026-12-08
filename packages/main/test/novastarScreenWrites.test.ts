@@ -1,7 +1,9 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 
 import express from 'express';
+import { decodeScreenConfig } from '@novastar/screen';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import master from '../src/MasterBrowser';
@@ -20,6 +22,13 @@ const controller = {
   WriteBrightness: vi.fn(),
   setMapping: vi.fn(),
   mappingEnabled: null as boolean | null,
+  configurationId: 'connection-1',
+  configurationBusy: false,
+  get isBusy() {
+    return this.configurationBusy;
+  },
+  devices: [],
+  readTopology: vi.fn(),
   session: { connection: { isConnected: true } },
 };
 
@@ -47,6 +56,7 @@ describe('NovaStar screen writes over HTTP', () => {
   beforeEach(() => {
     controller.screens = [];
     controller.mappingEnabled = null;
+    controller.configurationId = 'connection-1';
     controller.session.connection.isConnected = true;
     vi.resetAllMocks();
   });
@@ -64,6 +74,51 @@ describe('NovaStar screen writes over HTTP', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+
+  const configuration = (operation: string, fields: object = {}) =>
+    fetch(new URL(`/configuration/${operation}`, url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: device, connectionId: 'connection-1', ...fields }),
+    });
+
+  it('reads the classic topology over HTTP and rejects stale or overlapping configuration operations', async () => {
+    const topology = decodeScreenConfig(
+      readFileSync(new URL('./fixtures/novastar-test.scr', import.meta.url)),
+    );
+    let release!: () => void;
+    controller.readTopology.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          release = () => resolve(topology);
+        }),
+    );
+    const pending = configuration('read');
+    await vi.waitFor(() => expect(controller.readTopology).toHaveBeenCalledOnce());
+    try {
+      expect((await configuration('apply-card')).status).toBe(409);
+      expect((await mapping({ path: device, enabled: true })).status).toBe(409);
+      expect((await put('brightness', 42, -1)).status).toBe(409);
+    } finally {
+      release();
+    }
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect((await response.json()).current.targets.length).toBeGreaterThan(0);
+    expect((await configuration('apply-topology', { connectionId: 'previous' })).status).toBe(409);
+    expect(controller.readTopology).toHaveBeenCalledOnce();
+  });
+
+  it('requires file contents from the operator for classic configuration requests', async () => {
+    const result = await configuration('inspect-card', { filename: '/tmp/config.ncp' });
+    expect(result.status).toBe(400);
+    expect((await result.json()).message).toContain('файл');
+    const invalid = await configuration('inspect-topology', {
+      file: { filename: 'file.scr', content: 'invalid!' },
+    });
+    expect(invalid.status).toBe(400);
+    expect(controller.readTopology).not.toHaveBeenCalled();
+  });
 
   it('accepts explicit mapping off with empty receiver topology and reports only acknowledged commands', async () => {
     const changed = vi.fn();

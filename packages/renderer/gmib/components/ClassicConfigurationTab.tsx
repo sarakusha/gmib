@@ -1,0 +1,586 @@
+import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import RestoreIcon from '@mui/icons-material/Restore';
+import SaveAltIcon from '@mui/icons-material/SaveAlt';
+import {
+  Alert,
+  Box,
+  Button,
+  Checkbox,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
+  Divider,
+  FormControlLabel,
+  IconButton,
+  LinearProgress,
+  MenuItem,
+  Paper,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { useSnackbar } from 'notistack';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+
+import {
+  readClassicConfigurationFile,
+  useApplyClassicCardMutation,
+  useApplyClassicTopologyMutation,
+  useGetClassicConfigurationQuery,
+  useInspectClassicCardMutation,
+  useInspectClassicTopologyMutation,
+  useRestoreClassicTopologyMutation,
+} from '../api/classicConfiguration';
+
+import FilenameEllipsis from './FilenameEllipsis';
+import TaurusOperationDialog from './TaurusOperationDialog';
+
+import type { ClassicConfigurationFile } from '/@common/classicConfiguration';
+import type { ClassicCardInspection } from '/@common/classicReceivingCard';
+import type {
+  ClassicTopologyInspection,
+  ClassicTopologySummary,
+  ClassicTopologyTarget,
+} from '/@common/classicTopology';
+
+const isNotFound = (error: unknown): boolean =>
+  Boolean(
+    error &&
+    typeof error === 'object' &&
+    ('originalStatus' in error
+      ? error.originalStatus === 404
+      : 'status' in error && error.status === 404),
+  );
+
+const errorMessage = (error: unknown): string => {
+  if (typeof error === 'object' && error !== null) {
+    if ('data' in error) {
+      const { data } = error;
+      if (typeof data === 'string' && data.trim() && !data.trimStart().startsWith('<')) return data;
+      if (data && typeof data === 'object' && 'message' in data) return String(data.message);
+    }
+    if ('message' in error && typeof error.message === 'string') return error.message;
+  }
+  return 'Не удалось выполнить операцию.';
+};
+
+const targetKey = ({ sender, port, receivingCard }: ClassicTopologyTarget): string =>
+  [sender, port, receivingCard].join(':');
+
+const TopologyTable: React.FC<{ title: string; topology: ClassicTopologySummary }> = ({
+  title,
+  topology,
+}) => (
+  <Box>
+    <Typography variant="subtitle1">{title}</Typography>
+    {topology.screens.length ? (
+      <Table size="small" aria-label={title}>
+        <TableHead>
+          <TableRow>
+            <TableCell>Экран</TableCell>
+            <TableCell>Размер</TableCell>
+            <TableCell>Смещение</TableCell>
+            <TableCell>Порты</TableCell>
+            <TableCell>Карты</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {topology.screens.map((screen, index) => (
+            <TableRow key={index}>
+              <TableCell>{index + 1}</TableCell>
+              <TableCell>
+                {screen.width}×{screen.height}
+              </TableCell>
+              <TableCell>
+                {screen.offset ? `${screen.offset.x}, ${screen.offset.y}` : '—'}
+              </TableCell>
+              <TableCell>{screen.ports.map(port => port + 1).join(', ') || '—'}</TableCell>
+              <TableCell>{screen.cards}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    ) : (
+      <Typography color="text.secondary">Нет настроенных экранов.</Typography>
+    )}
+  </Box>
+);
+
+const FilePicker: React.FC<{
+  accept: string;
+  label: string;
+  filename: string;
+  disabled: boolean;
+  onSelect: (file: File) => void;
+}> = ({ accept, label, filename, disabled, onSelect }) => {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+      <FilenameEllipsis filename={filename} placeholder={label} sx={{ flexGrow: 1 }} />
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        hidden
+        disabled={disabled}
+        onChange={event => {
+          const input = event.currentTarget;
+          const file = input.files?.[0];
+          input.value = '';
+          if (file) onSelect(file);
+        }}
+      />
+      <IconButton aria-label={label} onClick={() => inputRef.current?.click()} disabled={disabled}>
+        <FolderOpenIcon />
+      </IconButton>
+    </Stack>
+  );
+};
+
+type Confirmation = 'topology' | 'restore' | 'card';
+type FileKind = 'topology' | 'card';
+const confirmationTitles = {
+  topology: 'Записать топологию SCR?',
+  restore: 'Восстановить предыдущую топологию?',
+  card: 'Применить конфигурацию приёмных карт?',
+};
+
+const operationTitles = {
+  inspectTopology: 'Проверка файла SCR',
+  inspectCard: 'Проверка файла приёмных карт',
+  topology: 'Запись топологии SCR',
+  restore: 'Восстановление топологии',
+  card: 'Запись параметров приёмных карт',
+};
+
+const ClassicConfigurationTab: React.FC<{
+  path: string;
+  connectionId: string;
+  deviceBusy: boolean;
+  selected: boolean;
+}> = ({ path, connectionId, deviceBusy, selected }) => {
+  const address = { path, connectionId };
+  const { enqueueSnackbar } = useSnackbar();
+  const {
+    currentData: state,
+    error: queryError,
+    isFetching,
+    refetch,
+  } = useGetClassicConfigurationQuery(address, {
+    skip: !selected,
+    refetchOnMountOrArgChange: true,
+  });
+  const [inspectTopology] = useInspectClassicTopologyMutation();
+  const [applyTopology] = useApplyClassicTopologyMutation();
+  const [restoreTopology] = useRestoreClassicTopologyMutation();
+  const [inspectCard] = useInspectClassicCardMutation();
+  const [applyCard] = useApplyClassicCardMutation();
+  const [topology, setTopology] = useState<{
+    file: ClassicConfigurationFile;
+    inspection: ClassicTopologyInspection;
+  }>();
+  const [card, setCard] = useState<{
+    file: ClassicConfigurationFile;
+    inspection: ClassicCardInspection;
+  }>();
+  const [topologyFilename, setTopologyFilename] = useState('');
+  const [cardFilename, setCardFilename] = useState('');
+  const [cabinetIndex, setCabinetIndex] = useState<number | ''>('');
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const [persist, setPersist] = useState(false);
+  const [reading, setReading] = useState<FileKind>();
+  const [operation, setOperation] = useState<keyof typeof operationTitles>();
+  const [error, setError] = useState<string>();
+  const [confirmation, setConfirmation] = useState<Confirmation>();
+  const generation = useRef(0);
+  const locked = useRef(false);
+  const blockedRef = useRef(false);
+  const lastTopology = useRef<string | undefined>(undefined);
+  const titleId = useId();
+  const knownTargets = state?.current.targets ?? [];
+  const targets = knownTargets.filter(target => selectedTargets.includes(targetKey(target)));
+  const cabinet = card?.inspection.cabinets.find(item => item.index === cabinetIndex);
+  const flashOperations = card?.inspection.format === 'ncp' ? (cabinet?.flashOperations ?? []) : [];
+  const erasesFlash = flashOperations.some(operation => operation.kind === 'erase');
+  const storesFlash = flashOperations.some(operation => operation.kind === 'store');
+  let flashWarning: string | undefined;
+  if (erasesFlash) {
+    flashWarning = storesFlash
+      ? 'Команды NCP очистят флеш-память выбранных карт и сохранят параметры.'
+      : 'Команды NCP очистят флеш-память выбранных карт.';
+  } else if (storesFlash) {
+    flashWarning = 'Команды NCP сохранят параметры во флеш-память выбранных карт.';
+  }
+  const unavailable = isNotFound(queryError);
+  const blocked = !selected || deviceBusy || isFetching || unavailable;
+  const busy = blocked || Boolean(operation || reading);
+  const hasTopology = !queryError && Boolean(state);
+  const writable = hasTopology && state?.canWriteTopology !== false;
+  const canConfirm = {
+    topology: writable && Boolean(topology) && topology?.inspection.canApply !== false,
+    restore: writable && Boolean(state?.backupAvailable),
+    card: hasTopology && Boolean(cabinet && targets.length),
+  };
+
+  useLayoutEffect(() => {
+    blockedRef.current = blocked;
+  }, [blocked]);
+
+  useLayoutEffect(() => {
+    if (!selected) {
+      setConfirmation(undefined);
+      if (!locked.current) {
+        generation.current += 1;
+        setReading(undefined);
+      }
+    }
+  }, [selected]);
+
+  useLayoutEffect(() => {
+    if (!state?.current || isFetching) return;
+    const currentTopology = JSON.stringify(state.current);
+    if (lastTopology.current && lastTopology.current !== currentTopology) {
+      setSelectedTargets([]);
+      setTopology(undefined);
+      setTopologyFilename('');
+    }
+    lastTopology.current = currentTopology;
+  }, [state, isFetching]);
+
+  useLayoutEffect(
+    () => () => {
+      generation.current += 1;
+    },
+    [],
+  );
+
+  const loadFile = async (kind: FileKind, selectedFile: File) => {
+    if (blocked || locked.current || (reading && reading !== kind)) return;
+    const request = ++generation.current;
+    setError(undefined);
+    setReading(kind);
+    if (kind === 'topology') {
+      setTopology(undefined);
+      setTopologyFilename(selectedFile.name);
+    } else {
+      setCard(undefined);
+      setCardFilename(selectedFile.name);
+      setCabinetIndex('');
+      setSelectedTargets([]);
+      setPersist(false);
+    }
+
+    try {
+      const file = await readClassicConfigurationFile(selectedFile);
+      if (request !== generation.current || blockedRef.current) return;
+      locked.current = true;
+      setOperation(kind === 'topology' ? 'inspectTopology' : 'inspectCard');
+      const args = { ...address, file };
+      if (kind === 'topology') {
+        const inspection = await inspectTopology(args).unwrap();
+        if (request === generation.current) setTopology({ file, inspection });
+      } else {
+        const inspection = await inspectCard(args).unwrap();
+        if (request === generation.current) {
+          setCard({ file, inspection });
+          if (inspection.cabinets.length === 1) setCabinetIndex(inspection.cabinets[0].index);
+        }
+      }
+    } catch (reason) {
+      if (request === generation.current) setError(errorMessage(reason));
+    } finally {
+      if (request === generation.current) {
+        locked.current = false;
+        setReading(undefined);
+        setOperation(undefined);
+      }
+    }
+  };
+
+  const confirmOperation = async () => {
+    if (busy || locked.current || !confirmation || !canConfirm[confirmation]) return;
+    const request = ++generation.current;
+    locked.current = true;
+    setConfirmation(undefined);
+    setError(undefined);
+    setOperation(confirmation);
+    try {
+      if (confirmation === 'card' && card && cabinet && targets.length) {
+        const result = await applyCard({
+          ...address,
+          file: card.file,
+          cabinetIndex: cabinet.index,
+          targets,
+          persist: card.inspection.format === 'rcfgx' && persist,
+          ...(flashOperations.length ? { confirmEmbeddedFlash: true } : {}),
+        }).unwrap();
+        if (request === generation.current) {
+          enqueueSnackbar(result.message, { variant: 'success' });
+        }
+      } else if (confirmation === 'topology' && topology) {
+        await applyTopology({ ...address, file: topology.file }).unwrap();
+        if (request === generation.current) {
+          enqueueSnackbar('Топология записана, сохранена и проверена', { variant: 'success' });
+          setTopology(undefined);
+          setTopologyFilename('');
+          setSelectedTargets([]);
+        }
+      } else if (confirmation === 'restore' && state?.backupAvailable) {
+        await restoreTopology(address).unwrap();
+        if (request === generation.current) {
+          enqueueSnackbar('Предыдущая топология восстановлена', { variant: 'success' });
+          setTopology(undefined);
+          setTopologyFilename('');
+          setSelectedTargets([]);
+        }
+      }
+    } catch (reason) {
+      if (request === generation.current) setError(errorMessage(reason));
+    } finally {
+      if (request === generation.current) {
+        locked.current = false;
+        setOperation(undefined);
+      }
+    }
+  };
+
+  let cardConfirmationText = 'Параметры будут применены без сохранения во флеш-память.';
+  if (flashWarning) {
+    cardConfirmationText = flashWarning;
+  } else if (persist) {
+    cardConfirmationText = 'Параметры будут сохранены во флеш-память выбранных карт.';
+  }
+  const confirmationText = {
+    topology: 'Топология из SCR будет записана, сохранена и проверена на контроллере.',
+    restore: 'Топология из резервной копии будет записана и сохранена на контроллере.',
+    card: `Выбрано карт: ${targets.length}. ${cardConfirmationText}`,
+  };
+  const toggleTarget = (key: string, checked: boolean) =>
+    setSelectedTargets(previous =>
+      checked ? [...previous, key] : previous.filter(target => target !== key),
+    );
+
+  if (!selected) return null;
+  if (unavailable) {
+    return <Alert severity="info">Конфигурация недоступна на этом узле GMIB.</Alert>;
+  }
+
+  return (
+    <Paper sx={{ p: 2 }}>
+      <Stack spacing={2}>
+        {isFetching && <LinearProgress aria-label="Чтение текущей топологии" />}
+        {!isFetching && (queryError || state?.warning || state?.canWriteTopology === false) && (
+          <Alert
+            severity={queryError ? 'error' : 'warning'}
+            action={
+              <Button
+                color="inherit"
+                onClick={() => void refetch()}
+                disabled={deviceBusy || Boolean(operation || reading)}
+              >
+                Повторить
+              </Button>
+            }
+          >
+            {queryError
+              ? errorMessage(queryError)
+              : (state?.warning ?? 'Актуальная топология недоступна. Запись SCR отключена.')}
+          </Alert>
+        )}
+        {error && <Alert severity="error">{error}</Alert>}
+        <Typography variant="h6">Топология экрана</Typography>
+        {state && (
+          <TopologyTable
+            title={
+              queryError
+                ? 'Последняя прочитанная топология'
+                : state.canWriteTopology === false
+                  ? 'Сохранённая топология'
+                  : 'Текущая топология'
+            }
+            topology={state.current}
+          />
+        )}
+        <FilePicker
+          accept=".scr"
+          label="Выбрать SCR"
+          filename={topologyFilename}
+          disabled={blocked || Boolean(operation || confirmation) || reading === 'card'}
+          onSelect={file => void loadFile('topology', file)}
+        />
+        {topology && (
+          <>
+            <TopologyTable title="Топология из SCR" topology={topology.inspection.target} />
+            {topology.inspection.warnings
+              .filter(warning => isFetching || queryError || warning !== state?.warning)
+              .map(warning => (
+                <Alert severity="warning" key={warning}>
+                  {warning}
+                </Alert>
+              ))}
+          </>
+        )}
+        <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+          <Button
+            startIcon={<RestoreIcon />}
+            disabled={busy || !canConfirm.restore}
+            onClick={() => setConfirmation('restore')}
+          >
+            Восстановить
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<SaveAltIcon />}
+            disabled={busy || !canConfirm.topology}
+            onClick={() => setConfirmation('topology')}
+          >
+            Применить SCR
+          </Button>
+        </Stack>
+
+        <Divider />
+        <Typography variant="h6">Приёмные карты</Typography>
+        <FilePicker
+          accept=".rcfgx,.ncp"
+          label="Выбрать RCFGX или NCP"
+          filename={cardFilename}
+          disabled={blocked || Boolean(operation || confirmation) || reading === 'topology'}
+          onSelect={file => void loadFile('card', file)}
+        />
+        {reading && <LinearProgress aria-label="Чтение файла" />}
+        {card && (
+          <>
+            <TextField
+              select
+              size="small"
+              label="Кабинет из файла"
+              value={cabinetIndex}
+              disabled={busy}
+              onChange={event => {
+                setCabinetIndex(Number(event.target.value));
+                setConfirmation(undefined);
+                setSelectedTargets([]);
+                setPersist(false);
+              }}
+            >
+              {card.inspection.cabinets.map(item => (
+                <MenuItem key={item.index} value={item.index}>
+                  {item.name || `Кабинет ${item.index + 1}`}
+                  {item.model ? ` (${item.model})` : ''}
+                </MenuItem>
+              ))}
+            </TextField>
+            {cabinet && (
+              <Typography variant="body2">
+                Параметров в профиле: {cabinet.parameterCount}
+              </Typography>
+            )}
+            {flashWarning && <Alert severity="warning">{flashWarning}</Alert>}
+            <Typography variant="subtitle1">Карты для записи</Typography>
+            {knownTargets.length > 1 && (
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    disabled={busy}
+                    checked={targets.length === knownTargets.length}
+                    indeterminate={targets.length > 0 && targets.length < knownTargets.length}
+                    onChange={event => {
+                      setSelectedTargets(event.target.checked ? knownTargets.map(targetKey) : []);
+                    }}
+                  />
+                }
+                label="Выбрать все карты"
+              />
+            )}
+            {knownTargets.length ? (
+              <Stack sx={{ maxHeight: 240, overflowY: 'auto', px: 1 }}>
+                {knownTargets.map(target => {
+                  const key = targetKey(target);
+                  return (
+                    <FormControlLabel
+                      key={key}
+                      control={
+                        <Checkbox
+                          checked={selectedTargets.includes(key)}
+                          disabled={busy}
+                          onChange={event => toggleTarget(key, event.target.checked)}
+                        />
+                      }
+                      label={`Контроллер ${target.sender + 1}, порт ${target.port + 1}, карта ${target.receivingCard + 1}`}
+                    />
+                  );
+                })}
+              </Stack>
+            ) : (
+              <Typography color="text.secondary">Нет адресов приёмных карт для записи.</Typography>
+            )}
+            {card.inspection.format === 'rcfgx' && (
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={persist}
+                    disabled={busy}
+                    onChange={event => setPersist(event.target.checked)}
+                  />
+                }
+                label="Сохранить во флеш-память"
+              />
+            )}
+            <Box sx={{ alignSelf: 'flex-end' }}>
+              <Button
+                variant="contained"
+                disabled={busy || !canConfirm.card}
+                onClick={() => setConfirmation('card')}
+              >
+                Применить к картам
+              </Button>
+            </Box>
+          </>
+        )}
+      </Stack>
+
+      <Dialog
+        open={Boolean(confirmation)}
+        onClose={() => setConfirmation(undefined)}
+        aria-labelledby={titleId}
+      >
+        {confirmation && (
+          <>
+            <DialogTitle id={titleId}>{confirmationTitles[confirmation]}</DialogTitle>
+            <DialogContent>
+              <DialogContentText>{confirmationText[confirmation]}</DialogContentText>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setConfirmation(undefined)}>Отмена</Button>
+              <Button
+                variant="contained"
+                disabled={busy || !canConfirm[confirmation]}
+                onClick={() => void confirmOperation()}
+              >
+                Подтвердить
+              </Button>
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+      <TaurusOperationDialog
+        open={Boolean(operation)}
+        title={operation ? operationTitles[operation] : ''}
+      >
+        {operation && operation in confirmationTitles
+          ? 'Не отключайте питание до завершения операции.'
+          : undefined}
+      </TaurusOperationDialog>
+    </Paper>
+  );
+};
+
+export default ClassicConfigurationTab;

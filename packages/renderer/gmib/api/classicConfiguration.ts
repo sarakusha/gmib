@@ -1,0 +1,112 @@
+import { supportsFeature } from '/@common/capabilities';
+import {
+  type ClassicConfigurationDevice,
+  type ClassicConfigurationFile,
+  MAX_CLASSIC_FILE_BYTES,
+} from '/@common/classicConfiguration';
+import type { ClassicTopologyInspection, ClassicTopologyState } from '/@common/classicTopology';
+import type {
+  ClassicCardApplyResult,
+  ClassicCardInspection,
+  ClassicCardTarget,
+} from '/@common/classicReceivingCard';
+import { isRemoteSession, version } from '/@common/remote';
+
+import baseQuery from '../../common/authBaseQuery';
+import novastarApi from './novastar';
+
+type WithFile = ClassicConfigurationDevice & { file: ClassicConfigurationFile };
+type ApplyCard = WithFile & {
+  cabinetIndex: number;
+  targets: ClassicCardTarget[];
+  persist: boolean;
+  confirmEmbeddedFlash?: boolean;
+};
+
+export async function readClassicConfigurationFile(file: File): Promise<ClassicConfigurationFile> {
+  if (!file.size || file.size > MAX_CLASSIC_FILE_BYTES) {
+    throw new Error(
+      `Размер файла должен быть от 1 байта до ${MAX_CLASSIC_FILE_BYTES / 1024 / 1024} МБ`,
+    );
+  }
+  const content = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = reader.result;
+      if (typeof data !== 'string') {
+        reject(new Error('Не удалось прочитать файл конфигурации'));
+        return;
+      }
+      resolve(data.slice(data.indexOf(',') + 1));
+    };
+    reader.onerror = () => reject(new Error('Не удалось прочитать файл конфигурации'));
+    reader.readAsDataURL(file);
+  });
+  return { filename: file.name, content };
+}
+
+function request<Result>(operation: string) {
+  return async (
+    body: ClassicConfigurationDevice,
+    api: Parameters<typeof baseQuery>[1],
+    extra: Parameters<typeof baseQuery>[2],
+  ) => {
+    if (!supportsFeature('novastarConfiguration', version, isRemoteSession)) {
+      return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
+    }
+    const result = await baseQuery(
+      {
+        url: `novastar/configuration/${operation}`,
+        method: 'POST',
+        body,
+        responseHandler: 'content-type',
+      },
+      api,
+      extra,
+    );
+    return result.error ? { error: result.error } : { data: result.data as Result };
+  };
+}
+
+const topologyTag = (_result: unknown, _error: unknown, device: ClassicConfigurationDevice) => [
+  { type: 'ClassicTopology' as const, id: device.connectionId },
+];
+
+const classicApi = novastarApi
+  .enhanceEndpoints({ addTagTypes: ['ClassicTopology'] })
+  .injectEndpoints({
+    endpoints: build => ({
+      getClassicConfiguration: build.query<ClassicTopologyState, ClassicConfigurationDevice>({
+        queryFn: request<ClassicTopologyState>('read'),
+        providesTags: topologyTag,
+      }),
+      inspectClassicTopology: build.mutation<ClassicTopologyInspection, WithFile>({
+        queryFn: request<ClassicTopologyInspection>('inspect-topology'),
+      }),
+      applyClassicTopology: build.mutation<ClassicTopologyState, WithFile>({
+        queryFn: request<ClassicTopologyState>('apply-topology'),
+        invalidatesTags: topologyTag,
+      }),
+      restoreClassicTopology: build.mutation<ClassicTopologyState, ClassicConfigurationDevice>({
+        queryFn: request<ClassicTopologyState>('restore-topology'),
+        invalidatesTags: topologyTag,
+      }),
+      inspectClassicCard: build.mutation<ClassicCardInspection, WithFile>({
+        queryFn: request<ClassicCardInspection>('inspect-card'),
+      }),
+      applyClassicCard: build.mutation<ClassicCardApplyResult, ApplyCard>({
+        queryFn: request<ClassicCardApplyResult>('apply-card'),
+      }),
+    }),
+  });
+
+export const {
+  useGetClassicConfigurationQuery,
+  useInspectClassicTopologyMutation,
+  useApplyClassicTopologyMutation,
+  useRestoreClassicTopologyMutation,
+  useInspectClassicCardMutation,
+  useApplyClassicCardMutation,
+} = classicApi;
+
+export default classicApi;

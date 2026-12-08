@@ -22,17 +22,21 @@ import type {
 
 import debugFactory from 'debug';
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { connect } from 'net';
 import dgram, { type Socket } from 'dgram';
 import { networkInterfaces } from 'os';
 import pathModule from 'node:path';
 import flatten from 'lodash/flatten';
 
-import { Connection, series } from '@novastar/codec';
+import { Connection, Request, series } from '@novastar/codec';
+import AddressMapping from '@novastar/native/AddressMapping';
 import { findNetDevices, MULTICAST_ADDRESS, net, REQ, UDP_PORT } from '@novastar/net';
 import {
   loadNcpConfig,
+  type NcpCabinetConfig,
+  type NcpSendOptions,
+  type NcpTarget,
   reorderNcpDataGroupBlocks,
   ScreenConfigurator,
   sendNcpCabinetConfig,
@@ -112,7 +116,10 @@ export class ScreenWriteTargetError extends Error {
   }
 }
 
-function getScreenWriteTarget(controller: ScreenConfigurator, screen: number): number {
+function getScreenWriteTarget(controller: SafeScreenConfigurator, screen: number): number {
+  if (controller.configurationBusy) {
+    throw new ScreenWriteTargetError(409, 'Выполняется настройка контроллера');
+  }
   if (screen === -1) return screen;
   if (!Number.isSafeInteger(screen) || screen < 0) {
     throw new ScreenWriteTargetError(400, 'Индекс экрана должен быть целым числом от 0 или -1');
@@ -135,6 +142,26 @@ class SafeScreenConfigurator extends ScreenConfigurator {
 
   mappingRequest?: symbol;
 
+  configurationId = randomUUID();
+
+  configurationBusy = false;
+
+  sendClassicNcp = this.queue(
+    (cabinet: NcpCabinetConfig, target: NcpTarget, options?: NcpSendOptions) =>
+      sendNcpCabinetConfig(this.session, cabinet, target, options),
+  );
+
+  readStoredTopology = this.queue(() => this.reloadImpl(false));
+
+  // NovaLCT NewSoftSpaceBasicAccessor.ReadVirtualMapAddrNewData reads this sender register.
+  readTopologyVirtualMap = this.queue(async (sender: number) => {
+    const request = new Request(AddressMapping.VirtualLenNewOccupancy, 'ReadTopologyVirtualMap');
+    request.destination = sender;
+    request.address = AddressMapping.VirtualMapAddrNew;
+    const packet = await this.session.connection.send(request);
+    return packet.data.length === 1 ? packet.data[0] : undefined;
+  });
+
   safeReload(): Promise<void> {
     this.#isBusy += 1;
     return this.reload()
@@ -145,7 +172,7 @@ class SafeScreenConfigurator extends ScreenConfigurator {
   }
 
   get isBusy() {
-    return this.#isBusy > 0;
+    return this.#isBusy > 0 || this.configurationBusy;
   }
 
   timeout: NodeJS.Timeout | undefined;
@@ -275,8 +302,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       session.close();
       return;
     }
-    if (this.novastarControls.has(address)) {
-      this.emit('change', address, { connected: true });
+    const existing = this.novastarControls.get(address);
+    if (existing) {
+      this.emit('change', address, { connected: true, configurationId: existing.configurationId });
     } else {
       const controller = new SafeScreenConfigurator(session);
       this.novastarControls.set(address, controller);
@@ -285,6 +313,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         isBusy: controller.isBusy,
         connected: true,
         mappingEnabled: controller.mappingEnabled,
+        configurationId: controller.configurationId,
       });
       void this.reload(address, true);
       setTimeout(() => {
@@ -307,10 +336,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     if (controller) {
       controller.mappingEnabled = null;
       controller.mappingRequest = undefined;
+      controller.configurationId = randomUUID();
     }
     this.emit('change', address, {
       connected: false,
       mappingEnabled: null,
+      configurationId: controller?.configurationId,
     });
   };
 
@@ -384,6 +415,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         isBusy: true,
         connected: true,
         mappingEnabled: controller.mappingEnabled,
+        configurationId: controller.configurationId,
         isSerial: controller.isSerial,
       };
     } catch (err) {
@@ -411,6 +443,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
     const controller = this.novastarControls.get(address);
     if (!controller) return;
+    if (controller.configurationBusy) return;
     this.emit('change', address, { isBusy: true });
     await controller.safeReload();
     const novastar = await this.getNovastar(address, first);
@@ -427,6 +460,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     if (!controller.session.connection.isConnected) {
       throw new ScreenWriteTargetError(409, 'Контроллер отключён');
     }
+    if (controller.configurationBusy)
+      throw new ScreenWriteTargetError(409, 'Выполняется настройка контроллера');
     if (controller.mappingRequest) {
       throw new ScreenWriteTargetError(409, 'Предыдущая команда Mapping ещё выполняется');
     }
@@ -446,6 +481,43 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       this.emit('change', address, { mappingEnabled: enabled });
     } finally {
       if (controller.mappingRequest === request) controller.mappingRequest = undefined;
+    }
+  }
+
+  async withClassicConfiguration<T>(
+    address: string,
+    connectionId: string,
+    operation: (controller: SafeScreenConfigurator, assertCurrent: () => void) => Promise<T>,
+    refreshProperties = false,
+  ): Promise<T> {
+    const controller = this.novastarControls.get(address);
+    if (!controller) throw new ScreenWriteTargetError(404, 'Контроллер не найден');
+    const current = () =>
+      this.novastarControls.get(address) === controller &&
+      controller.configurationId === connectionId &&
+      controller.session.connection.isConnected;
+    const assertCurrent = () => {
+      if (!current()) throw new ScreenWriteTargetError(409, 'Соединение с контроллером изменилось');
+    };
+    assertCurrent();
+    if (controller.isBusy || controller.mappingRequest) {
+      throw new ScreenWriteTargetError(409, 'Контроллер занят');
+    }
+    controller.configurationBusy = true;
+    this.emit('change', address, { isBusy: true });
+    try {
+      const result = await operation(controller, assertCurrent);
+      assertCurrent();
+      if (refreshProperties) {
+        const device = await this.getNovastar(address);
+        if (device && current()) this.emit('update', device);
+      }
+      return result;
+    } finally {
+      controller.configurationBusy = false;
+      if (this.novastarControls.get(address) === controller) {
+        this.emit('change', address, { isBusy: controller.isBusy });
+      }
     }
   }
 
@@ -1353,6 +1425,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
             isBusy: controller.isBusy,
             connected: controller.session.connection.isConnected,
             mappingEnabled: controller.mappingEnabled,
+            configurationId: controller.configurationId,
             isSerial: controller.isSerial,
           }
         );
@@ -1393,6 +1466,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
             isBusy: ctrl.isBusy,
             connected: true,
             mappingEnabled: ctrl.mappingEnabled,
+            configurationId: ctrl.configurationId,
           });
           setTimeout(() => {
             void this.reload(id, true);

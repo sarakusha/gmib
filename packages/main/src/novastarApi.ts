@@ -13,8 +13,10 @@ import type { FilterNames } from '/@common/helpers';
 
 import master, { ScreenWriteTargetError } from './MasterBrowser';
 import { saveTaurusNcpDataGroupOrder } from './taurusNcp';
+import classicConfigurationApi from './classicConfigurationApi';
 
 const api = express.Router();
+api.use('/configuration', classicConfigurationApi);
 
 // const events = [
 //   'add',

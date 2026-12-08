@@ -71,6 +71,11 @@ export const localConfigSchema: Schema<LocalConfig> = {
     additionalProperties: { type: 'string' },
     default: {},
   },
+  classicTopologyBackups: {
+    type: 'object',
+    additionalProperties: { type: 'string' },
+    default: {},
+  },
   taurusConfigurationBackups: {
     type: 'object',
     default: {},

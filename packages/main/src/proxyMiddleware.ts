@@ -397,17 +397,20 @@ const middleware = express.Router();
 
 middleware.use('/novastar', async (req, res, next) => {
   await ready.promise;
-  if (
-    masterProxy &&
-    req.method === 'PUT' &&
-    req.path === '/mapping' &&
-    !supportsFeature('novastarMapping', masterProxy.version, true)
-  ) {
-    res.sendStatus(404);
-    return;
+  if (masterProxy) {
+    const feature = req.path.startsWith('/configuration/')
+      ? 'novastarConfiguration'
+      : req.method === 'PUT' && req.path === '/mapping'
+        ? 'novastarMapping'
+        : undefined;
+    if (feature && !supportsFeature(feature, masterProxy.version, true)) {
+      res.sendStatus(404);
+      return;
+    }
+    void masterProxy(req, res, next);
+  } else {
+    next();
   }
-  if (masterProxy) void masterProxy(req, res, next);
-  else next();
 });
 
 export default middleware;

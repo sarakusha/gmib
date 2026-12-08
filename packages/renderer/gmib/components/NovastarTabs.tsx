@@ -1,8 +1,15 @@
 import { Container, Paper, Tab, Tabs } from '@mui/material';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 import FixedHeadLayout from '../../common/FixedHeadLayout';
 
+import { useSelector } from '../store';
+import { selectCurrentTab } from '../store/selectors';
+
+import { supportsFeature } from '/@common/capabilities';
+import { isRemoteSession, version } from '/@common/remote';
+
+import ClassicConfigurationTab from './ClassicConfigurationTab';
 import NovastarDeviceTab from './NovastarDeviceTab';
 import NovastarTelemetryTab from './NovastarTelemetryTab';
 import TaurusConfigurationTab from './TaurusConfigurationTab';
@@ -26,8 +33,18 @@ import type { Novastar } from '/@common/novastar';
 type TabsType = 'props' | 'telemetry' | 'configuration';
 
 const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) => {
-  const [value, setValue] = useState<TabsType>('props');
+  const [requestedTab, setValue] = useState<TabsType>('props');
   const isTaurus = Boolean(device?.taurus);
+  const currentTab = useSelector(selectCurrentTab);
+  const connectionId = device?.configurationId;
+  const isClassicSupported =
+    Boolean(connectionId) && supportsFeature('novastarConfiguration', version, isRemoteSession);
+  const hasConfiguration = isTaurus || isClassicSupported;
+  const value = requestedTab === 'configuration' && !hasConfiguration ? 'props' : requestedTab;
+
+  useEffect(() => {
+    if (requestedTab !== value) setValue(value);
+  }, [requestedTab, value]);
   return (
     <FixedHeadLayout className="yu6ODejliBoLEEgGBmOEe rlXINR-cZo5bnISD5TaUT">
       <Paper square>
@@ -40,7 +57,7 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
         >
           <Tab label="Свойства" value="props" />
           <Tab label="Телеметрия" value="telemetry" />
-          {isTaurus && <Tab label="Конфигурация" value="configuration" />}
+          {hasConfiguration && <Tab label="Конфигурация" value="configuration" />}
         </Tabs>
       </Paper>
       <Container>
@@ -51,6 +68,15 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
             key={device?.path}
             device={device}
             selected={value === 'configuration'}
+          />
+        )}
+        {!isTaurus && isClassicSupported && device && connectionId && (
+          <ClassicConfigurationTab
+            key={JSON.stringify([device.path, connectionId])}
+            path={device.path}
+            connectionId={connectionId}
+            deviceBusy={device.isBusy}
+            selected={value === 'configuration' && currentTab === 'devices'}
           />
         )}
       </Container>

@@ -1,0 +1,471 @@
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import NovastarTabs from './NovastarTabs';
+
+import type { Novastar } from '/@common/novastar';
+
+const mock = vi.hoisted(() => ({
+  remote: false,
+  version: undefined as string | undefined,
+  tab: 'devices',
+  read: vi.fn(),
+  query: vi.fn(),
+  inspectTopology: vi.fn(),
+  applyTopology: vi.fn(),
+  restore: vi.fn(),
+  inspectCard: vi.fn(),
+  applyCard: vi.fn(),
+  enqueueSnackbar: vi.fn(),
+}));
+
+vi.mock('../api/classicConfiguration', () => ({
+  readClassicConfigurationFile: mock.read,
+  useGetClassicConfigurationQuery: mock.query,
+  useInspectClassicTopologyMutation: () => [mock.inspectTopology],
+  useApplyClassicTopologyMutation: () => [mock.applyTopology],
+  useRestoreClassicTopologyMutation: () => [mock.restore],
+  useInspectClassicCardMutation: () => [mock.inspectCard],
+  useApplyClassicCardMutation: () => [mock.applyCard],
+}));
+
+vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector() }));
+vi.mock('../store/selectors', () => ({
+  selectCurrentTab: () => mock.tab,
+}));
+vi.mock('/@common/remote', () => ({
+  get isRemoteSession() {
+    return mock.remote;
+  },
+  get version() {
+    return mock.version;
+  },
+}));
+vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: mock.enqueueSnackbar }) }));
+vi.mock('./TaurusConfigurationTab', () => ({
+  default: ({ selected }: { selected: boolean }) => selected && <p>Taurus configuration</p>,
+}));
+vi.mock('./NovastarDeviceTab', () => ({ default: () => null }));
+vi.mock('./NovastarTelemetryTab', () => ({ default: () => null }));
+
+const device: Novastar = {
+  path: 'classic',
+  connected: true,
+  isBusy: false,
+  configurationId: 'connection',
+};
+const address = { path: device.path, connectionId: device.configurationId };
+const target = { sender: 0, port: 1, receivingCard: 2 };
+const state = {
+  current: { screens: [{ width: 320, height: 128, cards: 1, ports: [1] }], targets: [target] },
+  backupAvailable: true,
+};
+const incoming = {
+  screens: [{ width: 640, height: 128, cards: 1, ports: [1] }],
+  targets: [target],
+};
+const unwrap = <T,>(value: T) => ({ unwrap: () => Promise.resolve(value) });
+
+describe('NovaStar Classic configuration', () => {
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  const render = (novastar = device) => act(() => root.render(<NovastarTabs device={novastar} />));
+  const buttons = (description: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('button')).filter(
+      button => button.textContent?.trim() === description,
+    );
+  const button = (description: string) => {
+    const [match] = buttons(description);
+    if (!match) throw new Error(`Missing button: ${description}`);
+    return match;
+  };
+  const click = async (description: string) => {
+    await act(() => {
+      button(description).click();
+      return Promise.resolve();
+    });
+  };
+  const choose = async (accept: string, name: string) => {
+    const input = container.querySelector<HTMLInputElement>(`input[accept="${accept}"]`);
+    if (!input) throw new Error(`Missing file input: ${accept}`);
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [new File(['test'], name)],
+    });
+    await act(() => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return Promise.resolve();
+    });
+  };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    mock.tab = 'devices';
+    mock.remote = false;
+    mock.version = undefined;
+    mock.read.mockImplementation((file: File) =>
+      Promise.resolve({ filename: file.name, content: 'dGVzdA==' }),
+    );
+    mock.query.mockReturnValue({ currentData: state });
+    mock.inspectTopology.mockReturnValue(
+      unwrap({ target: incoming, warnings: ['Проверьте порты'] }),
+    );
+    mock.applyTopology.mockReturnValue(unwrap({ current: incoming, backupAvailable: true }));
+    mock.restore.mockReturnValue(unwrap(state));
+    mock.inspectCard.mockReturnValue(
+      unwrap({ format: 'rcfgx', cabinets: [{ index: 3, name: 'Кабинет', parameterCount: 2 }] }),
+    );
+    mock.applyCard.mockReturnValue(unwrap({ message: 'Параметры применены' }));
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('only reads while a supported Classic configuration tab is visible', async () => {
+    mock.remote = true;
+    mock.version = '5.7.9';
+    render();
+    expect(buttons('Конфигурация')).toHaveLength(0);
+    expect(mock.query).not.toHaveBeenCalled();
+
+    mock.version = '5.8.0';
+    render();
+    expect(buttons('Конфигурация')).toHaveLength(1);
+    expect(mock.query.mock.calls.at(-1)?.[1]).toMatchObject({ skip: true });
+    await click('Конфигурация');
+    expect(mock.query.mock.calls.at(-1)).toMatchObject([address, { skip: false }]);
+
+    mock.tab = 'help';
+    mock.query.mockClear();
+    render();
+    expect(mock.query.mock.calls.at(-1)?.[1]).toMatchObject({ skip: true });
+    mock.tab = 'devices';
+    mock.query.mockClear();
+    await act(() => {
+      mock.version = '5.7.9';
+      root.render(<NovastarTabs device={device} />);
+      return Promise.resolve();
+    });
+    expect(button('Свойства').getAttribute('aria-selected')).toBe('true');
+    expect(mock.query).not.toHaveBeenCalled();
+  });
+
+  it('opens on newer remote hosts, and once opened reports a missing endpoint', async () => {
+    mock.remote = true;
+    mock.version = '5.8.1';
+    mock.query.mockReturnValue({
+      error: { status: 'PARSING_ERROR', originalStatus: 404, data: '<!DOCTYPE html>' },
+    });
+    render();
+    await click('Конфигурация');
+    expect(container.textContent).toContain('Конфигурация недоступна на этом узле GMIB.');
+    expect(buttons('Применить SCR')).toHaveLength(0);
+    expect(container.querySelector('input[type="file"]')).toBeNull();
+  });
+
+  it('previews SCR and card files when only saved topology is available', async () => {
+    mock.query.mockReturnValue({
+      currentData: { ...state, warning: 'Доступна сохранённая схема', canWriteTopology: false },
+    });
+    mock.inspectTopology.mockReturnValue(
+      unwrap({
+        target: incoming,
+        warnings: ['Доступна сохранённая схема', 'Проверьте порты'],
+        canApply: false,
+      }),
+    );
+    render();
+    await click('Конфигурация');
+    expect(container.textContent).toContain('Доступна сохранённая схема');
+    await choose('.scr', 'display.scr');
+    expect(container.textContent).toContain('Топология из SCR');
+    expect(container.textContent?.match(/Доступна сохранённая схема/g)).toHaveLength(1);
+    expect(container.textContent).toContain('Проверьте порты');
+    expect(button('Применить SCR').disabled).toBe(true);
+    expect(button('Восстановить').disabled).toBe(true);
+    await choose('.rcfgx,.ncp', 'panel.rcfgx');
+    const card = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    await act(() => {
+      card?.click();
+      return Promise.resolve();
+    });
+    expect(button('Применить к картам').disabled).toBe(false);
+  });
+
+  it('allows file inspection and manual retry after a read error but blocks writes', async () => {
+    const refetch = vi.fn();
+    mock.query.mockReturnValue({
+      error: { status: 502, data: { message: 'Не удалось прочитать топологию' } },
+      refetch,
+    });
+    mock.inspectCard.mockReturnValue(
+      unwrap({ format: 'ncp', cabinets: [{ index: 0, name: 'Профиль NCP', parameterCount: 1 }] }),
+    );
+    render();
+    await click('Конфигурация');
+    await click('Повторить');
+    expect(refetch).toHaveBeenCalledOnce();
+    await choose('.scr', 'display.scr');
+    expect(container.textContent).toContain('Топология из SCR');
+    expect(button('Применить SCR').disabled).toBe(true);
+    await choose('.rcfgx,.ncp', 'panel.ncp');
+    expect(container.textContent).toContain('Профиль NCP');
+    expect(button('Применить к картам').disabled).toBe(true);
+    expect(button('Восстановить').disabled).toBe(true);
+  });
+
+  it('shows the error message returned by the host', async () => {
+    mock.inspectTopology.mockReturnValue({
+      unwrap: () =>
+        Promise.reject(
+          Object.assign(new Error('Conflict'), {
+            status: 409,
+            data: { message: 'Контроллер занят' },
+          }),
+        ),
+    });
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+    expect(container.textContent).toContain('Контроллер занят');
+    expect(button('Применить SCR').disabled).toBe(true);
+  });
+
+  it('keeps Taurus configuration available on an older remote host', async () => {
+    mock.remote = true;
+    mock.version = '5.7.9';
+    render({ ...device, taurus: {} as Novastar['taurus'] });
+    await click('Конфигурация');
+    expect(container.textContent).toContain('Taurus configuration');
+    expect(mock.query).not.toHaveBeenCalled();
+  });
+
+  it('previews SCR and confirms both writing and restoring', async () => {
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+    expect(container.textContent).toContain('320×128');
+    expect(container.textContent).toContain('640×128');
+    expect(container.textContent).toContain('Проверьте порты');
+    expect(mock.applyTopology).not.toHaveBeenCalled();
+    await click('Применить SCR');
+    await click('Подтвердить');
+    expect(mock.applyTopology).toHaveBeenCalledWith({
+      ...address,
+      file: { filename: 'display.scr', content: 'dGVzdA==' },
+    });
+    await click('Восстановить');
+    await click('Подтвердить');
+    expect(mock.restore).toHaveBeenCalledWith(address);
+  });
+
+  it('distinguishes identical screen sizes with different offsets in the SCR preview', async () => {
+    const [screen] = state.current.screens;
+    const current = {
+      ...state.current,
+      screens: [{ ...screen, offset: { x: 0, y: 0 } }, screen],
+    };
+    const next = {
+      ...current,
+      screens: [{ ...screen, offset: { x: 48, y: 12 } }, screen],
+    };
+    mock.query.mockReturnValue({ currentData: { ...state, current } });
+    mock.inspectTopology.mockReturnValue(unwrap({ target: next, warnings: [] }));
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+
+    const offsets = (title: string) => {
+      const table = container.querySelector(`table[aria-label="${title}"]`);
+      expect(
+        Array.from(table?.querySelectorAll('thead th') ?? [], cell => cell.textContent),
+      ).toEqual(['Экран', 'Размер', 'Смещение', 'Порты', 'Карты']);
+      return Array.from(
+        table?.querySelectorAll('tbody td:nth-child(3)') ?? [],
+        cell => cell.textContent,
+      );
+    };
+    expect(offsets('Текущая топология')).toEqual(['0, 0', '—']);
+    expect(offsets('Топология из SCR')).toEqual(['48, 12', '—']);
+    expect(mock.applyTopology).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { format: 'rcfgx', persist: false },
+    { format: 'rcfgx', persist: true },
+    { format: 'ncp', persist: false },
+  ])(
+    'applies $format only to selected cards with persist=$persist',
+    async ({ format, persist }) => {
+      mock.inspectCard.mockReturnValue(
+        unwrap({ format, cabinets: [{ index: 3, name: 'Кабинет', parameterCount: 2 }] }),
+      );
+      render();
+      await click('Конфигурация');
+      await choose('.rcfgx,.ncp', `cabinet.${format}`);
+      expect(button('Применить к картам').disabled).toBe(true);
+      const [card, persistCheckbox] =
+        container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      expect(card.closest('label')?.textContent).toContain('Контроллер 1, порт 2, карта 3');
+      if (format === 'ncp') expect(persistCheckbox).toBeUndefined();
+      else expect(persistCheckbox.checked).toBe(false);
+      await act(() => {
+        card.click();
+        if (persist) persistCheckbox.click();
+        return Promise.resolve();
+      });
+      await click('Применить к картам');
+      expect(mock.applyCard).not.toHaveBeenCalled();
+      await click('Подтвердить');
+      expect(mock.applyCard).toHaveBeenCalledWith({
+        ...address,
+        file: { filename: `cabinet.${format}`, content: 'dGVzdA==' },
+        cabinetIndex: 3,
+        targets: [target],
+        persist,
+      });
+    },
+  );
+
+  it('confirms embedded NCP flash commands only for the selected cabinet', async () => {
+    const normalCabinet = { index: 4, name: 'Без команд флеш-памяти', parameterCount: 1 };
+    mock.inspectCard
+      .mockReturnValueOnce(
+        unwrap({
+          format: 'ncp',
+          cabinets: [
+            {
+              index: 1,
+              name: 'С командами флеш-памяти',
+              parameterCount: 2,
+              flashOperations: [
+                { kind: 'erase', register: '0x02000000', value: '01', record: 3, address: 0 },
+                { kind: 'store', register: '0x02000004', value: '01', record: 4, address: 0 },
+              ],
+            },
+            normalCabinet,
+          ],
+        }),
+      )
+      .mockReturnValueOnce(unwrap({ format: 'ncp', cabinets: [normalCabinet] }));
+    const chooseCabinet = async (label: string) => {
+      await act(() => {
+        container
+          .querySelector('[role="combobox"]')
+          ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        return Promise.resolve();
+      });
+      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        item => item.textContent === label,
+      );
+      expect(option).toBeDefined();
+      await act(() => {
+        option?.click();
+        return Promise.resolve();
+      });
+    };
+    const prepareConfirmation = async () => {
+      await act(() => {
+        container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+        return Promise.resolve();
+      });
+      await click('Применить к картам');
+    };
+    const message = 'Команды NCP очистят флеш-память выбранных карт и сохранят параметры.';
+    render();
+    await click('Конфигурация');
+    await choose('.rcfgx,.ncp', 'mixed.ncp');
+    await chooseCabinet('С командами флеш-памяти');
+    expect(container.textContent).toContain(message);
+    await prepareConfirmation();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(message);
+    await click('Отмена');
+    expect(mock.applyCard).not.toHaveBeenCalled();
+    await click('Применить к картам');
+    await click('Подтвердить');
+    expect(mock.applyCard.mock.calls[0]?.[0]).toMatchObject({
+      cabinetIndex: 1,
+      targets: [target],
+      confirmEmbeddedFlash: true,
+      persist: false,
+    });
+
+    await chooseCabinet('Без команд флеш-памяти');
+    expect(container.textContent).not.toContain(message);
+    expect(button('Применить к картам').disabled).toBe(true);
+    await prepareConfirmation();
+    await click('Подтвердить');
+    expect(mock.applyCard.mock.calls[1]?.[0]).not.toHaveProperty('confirmEmbeddedFlash');
+
+    await chooseCabinet('С командами флеш-памяти');
+    expect(container.textContent).toContain(message);
+    await choose('.rcfgx,.ncp', 'normal.ncp');
+    expect(container.textContent).not.toContain(message);
+    expect(button('Применить к картам').disabled).toBe(true);
+  });
+
+  it('keeps the file preview and explicit card selection while switching tabs', async () => {
+    const otherTarget = { sender: 1, port: 0, receivingCard: 0 };
+    mock.query.mockReturnValue({
+      currentData: { ...state, current: { ...state.current, targets: [target, otherTarget] } },
+    });
+    render();
+    await click('Конфигурация');
+    await choose('.rcfgx,.ncp', 'cabinet.rcfgx');
+    const selectAll = () =>
+      Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find(
+        input => input.closest('label')?.textContent === 'Выбрать все карты',
+      );
+    expect(selectAll()?.checked).toBe(false);
+    await act(() => {
+      selectAll()?.click();
+      return Promise.resolve();
+    });
+    await click('Свойства');
+    expect(mock.query.mock.calls.at(-1)?.[1]).toMatchObject({ skip: true });
+    await click('Конфигурация');
+    expect(selectAll()?.checked).toBe(true);
+    await click('Применить к картам');
+    await click('Подтвердить');
+    expect(mock.applyCard.mock.calls[0]?.[0]).toMatchObject({
+      targets: [target, otherTarget],
+    });
+  });
+
+  it('ignores a file read after a new file is picked or the connection changes', async () => {
+    let finishRead: (file: { filename: string; content: string }) => void = () => undefined;
+    const slowRead = () =>
+      new Promise(resolve => {
+        finishRead = resolve;
+      });
+    mock.read.mockImplementationOnce(slowRead);
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'slow.scr');
+    await choose('.scr', 'current.scr');
+    await act(() => {
+      finishRead({ filename: 'slow.scr', content: 'old' });
+      return Promise.resolve();
+    });
+    expect(mock.inspectTopology).toHaveBeenCalledTimes(1);
+
+    mock.read.mockImplementationOnce(slowRead);
+    await choose('.scr', 'previous-connection.scr');
+    render({ ...device, configurationId: 'reconnected' });
+    await act(() => {
+      finishRead({ filename: 'previous-connection.scr', content: 'old' });
+      return Promise.resolve();
+    });
+    expect(mock.inspectTopology).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain('Топология из SCR');
+  });
+});

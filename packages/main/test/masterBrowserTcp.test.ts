@@ -64,6 +64,7 @@ it('waits for TCP, reuses the pending session, and handles the open event once',
     isBusy: false,
     connected: true,
     mappingEnabled: null,
+    configurationId: expect.any(String),
   });
   expect(changed).not.toHaveBeenCalled();
   expect(master.reload).toHaveBeenCalledExactlyOnceWith(path, true);

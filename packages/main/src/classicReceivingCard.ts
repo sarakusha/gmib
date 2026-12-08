@@ -1,0 +1,329 @@
+import path from 'node:path';
+
+import AddressMapping from '@novastar/native/AddressMapping';
+import { ChipTypeEnum } from '@novastar/native/ChipType';
+import CommandTimeOut from '@novastar/native/CommandTimeOut';
+import SystemAddress from '@novastar/native/SystemAddress';
+import createGetScanerFunctionTable from '@novastar/native/api/GetScanerFunctionTable';
+import {
+  decodeNcpConfig,
+  decodeReceivingCardConfig,
+  getReceivingCardParameters,
+  type NcpCabinetConfig,
+  type NcpSendOptions,
+  type ReceivingCardConfig,
+  type ScreenConfigurator,
+  type SendParam,
+} from '@novastar/screen';
+
+import { MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
+import type {
+  ClassicCardApplyResult,
+  ClassicCardFlashOperation,
+  ClassicCardInspection,
+  ClassicCardTarget,
+} from '/@common/classicReceivingCard';
+
+import { readClassicTopology } from './classicTopology';
+
+const flashRegisters = {
+  ParameterStore2SpiFlashAddr: 'store',
+  CoefficientStore2SpiFlashAddr: 'store',
+  CoefficientStore2IIcFlashAddr: 'store',
+  RecoveryCoefficientStore2SpiFlashAddr: 'store',
+  CoefficientInSpiFlashEraseAddr: 'erase',
+  CoefficientInIIcFlashEraseAddr: 'erase',
+  BrightDarkLineCoefsInSpiFlashEraseAddr: 'erase',
+  ScannerSdramToSlaveFlash: 'store',
+  SdramToSlave_addr: 'store',
+  TempretureCoefficientStore2SpiFlash_addr: 'store',
+  SaveScannerFontLibAddr: 'store',
+} as const;
+
+const flashCommands = Object.entries(flashRegisters).map(([register, kind]) => ({
+  register,
+  kind,
+  address: Number(AddressMapping[register as keyof typeof flashRegisters]),
+}));
+
+// NovaLCT sends these commands at the named register address (for example
+// TGProtocolParser.SetParameterStore2SpiFlash). A matching byte inside a table write is table
+// data. A direct write with a zero argument is still a command.
+function embeddedFlashOperations(parameters: SendParam[]): ClassicCardFlashOperation[] {
+  return parameters.flatMap(({ address, data }, record) =>
+    flashCommands
+      .filter(command => command.address === address)
+      .map(command => ({ ...command, record, value: data.subarray(0, 1).toString('hex') })),
+  );
+}
+
+type ParsedCardFile =
+  | { format: 'rcfgx'; config: ReceivingCardConfig }
+  | { format: 'ncp'; cabinets: NcpCabinetConfig[] };
+
+type ClassicCardController = ScreenConfigurator & {
+  sendClassicNcp(
+    cabinet: NcpCabinetConfig,
+    target: ClassicCardTarget,
+    options?: NcpSendOptions,
+  ): Promise<void>;
+};
+
+async function parseCardFile(bytes: Buffer, filename: string): Promise<ParsedCardFile> {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_CLASSIC_FILE_BYTES)
+    throw new RangeError(
+      `Размер файла параметров карты должен быть от 1 байта до ${MAX_CLASSIC_FILE_BYTES / 1024 / 1024} МБ`,
+    );
+  switch (path.extname(filename).toLowerCase()) {
+    case '.rcfgx':
+      return { format: 'rcfgx', config: decodeReceivingCardConfig(bytes) };
+    case '.ncp': {
+      const { cabinets } = await decodeNcpConfig(bytes);
+      if (!cabinets.length) throw new TypeError('NCP не содержит конфигураций кабинетов');
+      return { format: 'ncp', cabinets };
+    }
+    default:
+      throw new TypeError('Выберите файл .rcfgx или .ncp');
+  }
+}
+
+function validateParameters(parameters: SendParam[]): void {
+  if (parameters.length === 0) throw new TypeError('В файле нет параметров для записи');
+  for (const { address, data } of parameters) {
+    const end = address + data.length;
+    if (!Number.isInteger(address) || address < 0 || !data.length || end > 0x1_0000_0000)
+      throw new RangeError('Недопустимый диапазон регистров в файле параметров');
+  }
+}
+
+function rcfgxParameters(config: ReceivingCardConfig): SendParam[] {
+  const skippedAddresses: readonly number[] = [
+    AddressMapping.ScanCardFunctionAddr,
+    AddressMapping.RcfgxKillModeAddr,
+  ];
+  const parameters = getReceivingCardParameters(config).filter(
+    ({ address, data }) => data.length > 0 && !skippedAddresses.includes(address),
+  );
+  validateParameters(parameters);
+  if (embeddedFlashOperations(parameters).length)
+    throw new TypeError('Файл параметров содержит команду записи или стирания флеш-памяти');
+  return parameters;
+}
+
+export async function inspectClassicReceivingCard(
+  bytes: Buffer,
+  filename: string,
+): Promise<ClassicCardInspection> {
+  const file = await parseCardFile(bytes, filename);
+  if (file.format === 'rcfgx') {
+    const parameters = rcfgxParameters(file.config);
+    const { Width: width, Height: height, StandardLedModuleProp: module } = file.config.property;
+    const chip = module?.DriverChipType;
+    const chipName =
+      chip === undefined || chip === ChipTypeEnum.Unknown
+        ? undefined
+        : ChipTypeEnum[chip]?.replace(/^Chip_/, '');
+    const size = width > 0 && height > 0 ? `${width} × ${height} px` : undefined;
+    const model = [chipName, size].filter(Boolean).join(', ') || undefined;
+    return {
+      format: file.format,
+      cabinets: [
+        { index: 0, name: path.basename(filename), model, parameterCount: parameters.length },
+      ],
+    };
+  }
+  const cabinets: ClassicCardInspection['cabinets'] = [];
+  let firstError: unknown;
+  file.cabinets.forEach(({ name, baseInfo, parameters }, index) => {
+    try {
+      validateParameters(parameters);
+    } catch (error) {
+      firstError ??= error;
+      return;
+    }
+    const model = baseInfo.cardModel;
+    const flashOperations = embeddedFlashOperations(parameters);
+    cabinets.push({
+      index,
+      name,
+      model: typeof model === 'string' && model ? model : undefined,
+      parameterCount: parameters.length,
+      ...(flashOperations.length ? { flashOperations } : {}),
+    });
+  });
+  if (!cabinets.length) {
+    throw new Error(`В NCP нет кабинетов с параметрами для записи: ${describeError(firstError)}`, {
+      cause: firstError,
+    });
+  }
+  return { format: file.format, cabinets };
+}
+
+const targetKey = ({ sender, port, receivingCard }: ClassicCardTarget): string =>
+  `${sender}/${port}/${receivingCard}`;
+
+const targetLabel = ({ sender, port, receivingCard }: ClassicCardTarget): string =>
+  `${sender + 1}/${port + 1}/${receivingCard + 1}`;
+
+function validateTargets(targets: ClassicCardTarget[]): ClassicCardTarget[] {
+  if (!Array.isArray(targets) || !targets.length)
+    throw new RangeError('Выберите принимающие карты');
+  const limit: ClassicCardTarget = {
+    sender: SystemAddress.SENDER_BROADCAST_ADDRESS,
+    port: SystemAddress.PORT_BROADCAST_ADDRESS,
+    receivingCard: SystemAddress.SCANBOARD_BROADCAST_ADDRESS,
+  };
+  const names = ['sender', 'port', 'receivingCard'] as const;
+  const selected = new Map<string, ClassicCardTarget>();
+  for (const target of targets) {
+    if (
+      !target ||
+      names.some(
+        name => !Number.isInteger(target[name]) || target[name] < 0 || target[name] >= limit[name],
+      )
+    )
+      throw new RangeError('Недопустимый адрес принимающей карты');
+    const { sender, port, receivingCard } = target;
+    selected.set(targetKey(target), { sender, port, receivingCard });
+  }
+  return [...selected.values()];
+}
+
+async function checkRcfgxSupport(
+  controller: ScreenConfigurator,
+  { sender, port, receivingCard }: ClassicCardTarget,
+): Promise<void> {
+  const request = createGetScanerFunctionTable(sender, port, receivingCard);
+  request.timeout = CommandTimeOut.SENDER_READSCANNERINFO_TIMEOUT;
+  const { data } = await controller.session.connection.send(request);
+  if (data.length !== Number(AddressMapping.ScannerFunctionTableOccupancy))
+    throw new Error('Неполный ответ с возможностями принимающей карты');
+  // ScannerFunctionListInfo.GetScanBdFunctionInfoFromBytes uses bit 4 of NcpIsolateAddr.
+  const ncpFlagOffset = AddressMapping.NcpIsolateAddr - AddressMapping.ScannerFunctionTableAddr;
+  if ((data[ncpFlagOffset] & 16) !== 0)
+    throw new Error('Принимающая карта поддерживает только файлы NCP');
+}
+
+const describeError = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+export async function applyClassicReceivingCard(
+  controller: ClassicCardController,
+  bytes: Buffer,
+  filename: string,
+  cabinetIndex: number,
+  targets: ClassicCardTarget[],
+  persist: boolean,
+  assertCurrent: () => void = () => {},
+  confirmEmbeddedFlash = false,
+): Promise<ClassicCardApplyResult> {
+  const selected = validateTargets(targets);
+  const file = await parseCardFile(bytes, filename);
+  if (!Number.isInteger(cabinetIndex) || cabinetIndex < 0)
+    throw new RangeError('Недопустимый индекс конфигурации кабинета');
+  let configuration: { config: ReceivingCardConfig } | { cabinet: NcpCabinetConfig };
+  if (file.format === 'rcfgx') {
+    if (cabinetIndex !== 0) throw new RangeError('Конфигурация кабинета не найдена');
+    rcfgxParameters(file.config);
+    configuration = { config: file.config };
+  } else {
+    const cabinet = file.cabinets[cabinetIndex];
+    if (!cabinet) throw new RangeError('Конфигурация кабинета не найдена');
+    if (persist) throw new TypeError('Сохранение во флеш-память доступно для RCFGX');
+    validateParameters(cabinet.parameters);
+    if (embeddedFlashOperations(cabinet.parameters).length && confirmEmbeddedFlash !== true)
+      throw new TypeError('Подтвердите встроенные команды записи или стирания флеш-памяти из NCP');
+    configuration = { cabinet };
+  }
+
+  assertCurrent();
+  const { current } = await readClassicTopology(controller);
+  assertCurrent();
+  const available = new Set(current.targets.map(targetKey));
+  for (const target of selected) {
+    if (!available.has(targetKey(target)))
+      throw new RangeError(`Карты ${targetLabel(target)} нет в текущей топологии`);
+  }
+
+  if ('config' in configuration) {
+    for (const target of selected) {
+      try {
+        assertCurrent();
+        await checkRcfgxSupport(controller, target);
+        assertCurrent();
+      } catch (error) {
+        throw new Error(`Проверка карты ${targetLabel(target)}: ${describeError(error)}`, {
+          cause: error,
+        });
+      }
+    }
+  }
+
+  let completed = 0;
+  let incomplete = 0;
+  for (const target of selected) {
+    let writtenBytes = 0;
+    try {
+      assertCurrent();
+      if ('config' in configuration) {
+        await controller.applyReceivingCardConfig(target, configuration.config);
+        assertCurrent();
+        const verification = await controller.verifyReceivingCardConfig(
+          target,
+          configuration.config,
+        );
+        if (verification.status === 'mismatch') {
+          const field = verification.comparisons.find(item => item.status === 'mismatch')?.field;
+          throw new Error(
+            field ? `значение ${field} отличается от файла` : 'параметры отличаются от файла',
+          );
+        }
+        if (
+          !verification.comparisons.length ||
+          verification.skipped.some(item => item.reason === 'read-failed')
+        )
+          throw new Error('не удалось прочитать параметры для проверки');
+        if (verification.status === 'incomplete') incomplete += 1;
+      } else {
+        await controller.sendClassicNcp(configuration.cabinet, target, {
+          onProgress: progress => {
+            writtenBytes = progress.completedBytes;
+          },
+        });
+      }
+      completed += 1;
+      assertCurrent();
+    } catch (error) {
+      const progress = writtenBytes ? ` Подтверждено байт на этой карте: ${writtenBytes}.` : '';
+      throw new Error(
+        `Карта ${targetLabel(target)}: ${describeError(error)}. Завершено карт: ${completed} из ${selected.length}.${progress} Параметры этой карты могли измениться.`,
+        { cause: error },
+      );
+    }
+  }
+
+  if (persist) {
+    let saved = 0;
+    for (const target of selected) {
+      try {
+        assertCurrent();
+        await controller.persistReceivingCardConfig(target);
+        saved += 1;
+        assertCurrent();
+      } catch (error) {
+        throw new Error(
+          `Сохранение карты ${targetLabel(target)}: ${describeError(error)}. Запись параметров завершена на всех картах. Сохранено во флеш-память: ${saved} из ${selected.length}.`,
+          { cause: error },
+        );
+      }
+    }
+  }
+
+  const verification = incomplete
+    ? ` Совпали доступные для сравнения параметры на ${incomplete} картах.`
+    : '';
+  const saving = persist ? ' Карты подтвердили сохранение во флеш-память.' : '';
+  return {
+    message: `Параметры переданы на выбранные карты (${completed}).${verification}${saving}`,
+  };
+}

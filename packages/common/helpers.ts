@@ -319,6 +319,7 @@ export type LocalConfig = {
   playbackLogRetentionDays: number;
   taurusPasswords?: Record<string, string>;
   taurusConfigurationBackups?: Record<string, TaurusScreenConfiguration>;
+  classicTopologyBackups?: Record<string, string>;
 };
 
 export type RemoteAuthCredentials = {

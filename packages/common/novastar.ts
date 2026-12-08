@@ -62,6 +62,8 @@ export type Novastar = {
   connected: boolean;
   /** Last acknowledged cabinet mapping command on the current connection. */
   mappingEnabled?: boolean | null;
+  /** Identifies the current classic controller connection for configuration operations. */
+  configurationId?: string;
   error?: string;
   isSerial?: boolean;
   taurus?: {
