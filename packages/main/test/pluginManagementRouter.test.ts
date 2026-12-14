@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   remoteSecret: Buffer.from('remote-secret'),
 }));
 
-vi.mock('electron', () => ({ app: { getPath: vi.fn(() => '/tmp') } }));
+vi.mock('electron', () => ({ app: { getPath: vi.fn(() => tmpdir()) } }));
 vi.mock('../src/localConfig', () => ({
   default: { get: vi.fn(() => mocks.identifier) },
 }));
