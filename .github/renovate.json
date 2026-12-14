@@ -9,7 +9,9 @@
   "enabledManagers": [
     "npm"
   ],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "labels": [
     "dependencies"
   ],
