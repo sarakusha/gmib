@@ -1,22 +1,106 @@
 {
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:base",
+    "config:recommended",
     ":semanticCommits",
     ":semanticCommitTypeAll(deps)",
-    ":semanticCommitScopeDisabled",
-    ":automergeAll",
-    ":automergeBranch",
-    ":disableDependencyDashboard",
-    ":pinVersions",
-    ":onlyNpm",
-    ":label(dependencies)"
+    ":semanticCommitScopeDisabled"
   ],
+  "enabledManagers": [
+    "npm"
+  ],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "labels": [
+    "dependencies"
+  ],
+  "automerge": false,
+  "rangeStrategy": "replace",
+  "separateMajorMinor": true,
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": false,
+    "schedule": [
+      "* 0-5 * * 1"
+    ]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "automerge": false,
+    "addLabels": [
+      "security"
+    ],
+    "minimumReleaseAge": null
+  },
   "packageRules": [
     {
-      "groupName": "Vite packages",
-      "matchUpdateTypes": "major",
-      "matchSourceUrlPrefixes": ["https://github.com/vitejs/"]
+      "description": "Allow npm releases to age before normal updates",
+      "matchDatasources": [
+        "npm"
+      ],
+      "minimumReleaseAge": "7 days",
+      "internalChecksFilter": "strict"
+    },
+    {
+      "description": "Keep the core NovaStar packages together; Taurus has its own release cycle",
+      "matchPackageNames": [
+        "@novastar/codec",
+        "@novastar/native",
+        "@novastar/net",
+        "@novastar/screen",
+        "@novastar/serial"
+      ],
+      "groupName": "NovaStar core packages"
+    },
+    {
+      "matchPackageNames": [
+        "@nibus/*"
+      ],
+      "groupName": "Nibus packages"
+    },
+    {
+      "matchPackageNames": [
+        "react",
+        "react-dom"
+      ],
+      "groupName": "React runtime"
+    },
+    {
+      "matchPackageNames": [
+        "@mui/material",
+        "@mui/system",
+        "@mui/icons-material",
+        "@mui/styled-engine"
+      ],
+      "groupName": "MUI core packages"
+    },
+    {
+      "matchPackageNames": [
+        "vite",
+        "@vitejs/*"
+      ],
+      "groupName": "Vite packages"
+    },
+    {
+      "description": "The patch in pnpm-workspace.yaml must be reviewed and ported before upgrading",
+      "matchPackageNames": [
+        "bonjour-service"
+      ],
+      "dependencyDashboardApproval": true,
+      "addLabels": [
+        "patched-dependency"
+      ]
+    },
+    {
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "addLabels": [
+        "major-update"
+      ]
     }
-  ],
-  "gitNoVerify": ["commit", "push"]
+  ]
 }

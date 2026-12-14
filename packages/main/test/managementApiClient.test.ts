@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { createVerifierAndSalt, SRPParameters, SRPRoutines } from '@sarakusha/tssrp6a';
@@ -21,7 +22,7 @@ import {
 } from '../../../scripts/gmib-api-client.mjs';
 
 const execFileAsync = promisify(execFile);
-const cliPath = new URL('../../../scripts/gmib-api.mjs', import.meta.url).pathname;
+const cliPath = fileURLToPath(new URL('../../../scripts/gmib-api.mjs', import.meta.url));
 const routines = () => new SRPRoutines(new SRPParameters());
 
 const credentialsFor = async (password: string): Promise<RemoteAuthCredentials> => {

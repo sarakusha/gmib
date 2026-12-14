@@ -45,7 +45,7 @@ test('Main window state', async () => {
       return new Promise(resolve => {
         if (mainWindow.isVisible()) {
           resolve(getState());
-        } else mainWindow.once('ready-to-show', () => setTimeout(() => resolve(getState()), 0));
+        } else mainWindow.once('show', () => resolve(getState()));
       });
     });
 
