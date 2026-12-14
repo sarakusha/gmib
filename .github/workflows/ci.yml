@@ -37,8 +37,8 @@ concurrency:
 jobs:
   typechecking:
     uses: ./.github/workflows/typechecking.yml
-  #  tests:
-  #    uses: ./.github/workflows/tests.yml
+  tests:
+    uses: ./.github/workflows/tests.yml
   draft_release:
     if: ${{ github.event_name == 'push' && github.ref_name == 'main' }}
     permissions:
@@ -46,5 +46,5 @@ jobs:
     secrets: inherit
     with:
       dry-run: ${{ github.event_name != 'push' || github.ref_name != 'main' }}
-    needs: [typechecking]
+    needs: [typechecking, tests]
     uses: ./.github/workflows/release.yml
