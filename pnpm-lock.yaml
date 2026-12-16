@@ -10,7 +10,6 @@ overrides:
   prettier: ^3.9.10
 
 patchedDependencies:
-  '@nibus/core@6.0.10': e1e982833f877f56fa48d0375f71a18bc33668669933f15a801b0949a191e73f
   bonjour-service@1.4.4: cfdf19fed55b1808cfaf9519604784de1f0d1f3cc53911ba19380ae44adc3f02
 
 importers:
@@ -27,17 +26,17 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1
       '@nibus/core':
-        specifier: ^6.0.10
-        version: 6.0.10(patch_hash=e1e982833f877f56fa48d0375f71a18bc33668669933f15a801b0949a191e73f)(@nibus/mibs@6.0.10)(debug@4.4.3)
+        specifier: ^6.1.0
+        version: 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
       '@nibus/detection':
-        specifier: ^6.0.10
-        version: 6.0.10(@nibus/mibs@6.0.10)(debug@4.4.3)
+        specifier: ^6.1.0
+        version: 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
       '@nibus/mibs':
-        specifier: ^6.0.10
-        version: 6.0.10
+        specifier: ^6.1.0
+        version: 6.1.0
       '@nibus/service':
-        specifier: ^6.0.10
-        version: 6.0.10(@nibus/mibs@6.0.10)(debug@4.4.3)
+        specifier: ^6.1.0
+        version: 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
       '@nodable/entities':
         specifier: ^3.1.0
         version: 3.1.0
@@ -1352,20 +1351,20 @@ packages:
       '@emotion/styled':
         optional: true
 
-  '@nibus/core@6.0.10':
-    resolution: {integrity: sha512-HKwtKcLr7nrIE7VySMyB9j26iLirFL7Xxf849CFqHqm625kJhzc9xotrlKuNr6uqrdX9XehRM6yy+E/IlISqvg==}
+  '@nibus/core@6.1.0':
+    resolution: {integrity: sha512-CsoLymTgdkSz84kTdhYcTJJvZtmhJrROWlhUHN49Rago9nTKRr+Rs57+zTFHbi3M+DrkPkNz8eCsvNA59vhK5w==}
     peerDependencies:
-      '@nibus/mibs': ^6.0.10
+      '@nibus/mibs': ^6.1.0
       debug: ^4.3.0
 
-  '@nibus/detection@6.0.10':
-    resolution: {integrity: sha512-QMsuxrnIlKno4Pl3Q2CngkMR1xlGrTKirlG70VqwbybD3syg+a97VB8S7E/tpOEHAjFzCS4chBf8vcFTcgAllA==}
+  '@nibus/detection@6.1.0':
+    resolution: {integrity: sha512-yC4dR12ZWGjH8AGzk48xRESyWNdWaVKTz8JV3TuAZSsc5MBhNxg/mUrnyTMFLHITLYpQHlTrKhzmoDwtAyW6wA==}
 
-  '@nibus/mibs@6.0.10':
-    resolution: {integrity: sha512-zCJzn+Wlrxldjo4BOQOYysT/LhEMJ6DVQyUf5DL8bZNXbbR95LRHMxoZ+6xjjWHeWhYUv0Z5kqsWoP8JNP3qUA==}
+  '@nibus/mibs@6.1.0':
+    resolution: {integrity: sha512-k3QtE334K9dGZ76nVJJANb+i50L2IDvo8PjKU9Zp4itwUFJsSk/MCkcCDomQ1L+6A9QiiiHHef7vtQEBGeHOTA==}
 
-  '@nibus/service@6.0.10':
-    resolution: {integrity: sha512-ZcMHKb/cb70RPnZbU0uacKuM3Mr6pcX0c0oEqBhZqAx8i8HIayw4/3fib8QgL4bCcIYG768o+DyvlN4tow9HzQ==}
+  '@nibus/service@6.1.0':
+    resolution: {integrity: sha512-yXs8fg+wLoHofIL9SFXMWWFVVYX/BCPZKzD9KtDJjd7B9FVBmjocSJKWpS2141a0r7K6Ycs3wPGQFjYirF+AxQ==}
     peerDependencies:
       debug: ^4.3.0
 
@@ -6866,9 +6865,9 @@ snapshots:
     transitivePeerDependencies:
       - '@types/react'
 
-  '@nibus/core@6.0.10(patch_hash=e1e982833f877f56fa48d0375f71a18bc33668669933f15a801b0949a191e73f)(@nibus/mibs@6.0.10)(debug@4.4.3)':
+  '@nibus/core@6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)':
     dependencies:
-      '@nibus/mibs': 6.0.10
+      '@nibus/mibs': 6.1.0
       conf: 15.1.0
       crc: 4.3.2
       debug: 4.4.3
@@ -6889,9 +6888,9 @@ snapshots:
     transitivePeerDependencies:
       - buffer
 
-  '@nibus/detection@6.0.10(@nibus/mibs@6.0.10)(debug@4.4.3)':
+  '@nibus/detection@6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)':
     dependencies:
-      '@nibus/core': 6.0.10(patch_hash=e1e982833f877f56fa48d0375f71a18bc33668669933f15a801b0949a191e73f)(@nibus/mibs@6.0.10)(debug@4.4.3)
+      '@nibus/core': 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
       '@types/js-yaml': 4.0.9
       fp-ts: 2.16.11
       io-ts: 2.2.22(fp-ts@2.16.11)
@@ -6901,7 +6900,7 @@ snapshots:
       - buffer
       - debug
 
-  '@nibus/mibs@6.0.10':
+  '@nibus/mibs@6.1.0':
     dependencies:
       debug: 4.4.3
       fp-ts: 2.16.11
@@ -6909,15 +6908,16 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@nibus/service@6.0.10(@nibus/mibs@6.0.10)(debug@4.4.3)':
+  '@nibus/service@6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)':
     dependencies:
       '@homebridge/ciao': 1.3.12
-      '@nibus/core': 6.0.10(patch_hash=e1e982833f877f56fa48d0375f71a18bc33668669933f15a801b0949a191e73f)(@nibus/mibs@6.0.10)(debug@4.4.3)
-      '@nibus/detection': 6.0.10(@nibus/mibs@6.0.10)(debug@4.4.3)
+      '@nibus/core': 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
+      '@nibus/detection': 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
       '@serialport/bindings-cpp': 13.0.1
       debug: 4.4.3
       fp-ts: 2.16.11
       lodash: 4.18.1
+      multicast-dns: 7.2.5
       serialport: 13.0.0
       tiny-typed-emitter: 2.1.0
       usb: 2.17.0

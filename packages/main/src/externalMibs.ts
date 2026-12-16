@@ -1,8 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 
-import { getMibTypes, mib2json, toInt } from '@nibus/core';
-import { prepareMib } from '@nibus/core/mib/devices';
+import { getMibTypes, mib2json, prepareMib, toInt } from '@nibus/core';
 import type { IMibDevice, IMibDeviceType } from '@nibus/mibs';
 import { getMibNames } from '@nibus/mibs';
 import type { WebContents } from 'electron';

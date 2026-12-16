@@ -1,4 +1,4 @@
-import { getMibPrototype, getMibTypes, prepareMib } from '@nibus/core/mib/devices';
+import { getMibPrototype, getMibTypes, prepareMib } from '@nibus/core';
 import { ipcRenderer } from 'electron';
 import sortBy from 'lodash/sortBy';
 import { nanoid } from 'nanoid';
