@@ -27,6 +27,12 @@ type Props = {
 
 type CellComponent = React.FunctionComponent<ValueState>;
 
+function formatReadOnlyValue(type: string, value: ValueType): ValueType {
+  if (type !== 'unixTimeType' || typeof value !== 'number') return value;
+  if (value === 0) return 'Ещё не было';
+  return `${new Date(value * 1000).toLocaleString('ru-RU', { timeZone: 'UTC' })} UTC`;
+}
+
 const PropertyValueCell: React.FC<Props> = ({ meta, name, state, onChangeProperty }) => {
   const cellFactory = useCallback<() => CellComponent>(() => {
     const componentName = capitalize(name);
@@ -37,7 +43,7 @@ const PropertyValueCell: React.FC<Props> = ({ meta, name, state, onChangePropert
           align="right"
           sx={{ color: status === 'failed' ? 'rgba(255,0,0,0.875) !important' : 'inherit' }}
         >
-          {status === 'failed' ? error : value}
+          {status === 'failed' ? error : formatReadOnlyValue(meta.type, value)}
         </TableCell>
       ));
     }
