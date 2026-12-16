@@ -70,7 +70,7 @@ export default function ExternalMibsDialog({ open, items, onClose, onImport, onR
         )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onImport}>Загрузить…</Button>
+        <Button onClick={() => onImport()}>Загрузить из файла…</Button>
         <Button onClick={onClose}>Закрыть</Button>
       </DialogActions>
     </Dialog>

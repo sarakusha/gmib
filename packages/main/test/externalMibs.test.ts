@@ -57,6 +57,22 @@ describe('external NiBUS files', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it('opens the file picker only for the GMIB main frame', () => {
+    const on = vi.fn();
+    const mainFrame = {};
+    bindExternalMibs({
+      ipc: { handle: vi.fn(), on },
+      once: vi.fn(),
+      mainFrame,
+    } as unknown as Electron.WebContents);
+    const open = on.mock.calls.find(([channel]) => channel === 'openExternalMib')![1];
+    mock.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    open({ senderFrame: {} });
+    expect(mock.showOpenDialog).not.toHaveBeenCalled();
+    open({ senderFrame: mainFrame });
+    expect(mock.showOpenDialog).toHaveBeenCalledOnce();
+  });
+
   it('stores the converted description, honors cancel, then replaces it from JSON', async () => {
     const handle = vi.fn();
     const once = vi.fn();

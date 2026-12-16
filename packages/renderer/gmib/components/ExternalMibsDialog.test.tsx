@@ -37,8 +37,9 @@ it('keeps the dialog hidden until requested', () => {
 it('offers import and close when there are no external MIBs', () => {
   const { onImport, onClose, onRemove } = renderDialog([]);
   expect(document.body.textContent).toContain('Внешние MIB не загружены');
-  click('Загрузить…');
-  expect(onImport).toHaveBeenCalledOnce();
+  click('Загрузить из файла…');
+  // The preload bridge must never receive the React click event.
+  expect(onImport.mock.calls).toEqual([[]]);
   expect(onClose).not.toHaveBeenCalled();
   click('Закрыть');
   expect(onClose).toHaveBeenCalledOnce();
@@ -46,7 +47,7 @@ it('offers import and close when there are no external MIBs', () => {
 });
 
 it('shows device metadata and routes each action to its external MIB', () => {
-  const { onRemove } = renderDialog([
+  const { onRemove, onImport } = renderDialog([
     { name: 'Controller', deviceType: 0xc101, version: '2.1', builtIn: true },
     { name: 'Sensor', deviceType: 0x1a, builtIn: false },
   ]);
@@ -57,6 +58,8 @@ it('shows device metadata and routes each action to its external MIB', () => {
   expect(sensor.textContent).toContain('Тип 0x001A · Версия MIB не указана');
   expect(document.body.textContent).toContain('перезапустите GMIB');
 
+  click('Загрузить из файла…');
+  expect(onImport.mock.calls).toEqual([[]]);
   click('Вернуть встроенное');
   click('Удалить');
   expect(onRemove.mock.calls).toEqual([['Controller'], ['Sensor']]);
