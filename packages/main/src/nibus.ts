@@ -13,6 +13,7 @@ import bonjour from './bonjour';
 import getAllDisplays from './getAllDisplays';
 import { getBrightnessHistoryOn } from './history';
 import localConfig from './localConfig';
+import { bindNibusDiscovery } from './mdns';
 import { getEffectiveLicenseConfig, preserveLicensedConfig } from './licenseConfigPolicy';
 import { getLicenseState } from './licenseState';
 import Reader from './reader';
@@ -29,9 +30,9 @@ const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:nibus`);
 const identifier = localConfig.get('identifier');
 const discoveryName = getGmibServiceName(identifier);
 const discoveryHostname = getGmibServiceHostname(identifier);
-// GMIB publishes its own service. NiBUS tracks gateway records independently
-// because Bonjour does not report address-only DHCP changes.
-const service = new NibusService({ discovery: false, charonDiscovery: true });
+// GMIB handles DNS-SD. NiBUS owns the TCP connection and the downstream bus.
+const service = new NibusService({ discovery: false, charonDiscovery: false });
+let unbindDiscovery: (() => void) | undefined;
 
 let discoveryService: ReturnType<typeof bonjour.publish> | undefined;
 
@@ -62,6 +63,8 @@ const closeNibus = async (): Promise<void> => {
   if (isClosed) return;
   if (!service) return;
   try {
+    unbindDiscovery?.();
+    unbindDiscovery = undefined;
     await Promise.all([
       service.stop(),
       new Promise<void>(resolve => {
@@ -145,6 +148,7 @@ const quitHandler = (event: Event): void => {
     await service.stop();
     return;
   }
+  unbindDiscovery = bindNibusDiscovery(service);
   discoveryService = bonjour.publish({
     name: discoveryName,
     host: discoveryHostname,

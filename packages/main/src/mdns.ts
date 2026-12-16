@@ -1,24 +1,29 @@
 import { app } from 'electron';
 import { isIPv4 } from 'net';
 import os from 'os';
+import { isDeepStrictEqual } from 'node:util';
+import type { RemoteInfo } from 'node:dgram';
+import type { MulticastDNS, QueryOutgoingPacket, ResponsePacket } from 'multicast-dns';
 
-import { isCharonService } from '@nibus/service';
+import { isCharonService, type NibusService } from '@nibus/service';
 import debugFactory from 'debug';
 
 import type { RemoteHost } from '/@common/helpers';
 import { notEmpty } from '/@common/helpers';
 
 import localConfig from './localConfig';
-import bonjour, { type RemoteService } from './bonjour';
+import bonjour from './bonjour';
+import { type NibusEndpoint, NibusRecords } from './nibusMdns';
 import { getMainWindow, waitWebContents } from './mainWindow';
 import master from './MasterBrowser';
 import { areSameRemoteHost } from './remoteHost';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:mdns`);
 
-const mdnsBrowser = bonjour.find({ type: 'nibus' });
-
+const refreshInterval = 30_000;
 let updateTimer: NodeJS.Timeout | undefined;
+let services = new Map<string, NibusEndpoint>();
+let nibus: NibusService | undefined;
 
 const remoteHosts = new Map<string, RemoteHost>();
 
@@ -42,22 +47,18 @@ const getLocalAddresses = (): string[] =>
     .flat()
     .map(({ address }) => address);
 
-const pickRemoteAddresses = (svc: RemoteService): string[] => {
+const pickRemoteAddresses = (svc: NibusEndpoint): string[] => {
   const localAddresses = getLocalAddresses();
   return Array.from(new Set([svc.referer.address, ...(svc.addresses ?? [])])).filter(
     address => !localAddresses.includes(address) && isIPv4(address),
   );
 };
 
-const rememberGmibService = (svc: RemoteService): void => {
+const rememberGmibService = (svc: NibusEndpoint): void => {
   master.registerGmibAddresses(svc.fqdn, [svc.referer.address, ...pickRemoteAddresses(svc)]);
 };
 
-const forgetGmibService = (svc: RemoteService): void => {
-  master.unregisterGmibAddresses(svc.fqdn);
-};
-
-export const pickRemoteService = (svc: RemoteService): RemoteHost | undefined => {
+export const pickRemoteService = (svc: NibusEndpoint): RemoteHost | undefined => {
   if (isCharonService(svc)) return undefined;
   const addresses = pickRemoteAddresses(svc);
   if (addresses.length === 0) return undefined;
@@ -74,64 +75,115 @@ export const pickRemoteService = (svc: RemoteService): RemoteHost | undefined =>
   };
 };
 
-localConfig.onDidChange('hosts', () => {
-  mdnsBrowser.update();
-});
-
-const serviceUp = (svc: RemoteService): void => {
-  if (isCharonService(svc)) {
-    forgetGmibService(svc);
-    const previous = remoteHosts.get(svc.fqdn);
-    if (previous) {
-      remoteHosts.delete(svc.fqdn);
-      getMainWindow()?.webContents.send('serviceDown', previous);
-    }
-    emitRemoteServicesChanged();
-    return;
+function updateRemoteHost(fqdn: string, svc?: NibusEndpoint): void {
+  if (svc && !isCharonService(svc)) rememberGmibService(svc);
+  else master.unregisterGmibAddresses(fqdn);
+  const previous = remoteHosts.get(fqdn);
+  const remote = svc && pickRemoteService(svc);
+  if (previous && (!remote || !areSameRemoteHost(previous, remote))) {
+    remoteHosts.delete(fqdn);
+    getMainWindow()?.webContents.send('serviceDown', previous);
+    debug(`serviceDown ${JSON.stringify(previous)}`);
   }
-  rememberGmibService(svc);
-  const remote = pickRemoteService(svc);
   if (remote) {
-    const previous = remoteHosts.get(svc.fqdn);
-    remoteHosts.set(svc.fqdn, remote);
+    remoteHosts.set(fqdn, remote);
     getMainWindow()?.webContents.send('serviceUp', remote);
     if (!previous || !areSameRemoteHost(previous, remote)) {
       debug(`serviceUp ${JSON.stringify(remote)}`);
     }
   }
-  emitRemoteServicesChanged();
-};
+  if (remote || previous) emitRemoteServicesChanged();
+}
 
-const serviceDown = (svc: RemoteService): void => {
-  forgetGmibService(svc);
-  const remote = remoteHosts.get(svc.fqdn) ?? pickRemoteService(svc);
-  remoteHosts.delete(svc.fqdn);
-  if (remote) {
-    getMainWindow()?.webContents.send('serviceDown', remote);
-    debug(`serviceDown ${JSON.stringify(remote)}`);
+type Observation = { endpoint: NibusEndpoint; revision: number };
+let revision = 0;
+
+function refresh(query = false): void {
+  const latest = new Map<string, Observation>();
+  for (const source of interfaces.values()) {
+    const questions: QueryOutgoingPacket['questions'] = [];
+    const current = new Map<string, Observation>();
+    for (const endpoint of source.records.snapshot(query ? questions : undefined)) {
+      const key = endpoint.fqdn;
+      const previous = source.observations.get(key);
+      // A stale copy from a second interface must not mask a DHCP change.
+      const observation =
+        previous && isDeepStrictEqual(previous.endpoint, endpoint)
+          ? previous
+          : { endpoint, revision: ++revision };
+      current.set(key, observation);
+      if ((latest.get(key)?.revision ?? 0) < observation.revision) latest.set(key, observation);
+    }
+    source.observations = current;
+    if (query) source.transport.query(questions);
   }
-  emitRemoteServicesChanged();
+  const next = new Map([...latest].map(([key, { endpoint }]) => [key, endpoint]));
+  if (isDeepStrictEqual(services, next)) return;
+  const previous = services;
+  services = next;
+  nibus?.syncCharonGateways([...services.values()]);
+  for (const key of previous.keys()) {
+    if (!next.has(key)) updateRemoteHost(key);
+  }
+  next.forEach((svc, key) => {
+    if (!isDeepStrictEqual(previous.get(key), svc)) updateRemoteHost(key, svc);
+  });
+}
+
+function listen(transport: MulticastDNS) {
+  const records = new NibusRecords();
+  const receive = (packet: ResponsePacket, sender: RemoteInfo) => {
+    records.receive(packet, sender);
+    refresh();
+  };
+  transport.on('response', receive);
+  return { transport, records, receive, observations: new Map<string, Observation>() };
+}
+
+const interfaces = new Map<MulticastDNS, ReturnType<typeof listen>>();
+const poll = (): void => {
+  const active = bonjour.getDiscoveryTransports();
+  for (const [transport, source] of interfaces) {
+    if (!active.includes(transport)) {
+      transport.off('response', source.receive);
+      interfaces.delete(transport);
+    }
+  }
+  for (const transport of active) {
+    if (!interfaces.has(transport)) interfaces.set(transport, listen(transport));
+  }
+  refresh(true);
 };
 
-export const onRemoteServiceUpdate = (listener: (svc: RemoteService) => void): void => {
-  mdnsBrowser.on('update', listener);
+// The existing reload request is routed to the selected host, including remote sessions.
+export function bindNibusDiscovery(service: NibusService): () => void {
+  nibus = service;
+  service.syncCharonGateways([...services.values()]);
+  service.server.on('client:reloadDevices', poll);
+  return () => {
+    service.server.off('client:reloadDevices', poll);
+    nibus = undefined;
+  };
+}
+
+const unsubscribeHosts = localConfig.onDidChange('hosts', () => {
+  if (updateTimer) poll();
+});
+
+const stop = (): void => {
+  clearInterval(updateTimer);
+  unsubscribeHosts();
+  for (const { transport, receive } of interfaces.values()) transport.off('response', receive);
+  interfaces.clear();
 };
 
 app.once('ready', () => {
-  mdnsBrowser.on('up', serviceUp);
-  onRemoteServiceUpdate(serviceUp);
-  mdnsBrowser.on('down', serviceDown);
-  mdnsBrowser.update();
-  updateTimer = setInterval(() => mdnsBrowser.update(), 30000);
+  poll();
+  updateTimer = setInterval(poll, refreshInterval);
   updateTimer.unref();
   void waitWebContents().then(() => {
-    mdnsBrowser.services.forEach(serviceUp);
+    remoteHosts.forEach(host => getMainWindow()?.webContents.send('serviceUp', host));
   });
 });
 
-app.once('quit', () => {
-  clearInterval(updateTimer);
-  mdnsBrowser.stop();
-});
-
-export default mdnsBrowser;
+app.once('will-quit', stop);

@@ -1,68 +1,200 @@
-import { expect, it, vi } from 'vitest';
-
-import type { RemoteService } from '../src/bonjour';
-import { getRemoteHosts } from '../src/mdns';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { NibusService } from '@nibus/service';
 
 const mock = await vi.hoisted(async () => {
   const { EventEmitter } = await import('node:events');
+  const transport = () => Object.assign(new EventEmitter(), { query: vi.fn() });
   return {
     app: new EventEmitter(),
-    browser: Object.assign(new EventEmitter(), {
-      services: [] as RemoteService[],
-      update: vi.fn(),
-      stop: vi.fn(),
-    }),
+    server: new EventEmitter(),
+    transports: [transport(), transport()],
+    syncCharonGateways: vi.fn(),
+    hostsChanged: vi.fn(() => vi.fn()),
     master: { registerGmibAddresses: vi.fn(), unregisterGmibAddresses: vi.fn() },
     send: vi.fn(),
   };
 });
 
 vi.mock('electron', () => ({ app: mock.app }));
-vi.mock('../src/bonjour', () => ({ default: { find: () => mock.browser } }));
-vi.mock('../src/localConfig', () => ({ default: { onDidChange: vi.fn() } }));
+vi.mock('../src/bonjour', () => ({ default: { getDiscoveryTransports: () => mock.transports } }));
+vi.mock('../src/localConfig', () => ({ default: { onDidChange: mock.hostsChanged } }));
 vi.mock('../src/MasterBrowser', () => ({ default: mock.master }));
 vi.mock('../src/mainWindow', () => ({
   getMainWindow: () => ({ webContents: { send: mock.send } }),
   waitWebContents: async () => {},
 }));
 
-it('keeps Charon out of the remote GMIB host list, including after reclassification', async () => {
-  const address = '192.0.2.42';
-  const gateway: RemoteService = {
-    name: 'Bridge',
-    host: 'bridge.local',
-    fqdn: 'Bridge._nibus._tcp.local',
-    type: 'nibus',
-    protocol: 'tcp',
-    subtypes: [],
-    txt: { platform: 'CHaron' },
-    rawTxt: Buffer.alloc(0),
-    port: 9761,
-    addresses: [address],
-    referer: { address, family: 'IPv4', port: 5353, size: 0 },
-  };
-  const { app, browser, master, send } = mock;
-  browser.services = [gateway];
-  app.emit('ready');
-  await Promise.resolve();
-  try {
-    expect(getRemoteHosts()).toEqual([]);
-    expect(master.registerGmibAddresses).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
+const service = '_nibus._tcp.local';
+const name = `Bridge.${service}`;
+const host = 'bridge.local';
+const ip = '192.0.2.42';
+const ptr = { name: service, type: 'PTR', data: name, ttl: 120 };
+const srv = { name, type: 'SRV', data: { target: host, port: 9761 }, ttl: 120 };
+const txt = { name, type: 'TXT', data: [Buffer.from('Platform=CHaron')], ttl: 120 };
+const a = { name: host, type: 'A', data: ip, ttl: 120 };
+const announce = (index: number, answers: unknown[], additionals: unknown[] = []) =>
+  mock.transports[index].emit('response', { answers, additionals }, { address: ip });
+const serviceMock = {
+  server: mock.server,
+  syncCharonGateways: mock.syncCharonGateways,
+} as unknown as NibusService;
 
-    const host = { ...gateway, port: 9001, txt: { platform: 'linux' } };
-    browser.services = [host];
-    browser.emit('update', host);
-    expect(getRemoteHosts()).toMatchObject([{ address, port: 9001 }]);
-    browser.services = [gateway];
-    browser.emit('update', gateway);
-    expect(getRemoteHosts()).toEqual([]);
-    expect(send).toHaveBeenLastCalledWith('serviceDown', expect.objectContaining({ port: 9001 }));
-    expect(master.unregisterGmibAddresses).toHaveBeenCalledWith(gateway.fqdn);
-    browser.services = [];
-    browser.emit('down', gateway);
-    expect(send).toHaveBeenCalledTimes(2);
+let discovery: typeof import('../src/mdns');
+let detach: (() => void) | undefined;
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  vi.resetModules();
+  vi.clearAllMocks();
+  discovery = await import('../src/mdns');
+  mock.app.emit('ready');
+  await Promise.resolve();
+});
+
+afterEach(() => {
+  detach?.();
+  detach = undefined;
+  mock.app.emit('will-quit');
+  vi.useRealTimers();
+});
+
+it('polls once per interface at startup, every 30 seconds and on the existing reload command', () => {
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  for (const transport of mock.transports) {
+    expect(transport.query.mock.calls).toEqual([[[{ name: service, type: 'PTR' }]]]);
+  }
+  vi.advanceTimersByTime(29_999);
+  mock.transports.forEach(t => expect(t.query).toHaveBeenCalledOnce());
+  mock.server.emit('client:reloadDevices');
+  mock.transports.forEach(t => expect(t.query).toHaveBeenCalledTimes(2));
+  vi.advanceTimersByTime(1);
+  mock.transports.forEach(t => expect(t.query).toHaveBeenCalledTimes(3));
+  detach();
+  detach = undefined;
+  mock.server.emit('client:reloadDevices');
+  mock.app.emit('will-quit');
+  vi.advanceTimersByTime(30_000);
+  mock.transports.forEach(t => {
+    expect(t.query).toHaveBeenCalledTimes(3);
+    expect(t.listenerCount('response')).toBe(0);
+  });
+});
+
+it('passes announcements seen before service startup and standalone DHCP updates to NiBUS immediately', () => {
+  announce(0, [a]);
+  announce(0, [txt, ptr], [srv]);
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  const sync = mock.syncCharonGateways;
+  expect(sync).toHaveBeenLastCalledWith([expect.objectContaining({ addresses: [ip], port: 9761 })]);
+  expect(discovery.getRemoteHosts()).toEqual([]);
+  expect(mock.master.registerGmibAddresses).not.toHaveBeenCalled();
+  expect(mock.send).not.toHaveBeenCalled();
+  const next = { ...a, name: 'BRIDGE.local.', data: '192.0.2.55' };
+  announce(0, [], [next]);
+  expect(sync).toHaveBeenLastCalledWith([
+    expect.objectContaining({
+      addresses: [next.data],
+      referer: { address: next.data },
+    }),
+  ]);
+  announce(0, [next]);
+  expect(sync).toHaveBeenCalledTimes(2);
+  announce(0, [{ ...next, ttl: 0 }]);
+  expect(sync).toHaveBeenLastCalledWith([]);
+  expect(mock.transports[0].query).toHaveBeenCalledOnce();
+});
+
+it('keeps GMIB hosts and Charon separate on reclassification and goodbye', () => {
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  announce(0, [
+    ptr,
+    a,
+    { ...srv, data: { target: host, port: 9001 } },
+    { ...txt, data: ['platform=linux', 'original=Office', 'osVersion=4.2'] },
+  ]);
+  expect(discovery.getRemoteHosts()).toMatchObject([
+    { address: ip, name: 'Office', port: 9001, osVersion: '4.2' },
+  ]);
+  announce(0, [srv, txt]);
+  expect(discovery.getRemoteHosts()).toEqual([]);
+  expect(mock.send).toHaveBeenLastCalledWith(
+    'serviceDown',
+    expect.objectContaining({ port: 9001 }),
+  );
+  expect(mock.master.unregisterGmibAddresses).toHaveBeenCalledWith(name.toLowerCase());
+  announce(0, [{ ...ptr, ttl: 0 }]);
+  expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([]);
+  expect(mock.send).toHaveBeenCalledTimes(2);
+});
+
+it('keeps duplicate services until the last interface loses them and expires stale records', () => {
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  announce(0, [ptr, srv, txt, a]);
+  announce(1, [ptr, srv, txt, { ...a, ttl: 25 }]);
+  announce(0, [{ ...ptr, ttl: 0 }]);
+  expect(mock.syncCharonGateways).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(30_000);
+  expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([]);
+  expect(mock.transports[1].query).toHaveBeenLastCalledWith([
+    { name: service, type: 'PTR' },
+    { name: host, type: 'A' },
+  ]);
+});
+
+it('prefers a changed address over an unchanged copy on another interface', () => {
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  announce(0, [ptr, srv, txt, a]);
+  announce(1, [ptr, srv, txt, a]);
+  const next = '192.0.2.43';
+  announce(0, [{ ...a, data: next }]);
+  announce(1, [ptr, srv, txt, a]);
+  vi.advanceTimersByTime(30_000);
+  expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([
+    expect.objectContaining({ addresses: [next] }),
+  ]);
+});
+
+it('does not resurrect a withdrawn address on an SRV refresh', () => {
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  announce(0, [ptr, srv, txt, a]);
+  announce(0, [{ ...a, ttl: 0 }]);
+  announce(0, [srv]);
+  expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([]);
+});
+
+it('removes the previous GMIB address from the renderer before publishing a new one', () => {
+  announce(0, [
+    ptr,
+    { ...srv, data: { target: host, port: 9001 } },
+    { ...txt, data: ['platform=linux'] },
+    a,
+  ]);
+  const next = '192.0.2.43';
+  announce(0, [{ ...a, data: next }]);
+  expect(mock.send.mock.calls).toEqual([
+    ['serviceUp', expect.objectContaining({ address: ip })],
+    ['serviceDown', expect.objectContaining({ address: ip })],
+    ['serviceUp', expect.objectContaining({ address: next })],
+  ]);
+});
+
+it('rebinds the shared search after the local network changes', () => {
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  const old = mock.transports[0];
+  const replacement = Object.assign(new EventEmitter(), { query: vi.fn() });
+  announce(0, [ptr, srv, txt, a]);
+  mock.transports[0] = replacement;
+  try {
+    mock.server.emit('client:reloadDevices');
+    expect(old.listenerCount('response')).toBe(0);
+    expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([]);
+    expect(replacement.query).toHaveBeenCalledOnce();
+    announce(0, [ptr, srv, txt, a]);
+    expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([
+      expect.objectContaining({ addresses: [ip] }),
+    ]);
   } finally {
-    app.emit('quit');
+    mock.transports[0] = old;
   }
 });

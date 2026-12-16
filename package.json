@@ -103,6 +103,7 @@
     "@types/formidable": "^3.5.1",
     "@types/lodash": "^4.17.27",
     "@types/mdx": "^2.0.14",
+    "@types/multicast-dns": "^7.2.4",
     "@types/node": "^26.6.5",
     "@types/offscreencanvas": "^2019.7.3",
     "@types/react": "^19.3.0",

@@ -1,3 +1,27 @@
+diff --git a/dist/lib/bonjour.d.ts b/dist/lib/bonjour.d.ts
+--- a/dist/lib/bonjour.d.ts
++++ b/dist/lib/bonjour.d.ts
+@@ -4,6 +4,7 @@ export default class Bonjour {
+     private server;
+     private registry;
+     constructor(opts?: Partial<ServiceConfig>, errorCallback?: Function | undefined);
++    get mdns(): import('multicast-dns').MulticastDNS;
+     publish(opts: ServiceConfig): Service;
+     unpublishAll(callback?: CallableFunction | undefined): void;
+     find(opts?: BrowserConfig | null, onup?: (service: Service) => void): Browser;
+diff --git a/dist/lib/bonjour.js b/dist/lib/bonjour.js
+--- a/dist/lib/bonjour.js
++++ b/dist/lib/bonjour.js
+@@ -14,6 +14,9 @@ class Bonjour {
+         this.server = new mdns_server_1.default(opts, errorCallback);
+         this.registry = new registry_1.default(this.server);
+     }
++    get mdns() {
++        return this.server.mdns;
++    }
+     publish(opts) {
+         return this.registry.publish(opts);
+     }
 diff --git a/dist/lib/browser.js b/dist/lib/browser.js
 index d911589..5bfc20a 100644
 --- a/dist/lib/browser.js

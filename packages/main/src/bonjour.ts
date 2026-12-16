@@ -212,28 +212,47 @@ class CombinedBrowser extends EventEmitter<BrowserEvents> {
   }
 }
 
+function createResponder(address?: string): Responder {
+  const options: BonjourTransportOptions = address ? { interface: address, bind: '0.0.0.0' } : {};
+  const instance = new BonjourService(options, (error: Error) =>
+    debug(`mDNS error on ${address ?? 'default'}: ${error.message}`),
+  );
+  return { instance, address };
+}
+
 const interfaces = getBonjourInterfaces();
-const responders: Responder[] =
-  interfaces.length > 0
-    ? interfaces.map(address => ({
-        instance: new BonjourService(
-          { interface: address, bind: '0.0.0.0' } as BonjourTransportOptions,
-          (error: Error) => debug(`mDNS error on ${address}: ${error.message}`),
-        ),
-        address,
-      }))
-    : [
-        {
-          instance: new BonjourService({}, (error: Error) => debug(`mDNS error: ${error.message}`)),
-        },
-      ];
+const responders = interfaces.length ? interfaces.map(createResponder) : [createResponder()];
+
+// Reuse the publication sockets. Only networks joined after startup need a new socket.
+const joined = new Map<string, Responder>();
+function getDiscoveryTransports() {
+  const active = getBonjourInterfaces();
+  for (const [address, responder] of joined) {
+    if (!active.includes(address)) {
+      responder.instance.destroy();
+      joined.delete(address);
+    }
+  }
+  if (!active.length) return responders.filter(r => !r.address).map(r => r.instance.mdns);
+  return active.map(address => {
+    let responder = responders.find(r => r.address === address) ?? joined.get(address);
+    if (!responder) {
+      responder = createResponder(address);
+      joined.set(address, responder);
+    }
+    return responder.instance.mdns;
+  });
+}
 
 const bonjour = {
+  getDiscoveryTransports,
   publish: (options: ServiceOptions) => new CombinedAdvertisement(responders, options),
   find: (options: BrowserOptions) => new CombinedBrowser(responders, options),
   destroy: (callback?: () => void) => {
-    let remaining = responders.length;
-    responders.forEach(({ instance }) => {
+    const all = [...responders, ...joined.values()];
+    joined.clear();
+    let remaining = all.length;
+    all.forEach(({ instance }) => {
       instance.destroy(() => {
         remaining -= 1;
         if (remaining === 0) callback?.();
