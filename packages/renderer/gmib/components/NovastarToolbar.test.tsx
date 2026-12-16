@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   selectedPath: undefined as string | undefined,
   remote: false,
   version: undefined as string | undefined,
+  sessionVersion: undefined as string | undefined,
   pending: false,
   setMapping: vi.fn(),
   enqueueSnackbar: vi.fn(),
@@ -28,7 +29,10 @@ vi.mock('../api/novastar', () => ({
   useSetMappingMutation: () => [state.setMapping, { isLoading: state.pending }],
 }));
 vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector() }));
-vi.mock('../store/selectors', () => ({ selectCurrentDeviceId: () => state.selectedPath }));
+vi.mock('../store/selectors', () => ({
+  selectCurrentDeviceId: () => state.selectedPath,
+  selectSessionVersion: () => state.sessionVersion,
+}));
 vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: state.enqueueSnackbar }) }));
 vi.mock('/@common/remote', () => ({
   get isRemoteSession() {
@@ -70,6 +74,7 @@ describe('NovaStar cabinet numbering toolbar', () => {
     state.pending = false;
     state.remote = false;
     state.version = undefined;
+    state.sessionVersion = undefined;
     state.setMapping.mockReturnValue({ unwrap: () => Promise.resolve() });
     container = document.createElement('div');
     document.body.append(container);
@@ -126,6 +131,16 @@ describe('NovaStar cabinet numbering toolbar', () => {
     state.version = version;
     render(device);
     expect(Boolean(mappingButton())).toBe(expected);
+  });
+
+  it('uses the connected host version when the window URL omits it', () => {
+    state.remote = true;
+    state.sessionVersion = '5.7.8';
+    render(device);
+    expect(mappingButton()).toBeNull();
+    state.sessionVersion = '5.8.0';
+    render(device);
+    expect(mappingButton()).not.toBeNull();
   });
 
   it('disables the control while disconnected or pending', async () => {

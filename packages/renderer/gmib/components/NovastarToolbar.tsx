@@ -8,17 +8,18 @@ import React from 'react';
 
 import { supportsFeature } from '/@common/capabilities';
 import { isTaurusPath } from '/@common/novastar';
-import { isRemoteSession, version } from '/@common/remote';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import { useNovastar, useReloadMutation, useSetMappingMutation } from '../api/novastar';
 import { useTaurusUsb } from '../providers/TaurusRoutesProvider';
 import { useSelector } from '../store';
-import { selectCurrentDeviceId } from '../store/selectors';
+import { selectCurrentDeviceId, selectSessionVersion } from '../store/selectors';
 
 import BusyButton from './BusyButton';
 
 const NovastarToolbar: React.FC = () => {
   const path = useSelector(selectCurrentDeviceId);
+  const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const { novastar, isFetching } = useNovastar(path);
   const usb = useTaurusUsb(novastar?.taurus?.serialNumber);
   const [reload] = useReloadMutation();

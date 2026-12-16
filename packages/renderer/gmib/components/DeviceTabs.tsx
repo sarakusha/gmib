@@ -5,10 +5,15 @@ import React, { useState } from 'react';
 
 import FixedHeadLayout from '../../common/FixedHeadLayout';
 import { useSelector } from '../store';
-import { selectCurrentDeviceId, selectCurrentTab, selectDeviceById } from '../store/selectors';
+import {
+  selectCurrentDeviceId,
+  selectCurrentTab,
+  selectDeviceById,
+  selectSessionVersion,
+} from '../store/selectors';
 
 import { supportsFeature } from '/@common/capabilities';
-import { isRemoteSession, version } from '/@common/remote';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import CharonFirmwareTab from './CharonFirmwareTab';
 import FirmwareTab from './FirmwareTab';
@@ -57,6 +62,7 @@ const DeviceTabs: React.FC<Props> = ({ id }) => {
   const mib = device?.mib;
   const hasTelemetry = mib && ['minihost_v2.06', 'minihost_v2.06b', 'minihost3'].includes(mib);
   const isMinihost3 = mib === 'minihost3';
+  const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const canFlashCharon =
     mib === 'charon' &&
     !isEmpty &&

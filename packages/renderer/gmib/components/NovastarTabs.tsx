@@ -4,10 +4,10 @@ import React, { useEffect, useState } from 'react';
 import FixedHeadLayout from '../../common/FixedHeadLayout';
 
 import { useSelector } from '../store';
-import { selectCurrentTab } from '../store/selectors';
+import { selectCurrentTab, selectSessionVersion } from '../store/selectors';
 
 import { supportsFeature } from '/@common/capabilities';
-import { isRemoteSession, version } from '/@common/remote';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import ClassicConfigurationTab from './ClassicConfigurationTab';
 import NovastarDeviceTab from './NovastarDeviceTab';
@@ -36,6 +36,7 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
   const [requestedTab, setValue] = useState<TabsType>('props');
   const isTaurus = Boolean(device?.taurus);
   const currentTab = useSelector(selectCurrentTab);
+  const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const connectionId = device?.configurationId;
   const isClassicSupported =
     Boolean(connectionId) && supportsFeature('novastarConfiguration', version, isRemoteSession);

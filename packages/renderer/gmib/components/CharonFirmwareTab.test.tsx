@@ -18,7 +18,8 @@ const mock = vi.hoisted(() => ({
   flashing: false,
   progress: 0,
   remote: false,
-  version: '1.0.0',
+  version: undefined as string | undefined,
+  sessionVersion: undefined as string | undefined,
   open: vi.fn(),
   inspect: vi.fn(),
   flash: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('../store/selectors', () => ({
   selectDeviceById: () => mock.device,
   selectFlashing: () => mock.flashing,
   selectProgress: () => mock.progress,
+  selectSessionVersion: () => mock.sessionVersion,
 }));
 vi.mock('/@common/remote', () => ({
   get isRemoteSession() {
@@ -74,7 +76,8 @@ describe('Charon firmware', () => {
     vi.stubGlobal('nibus', { inspectCharonFirmware: mock.inspect, flashCharon: mock.flash });
     vi.stubGlobal('confirm', mock.confirm);
     mock.remote = false;
-    mock.version = '1.0.0';
+    mock.version = undefined;
+    mock.sessionVersion = undefined;
     mock.device.isEmptyAddress = false;
     mock.flashing = false;
     mock.progress = 0;
@@ -101,11 +104,22 @@ describe('Charon firmware', () => {
   ])('gates Charon for %o', ({ empty, remote, version, visible }) => {
     mock.device.isEmptyAddress = empty;
     mock.remote = remote;
-    mock.version = version;
+    mock.sessionVersion = version;
     render();
     expect(container.textContent?.includes('Прошивка')).toBe(visible);
     expect(container.textContent).not.toContain('Minihost');
     expect(mock.inspect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { session: undefined, visible: false },
+    { session: '5.8.0', visible: true },
+  ])('prefers the session version over the URL for %o', ({ session, visible }) => {
+    mock.remote = true;
+    mock.version = '5.7.8';
+    mock.sessionVersion = session;
+    render();
+    expect(container.textContent?.includes('Прошивка')).toBe(visible);
   });
 
   it('prevents overlapping inspections and discards a previous file on failure', async () => {

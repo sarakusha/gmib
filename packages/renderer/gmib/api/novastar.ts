@@ -19,7 +19,7 @@ import type {
 import type { CabinetInfo } from '/@common/helpers';
 import { NovastarSelector } from '/@common/helpers';
 import { supportsFeature } from '/@common/capabilities';
-import { host, isRemoteSession, port, version } from '/@common/remote';
+import { host, isRemoteSession, port, version as remoteVersion } from '/@common/remote';
 
 import { type SetStateAction, useEffect, useState } from 'react';
 
@@ -135,7 +135,8 @@ const novastarApi = createApi({
       }),
     }),
     setMapping: build.mutation<void, { path: string; enabled: boolean }>({
-      queryFn: async (body, _api, _extraOptions, query) => {
+      queryFn: async (body, api, _extraOptions, query) => {
+        const version = (api.getState() as RootState).config?.version ?? remoteVersion;
         if (!supportsFeature('novastarMapping', version, isRemoteSession)) {
           return { error: { status: 404, data: undefined } };
         }

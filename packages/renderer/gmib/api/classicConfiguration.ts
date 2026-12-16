@@ -10,9 +10,10 @@ import type {
   ClassicCardInspection,
   ClassicCardTarget,
 } from '/@common/classicReceivingCard';
-import { isRemoteSession, version } from '/@common/remote';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import baseQuery from '../../common/authBaseQuery';
+import type { RootState } from '../store';
 import novastarApi from './novastar';
 
 type WithFile = ClassicConfigurationDevice & { file: ClassicConfigurationFile };
@@ -51,6 +52,7 @@ function request<Result>(operation: string) {
     api: Parameters<typeof baseQuery>[1],
     extra: Parameters<typeof baseQuery>[2],
   ) => {
+    const version = (api.getState() as RootState).config?.version ?? remoteVersion;
     if (!supportsFeature('novastarConfiguration', version, isRemoteSession)) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
     }

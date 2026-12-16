@@ -9,6 +9,7 @@ import type { Novastar } from '/@common/novastar';
 const mock = vi.hoisted(() => ({
   remote: false,
   version: undefined as string | undefined,
+  sessionVersion: undefined as string | undefined,
   tab: 'devices',
   read: vi.fn(),
   query: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('../api/classicConfiguration', () => ({
 vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector() }));
 vi.mock('../store/selectors', () => ({
   selectCurrentTab: () => mock.tab,
+  selectSessionVersion: () => mock.sessionVersion,
 }));
 vi.mock('/@common/remote', () => ({
   get isRemoteSession() {
@@ -106,6 +108,7 @@ describe('NovaStar Classic configuration', () => {
     mock.tab = 'devices';
     mock.remote = false;
     mock.version = undefined;
+    mock.sessionVersion = undefined;
     mock.read.mockImplementation((file: File) =>
       Promise.resolve({ filename: file.name, content: 'dGVzdA==' }),
     );
@@ -128,6 +131,14 @@ describe('NovaStar Classic configuration', () => {
     act(() => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
+  });
+
+  it('hides configuration on older hosts when the window URL omits the version', () => {
+    mock.remote = true;
+    mock.sessionVersion = '5.7.8';
+    render();
+    expect(buttons('Конфигурация')).toHaveLength(0);
+    expect(mock.query).not.toHaveBeenCalled();
   });
 
   it('only reads while a supported Classic configuration tab is visible', async () => {

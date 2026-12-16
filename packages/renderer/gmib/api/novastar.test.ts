@@ -28,7 +28,7 @@ vi.mock('../store/telemetrySlice', () => ({
   startNovastarTelemetry: vi.fn(),
 }));
 
-const load = async (enabled = true, search = '') => {
+const load = async (enabled = true, search = '', sessionVersion?: string) => {
   window.history.replaceState({}, '', `/${search}`);
   vi.resetModules();
   transport.baseQuery.mockReset();
@@ -49,7 +49,7 @@ const load = async (enabled = true, search = '') => {
     return next(action);
   };
   const store = configureStore({
-    reducer: { [api.reducerPath]: api.reducer },
+    reducer: { [api.reducerPath]: api.reducer, config: () => ({ version: sessionVersion }) },
     middleware: getDefault => getDefault().concat(recordRequests, api.middleware, sse),
   });
   return { api, store, requests };
@@ -128,12 +128,15 @@ describe('NovaStar event snapshot recovery', () => {
 
 describe('classic configuration transport', () => {
   it.each([
-    ['?host=remote&version=5.7.8', false],
-    ['?host=remote&version=5.8.0', true],
-    ['?host=remote&version=5.8.1', true],
-    ['', true],
-  ])('supports configuration requests for %s', async (search, supported) => {
-    const { api, store } = await load(true, search);
+    ['?host=remote&version=5.7.8', undefined, false],
+    ['?host=remote&version=5.8.0', undefined, true],
+    ['?host=remote&version=5.8.1', undefined, true],
+    ['?host=remote', '5.7.8', false],
+    ['?host=remote&version=5.8.0', '5.7.8', false],
+    ['?host=remote', undefined, true],
+    ['', '5.7.8', true],
+  ])('checks configuration for %s and session %s', async (search, sessionVersion, supported) => {
+    const { api, store } = await load(true, search, sessionVersion);
     const { default: classic } = await import('./classicConfiguration');
     const request = { path: '/dev/COM1', connectionId: 'session' };
     const response = { current: { screens: [], targets: [] }, backupAvailable: false };
@@ -186,8 +189,12 @@ describe('NovaStar cabinet mapping', () => {
     store.dispatch(api.util.resetApiState());
   });
 
-  it('does not send the command to a known older host', async () => {
-    const { api, store } = await load(true, '?host=10.20.0.123&version=5.6.7');
+  it.each([
+    ['?host=10.20.0.123&version=5.6.7', undefined],
+    ['?host=10.20.0.123', '5.7.8'],
+    ['?host=10.20.0.123&version=5.8.0', '5.7.8'],
+  ])('blocks mapping for %s and session %s', async (search, sessionVersion) => {
+    const { api, store } = await load(true, search, sessionVersion);
     await expect(
       store
         .dispatch(api.endpoints.setMapping.initiate({ path: 'MCTRL-300', enabled: true }))

@@ -92,6 +92,7 @@ let restartTimeout: ReturnType<typeof setTimeout> | undefined;
 let offlineTimeout: ReturnType<typeof setTimeout> | undefined;
 let startupController: AbortController | undefined;
 let sessionAttempt = 0;
+let sessionVersion: string | undefined;
 let connectionError: string | undefined;
 
 const mibsReady = initializeExternalMibs();
@@ -282,6 +283,7 @@ function openSession(): void {
 function startSession() {
   if (isStarting || isConnected || isDisposed) return;
   const currentAttempt = ++sessionAttempt;
+  sessionVersion = undefined;
   connectionError = undefined;
   isStarting = true;
   const controller = new AbortController();
@@ -429,6 +431,7 @@ function startSession() {
     // const data = convertCfgFrom(config);
     const data = config as Config;
     if (!validateConfig(data)) debug('Invalid configuration data received');
+    sessionVersion = data.version;
     ipcDispatch(updateConfig(data));
   };
 
@@ -772,7 +775,7 @@ async function runFlash(operation: () => Promise<void>): Promise<void> {
 }
 
 function checkCharonSupport(): void {
-  if (!supportsFeature('charonFirmware', remoteVersion, isRemoteSession))
+  if (!supportsFeature('charonFirmware', sessionVersion ?? remoteVersion, isRemoteSession))
     throw new Error('Для обновления Charon нужен удалённый GMIB 5.8.0 или новее.');
 }
 
