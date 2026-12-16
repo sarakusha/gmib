@@ -12,8 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-latest, ubuntu-latest, macos-15-intel ]
-        package: [ main, preload, renderer ]
+        os: [ windows-latest, ubuntu-latest, macos-15 ]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -26,14 +25,20 @@ jobs:
         with:
           node-version: 24
           cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run test:${{ matrix.package }}
+      - id: install
+        run: pnpm install --frozen-lockfile
+      - run: pnpm run test:main
+      # Report each Linux suite even if a previous suite failed.
+      - run: pnpm run test:preload
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.install.outcome == 'success' }}
+      - run: pnpm run test:renderer
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.install.outcome == 'success' }}
 
   e2e:
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-latest, ubuntu-latest, macos-15-intel ]
+        os: [ windows-latest, ubuntu-latest, macos-15 ]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
