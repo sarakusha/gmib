@@ -8,6 +8,7 @@ bootloader
 bracketleft
 bracketright
 browserslistrc
+CCITT
 cdhash
 codesign
 demuxer
