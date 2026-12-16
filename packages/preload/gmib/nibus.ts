@@ -61,10 +61,12 @@ import type {
   ValueType,
 } from '/@common/helpers';
 import { toErrorMessage } from '/@common/helpers';
-import { host, isRemoteSession, port } from '/@common/remote';
+import { supportsFeature } from '/@common/capabilities';
+import { host, isRemoteSession, port, version as remoteVersion } from '/@common/remote';
 
 import { getSecret, initialized } from '../common/identify';
 
+import { inspectCharonFirmware as inspectFirmware, updateCharon } from './charonFirmware';
 import { getMibKey, initializeExternalMibs } from './externalMibs';
 import Finder from './Finder';
 import Minihost2Loader from './Minihost2Loader';
@@ -753,18 +755,62 @@ function* generateSuccessKey(maxSuccess = 3): Generator<number, number> {
 
 const successId = generateSuccessKey();
 
-export const flash = (
+let flashing = false;
+
+async function runFlash(operation: () => Promise<void>): Promise<void> {
+  if (flashing) throw new Error('Дождитесь окончания прошивки.');
+  flashing = true;
+  try {
+    ipcDispatch(setProgress(0));
+    ipcDispatch(setFlashing(true));
+    await operation();
+  } finally {
+    flashing = false;
+    ipcDispatch(setFlashing(false));
+    ipcDispatch(setProgress(0));
+  }
+}
+
+function checkCharonSupport(): void {
+  if (!supportsFeature('charonFirmware', remoteVersion, isRemoteSession))
+    throw new Error('Для обновления Charon нужен удалённый GMIB 5.8.0 или новее.');
+}
+
+export const inspectCharonFirmware = async (filename: string) => {
+  checkCharonSupport();
+  return inspectFirmware(filename);
+};
+
+export const flashCharon = (
+  target: Pick<DeviceState, 'id' | 'address' | 'path'>,
+  filename: string,
+  sha256: string,
+): Promise<void> =>
+  runFlash(async () => {
+    checkCharonSupport();
+    const device = findDeviceById(target.id);
+    if (
+      !device ||
+      device.address.toString() !== target.address ||
+      (target.path && device.connection?.path !== target.path)
+    )
+      throw new Error('Адрес или подключение Charon изменились. Проверьте выбранное устройство.');
+    const updated = await updateCharon(device, filename, sha256, percent =>
+      ipcDispatch(setProgress(percent)),
+    );
+    void reloadDevice(updated.id).catch(error => debug('Charon: %s', toErrorMessage(error)));
+  });
+
+const flashMinihost = (
   id: DeviceId,
   kind: Kind | false,
   filename: string | undefined,
   moduleSelect?: number,
 ): Promise<void> =>
   new Promise<void>((resolve, reject) => {
-    setProgress(0);
     const flasher = new Flasher(id);
     if (!kind) {
-      setFlashing(true);
-      resolve(flasher.resetModule(moduleSelect ?? 0xffff).finally(() => setFlashing(false)));
+      resolve(flasher.resetModule(moduleSelect ?? 0xffff));
       return;
     }
     if (!filename) {
@@ -780,17 +826,12 @@ export const flash = (
     }
     flasher.once('error', e => {
       flasher.removeAllListeners();
-      setFlashing(false);
-      setProgress(0);
       reject(new Error(`Error while flashing: ${e}`));
     });
-    setFlashing(true);
     let current = 0;
     const normalize = (value: number): number => (value * 100) / total;
     flasher.once('finish', () => {
       flasher.removeAllListeners();
-      setFlashing(false);
-      setProgress(0);
       resolve();
     });
     flasher.on('tick', ({ length, offset }) => {
@@ -799,7 +840,7 @@ export const flash = (
       } else if (length !== undefined) {
         current += length;
       }
-      setProgress(normalize(current));
+      ipcDispatch(setProgress(normalize(current)));
     });
     flasher.on('module', ({ x, y, msg, moduleSelect: ms }) => {
       if (!msg) {
@@ -828,6 +869,9 @@ export const flash = (
       }
     });
   });
+
+export const flash = (...args: Parameters<typeof flashMinihost>): Promise<void> =>
+  runFlash(() => flashMinihost(...args));
 
 export const addPlayerListener = (path: string): void => {
   if (pureConnections[path]) pureConnections[path].listen = true;

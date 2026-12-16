@@ -1,4 +1,5 @@
 export type FeatureName =
+  | 'charonFirmware'
   | 'novastarMapping'
   | 'novastarConfiguration'
   | 'gmibScheduler'
@@ -28,6 +29,7 @@ export type FeatureName =
   | 'mediaFileDownload';
 
 const minimumVersions: Record<FeatureName, string> = {
+  charonFirmware: '5.8.0',
   novastarMapping: '5.8.0',
   novastarConfiguration: '5.8.0',
   gmibScheduler: '5.0.1',

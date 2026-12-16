@@ -7,6 +7,10 @@ import FixedHeadLayout from '../../common/FixedHeadLayout';
 import { useSelector } from '../store';
 import { selectCurrentDeviceId, selectCurrentTab, selectDeviceById } from '../store/selectors';
 
+import { supportsFeature } from '/@common/capabilities';
+import { isRemoteSession, version } from '/@common/remote';
+
+import CharonFirmwareTab from './CharonFirmwareTab';
 import FirmwareTab from './FirmwareTab';
 import PropertyGridTab from './PropertyGridTab';
 import TelemetryTab from './TelemetryTab';
@@ -53,13 +57,19 @@ const DeviceTabs: React.FC<Props> = ({ id }) => {
   const mib = device?.mib;
   const hasTelemetry = mib && ['minihost_v2.06', 'minihost_v2.06b', 'minihost3'].includes(mib);
   const isMinihost3 = mib === 'minihost3';
+  const canFlashCharon =
+    mib === 'charon' &&
+    !isEmpty &&
+    !!device.address &&
+    supportsFeature('charonFirmware', version, isRemoteSession);
+  const activeTab = value === 'firmware' && !isMinihost3 && !canFlashCharon ? 'props' : value;
   const tab = useSelector(selectCurrentTab);
   if (!device || !mib) return device?.path ? <Check path={device.path} /> : null;
   return (
     <FixedHeadLayout>
       <Paper square>
         <Tabs
-          value={tab === 'devices' && id === currentId ? value : false}
+          value={tab === 'devices' && id === currentId ? activeTab : false}
           indicatorColor="primary"
           textColor="primary"
           onChange={(_, newValue) => setValue(newValue ?? 'props')}
@@ -69,16 +79,15 @@ const DeviceTabs: React.FC<Props> = ({ id }) => {
           {hasTelemetry && !isEmpty && (
             <Tab label="Телеметрия" disabled={isEmpty} value="telemetry" />
           )}
-          {isMinihost3 && <Tab label="Прошивка" value="firmware" />}
+          {(isMinihost3 || canFlashCharon) && <Tab label="Прошивка" value="firmware" />}
         </Tabs>
       </Paper>
-      <Container maxWidth={value !== 'telemetry' ? 'sm' : undefined}>
-        <PropertyGridTab id={id} selected={value === 'props' && device !== undefined} />
-        {hasTelemetry && (
-          <TelemetryTab id={id} selected={value === 'telemetry' && device !== undefined} />
-        )}
-        {hasTelemetry && (
-          <FirmwareTab id={id} selected={value === 'firmware' && device !== undefined} />
+      <Container maxWidth={activeTab !== 'telemetry' ? 'sm' : undefined}>
+        <PropertyGridTab id={id} selected={activeTab === 'props'} />
+        {hasTelemetry && <TelemetryTab id={id} selected={activeTab === 'telemetry'} />}
+        {hasTelemetry && <FirmwareTab id={id} selected={activeTab === 'firmware'} />}
+        {canFlashCharon && (
+          <CharonFirmwareTab device={device} selected={activeTab === 'firmware'} />
         )}
       </Container>
     </FixedHeadLayout>
