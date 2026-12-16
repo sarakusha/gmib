@@ -80,10 +80,10 @@ const EditCell: React.FC<Props> = ({
       {errMsg || (
         <StyledInput
           align={align}
-          dirty={dirty || !controlled}
+          dirty={dirty}
           name={name}
           fullWidth
-          value={current}
+          value={current ?? ''}
           type={type || 'text'}
           disableUnderline
           endAdornment={endAdornment}
