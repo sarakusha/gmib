@@ -27,9 +27,8 @@ import ActivateDialog from '../dialogs/ActivateDialog';
 import RemoteHostsDialog from '../dialogs/RemoteHostsDialog';
 import SearchDialog from '../dialogs/SearchDialog';
 import WindowsFirewallDialog from '../dialogs/WindowsFirewallDialog';
-import WindowsTaurusRoutesDialog, {
-  canCheckTaurusRoutes,
-} from '../dialogs/WindowsTaurusRoutesDialog';
+import WindowsTaurusRoutesDialog from '../dialogs/WindowsTaurusRoutesDialog';
+import TaurusRoutesProvider from '../providers/TaurusRoutesProvider';
 import { useToolbar } from '../providers/ToolbarProvider';
 import { useDispatch, useSelector } from '../store';
 import { setAutobrightness, setProtectionProp } from '../store/configSlice';
@@ -74,7 +73,14 @@ const selectTaurusConnections = createSelector(
       Object.values(data?.entities ?? {})
         .flatMap(device =>
           device?.taurus
-            ? [JSON.stringify([device.path, device.taurus.serialNumber, device.connected])]
+            ? [
+                JSON.stringify([
+                  device.path,
+                  device.taurus.serialNumber,
+                  device.taurus.address,
+                  device.connected,
+                ]),
+              ]
             : [],
         )
         .sort(),
@@ -95,7 +101,6 @@ const App: React.FC = () => {
   const handleDrawerOpen = useCallback(() => setOpen(true), []);
   const handleDrawerClose = useCallback(() => setOpen(false), []);
   const [isSearchOpen, setSearchOpen] = useState(false);
-  const [taurusRoutesOpen, setTaurusRoutesOpen] = useState(false);
   const [licenseState, setLicenseState] = useState<LicenseRuntimeState>();
   const searchOpen = useCallback(() => setSearchOpen(true), [setSearchOpen]);
   const searchClose = useCallback(() => setSearchOpen(false), [setSearchOpen]);
@@ -183,7 +188,7 @@ const App: React.FC = () => {
     if (tab === 'scheduler' && !isSchedulerSupported) dispatch(setCurrentTab('help'));
   }, [dispatch, isSchedulerSupported, tab]);
   return (
-    <>
+    <TaurusRoutesProvider>
       <ConnectionFeedback
         online={online}
         loading={loading}
@@ -370,11 +375,6 @@ const App: React.FC = () => {
             <Item onClick={() => dispatch(setCurrentTab('help'))} selected={tab === 'help'}>
               <ListItemText primary="Справка" />
             </Item>
-            {canCheckTaurusRoutes() && (
-              <Item onClick={() => setTaurusRoutesOpen(true)}>
-                <ListItemText primary="USB-сеть Taurus" />
-              </Item>
-            )}
           </List>
         </Drawer>
         <Box
@@ -391,9 +391,7 @@ const App: React.FC = () => {
         >
           <Offset sx={{ flex: '0 0 auto' }} />
           <WindowsTaurusRoutesDialog
-            requestedOpen={taurusRoutesOpen}
             connectionState={JSON.stringify([online, taurusConnections])}
-            onClose={() => setTaurusRoutesOpen(false)}
           />
           <Box
             sx={{
@@ -408,7 +406,7 @@ const App: React.FC = () => {
         </Box>
         <SearchDialog open={isSearchOpen} close={searchClose} />
       </Box>
-    </>
+    </TaurusRoutesProvider>
   );
 };
 

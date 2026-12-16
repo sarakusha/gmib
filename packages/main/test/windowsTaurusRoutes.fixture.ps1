@@ -2,7 +2,7 @@ param([string]$Source, [string]$Scenario, [string]$AutomaticScript)
 . $Source
 $script:writes = [Collections.Generic.List[string]]::new()
 $script:adapter = [pscustomobject]@{ PnPDeviceID = 'USB\VID_2207&PID_0013&MI_00\CHILD'; Status = 'Up'; Name = 'Ethernet 47'; ifIndex = 47; InterfaceGuid = 'new-guid' }
-$script:protected = $false
+$script:protected = $Scenario -eq 'already-protected'
 $script:sleeps = 0
 $script:routes = @(
     [pscustomobject]@{ InterfaceIndex = 47; DestinationPrefix = '0.0.0.0/0'; NextHop = '192.169.110.254'; RouteMetric = 100 },
@@ -17,14 +17,20 @@ function Get-PnpDeviceProperty($InstanceId, $KeyName, $ErrorAction) {
 }
 function Get-NetIPInterface($InterfaceIndex, $AddressFamily) {
     if ($Scenario -eq 'event-delayed' -and $script:sleeps -lt 2) { return }
+    if ($Scenario -eq 'unknown') { return [pscustomobject]@{} }
     return [pscustomobject]@{ IgnoreDefaultRoutes = $(if ($script:protected) { 'Enabled' } else { 'Disabled' }) }
 }
 function Start-Sleep($Seconds) { if ($Seconds -ne 3) { throw 'Unexpected event retry interval' }; $script:sleeps++ }
 function Get-DnsClientServerAddress($InterfaceIndex, $AddressFamily) { return [pscustomobject]@{ ServerAddresses = @('192.169.110.254') } }
-function Get-NetRoute($AddressFamily, $PolicyStore, $InterfaceIndex) {
-    if ($InterfaceIndex -and $Scenario -eq 'replug-during-route-query') { $script:adapter.InterfaceGuid = 'replacement' }
-    if ($InterfaceIndex) { $script:routes | Where-Object { $_.InterfaceIndex -eq $InterfaceIndex } }
-    else { $script:routes }
+function Get-NetRoute($AddressFamily, $PolicyStore) { $script:routes }
+function Find-NetRoute($RemoteIPAddress) {
+    if ($Scenario -eq 'inspect-unknown') { throw 'Cannot determine route' }
+    [pscustomobject]@{ IPAddress = '192.169.110.1'; InterfaceIndex = 47 }
+    if ($Scenario -eq 'inspect-vpn') {
+        return [pscustomobject]@{ InterfaceIndex = 47; DestinationPrefix = '0.0.0.0/1'; NextHop = '192.169.110.254' }
+    }
+    if ($Scenario -eq 'inspect-usb' -and $RemoteIPAddress -eq '8.8.8.8') { return $script:routes[0] }
+    return $script:routes[1]
 }
 $script:task = $null
 $script:registration = $null
@@ -94,13 +100,11 @@ if ($AutomaticScript) { function Join-Path($Path, $ChildPath) { return 'C:\Windo
 function Set-NetIPInterface($InterfaceIndex, $AddressFamily, $IgnoreDefaultRoutes) {
     $script:writes.Add("protect:$InterfaceIndex")
     if ($Scenario -eq 'permission-error') { throw 'Access denied' }
-    $script:protected = $true
+    if ($AddressFamily -ne 'IPv4' -or $IgnoreDefaultRoutes -ne 'Enabled') { throw 'Unexpected setting' }
+    $script:protected = $Scenario -ne 'setting-ignored'
     if ($Scenario -eq 'replug-during-repair') { $script:adapter.InterfaceGuid = 'replacement'; $script:adapter.ifIndex = 48 }
 }
-function Remove-NetRoute($InputObject, $Confirm) {
-    $script:writes.Add("remove:$($InputObject.InterfaceIndex):$($InputObject.DestinationPrefix)")
-    if ($Scenario -ne 'route-persists') { $script:routes = @($script:routes | Where-Object { $_ -ne $InputObject }) }
-}
+function Remove-NetRoute { throw 'Must not remove any route' }
 if ($Scenario -in @('no-default', 'event-delayed')) { $script:routes = @($script:routes | Where-Object { $_.InterfaceIndex -ne 47 -or $_.DestinationPrefix -ne '0.0.0.0/0' }) }
 if ($Scenario -eq 'unrelated-usb') { $script:adapter.PnPDeviceID = 'USB\VID_1234&PID_5678\OTHER' }
 if ($Scenario -eq 'location-id') {
@@ -116,10 +120,13 @@ try {
         $generated = [IO.File]::ReadAllText($AutomaticScript)
         if (-not $generated.StartsWith($sourceText)) {
             $sourceText = ($sourceText -split '\r?\n#region Task Scheduler configuration\r?\n', 2)[0]
-            if (-not $generated.StartsWith($sourceText)) { throw 'Unexpected script prefix' }
+            if (-not $generated.StartsWith($sourceText)) {
+                $sourceText = ($sourceText -split '\r?\n#region Event repair\r?\n', 2)[0]
+                if (-not $generated.StartsWith($sourceText)) { throw 'Unexpected script prefix' }
+            }
         }
         # The shared functions above are already sourced with the mock dependencies.
         & ([scriptblock]::Create($generated.Substring($sourceText.Length))) | Out-Null
-    } else { Repair-GmibTaurusRoute $deviceId }
+    } elseif ($Scenario -notlike 'inspect-*') { Repair-GmibTaurusRoute $deviceId }
 } catch { $failure = $_.Exception.Message }
 [pscustomobject]@{ writes = @($script:writes.ToArray()); failure = $failure; routes = @($script:routes); status = (Get-GmibTaurusStatus); registration = $script:registration; sleeps = $script:sleeps } | ConvertTo-Json -Depth 8 -Compress

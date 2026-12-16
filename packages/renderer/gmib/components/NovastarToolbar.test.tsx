@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Novastar } from '/@common/novastar';
 
+import type { WindowsTaurusAdapter, WindowsTaurusRouteStatus } from '/@common/windowsTaurusRoutes';
+import WindowsTaurusRoutesDialog from '../dialogs/WindowsTaurusRoutesDialog';
+import TaurusRoutesProvider from '../providers/TaurusRoutesProvider';
 import NovastarToolbar from './NovastarToolbar';
 
 const state = vi.hoisted(() => ({
@@ -146,5 +149,150 @@ describe('NovaStar cabinet numbering toolbar', () => {
       { variant: 'error' },
     );
     expect(mappingButton()?.getAttribute('aria-pressed')).toBe('true');
+  });
+});
+
+describe('Taurus USB routes in the properties toolbar', () => {
+  const device: Novastar = {
+    path: 'taurus:AB1234',
+    connected: true,
+    isBusy: false,
+    taurus: {
+      address: '192.169.233.10',
+      port: 16606,
+      serialNumber: 'AB1234',
+      platform: 'Taurus',
+      productName: 'TB60',
+      aliasName: 'Test',
+      width: 128,
+      height: 128,
+      authenticated: false,
+      passwordRequired: true,
+    },
+  };
+  const adapter: WindowsTaurusAdapter = {
+    serialNumber: 'ab1234',
+    deviceId: 'USB parent',
+    confirmedTaurus: true,
+    interfaceAlias: 'Ethernet 3',
+    interfaceIndex: 8,
+    interfaceGuid: 'original',
+    protection: 'missing',
+    defaultRoutes: [],
+    dnsServers: [],
+  };
+  const inspect = vi.fn<() => Promise<WindowsTaurusRouteStatus>>();
+  const usbButton = () =>
+    document.querySelector<HTMLButtonElement>('button[aria-label="USB-сеть Taurus"]');
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+  const render = async (
+    adapters: WindowsTaurusAdapter[],
+    platform: 'win32' | 'linux' = 'win32',
+  ) => {
+    inspect.mockResolvedValue({ supported: true, elevated: false, platform, adapters });
+    await act(() => {
+      root.render(
+        <TaurusRoutesProvider>
+          <NovastarToolbar />
+          <WindowsTaurusRoutesDialog connectionState={JSON.stringify([adapters, platform])} />
+        </TaurusRoutesProvider>,
+      );
+      return Promise.resolve();
+    });
+  };
+  const click = (button?: HTMLButtonElement | null) =>
+    act(() => {
+      button?.click();
+      return Promise.resolve();
+    });
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('windowsTaurusRoutes', { isSupportedPlatform: true, inspect });
+    state.device = device;
+    state.selectedPath = device.path;
+    state.remote = false;
+    inspect.mockReset();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+  it('only opens the chosen USB device, then hides its icon when Windows protection is active', async () => {
+    const other = {
+      ...adapter,
+      deviceId: 'another USB parent',
+      serialNumber: 'xyz',
+      interfaceAlias: 'Ethernet 7',
+    };
+    await render([other, adapter]);
+    expect(usbButton()).not.toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await click(usbButton());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Ethernet 3');
+    expect(document.body.textContent).not.toContain('Ethernet 7');
+    expect(inspect).toHaveBeenCalledTimes(2);
+    await render([
+      other,
+      {
+        ...adapter,
+        protection: 'enabled',
+        autoEnabled: true,
+        defaultRoutes: [{ nextHop: '192.169.233.10', metric: 0 }],
+      },
+    ]);
+    expect(usbButton()).toBeNull();
+  });
+  it('reopens a postponed warning for the same Taurus', async () => {
+    await render([
+      {
+        ...adapter,
+        selectedForInternet: true,
+        defaultRoutes: [{ nextHop: '192.169.233.10', metric: 0 }],
+      },
+    ]);
+    const later = [...document.querySelectorAll('button')].find(
+      button => button.textContent === 'Позже',
+    );
+    expect(later).toBeDefined();
+    await click(later);
+    await click(usbButton());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Ethernet 3');
+    expect(inspect).toHaveBeenCalledTimes(2);
+  });
+  it('ignores a partial serial, unconfirmed or ambiguous devices, missing USB and unknown Windows status', async () => {
+    for (const adapters of [
+      [],
+      [{ ...adapter, serialNumber: '1234' }],
+      [{ ...adapter, confirmedTaurus: false }],
+      [adapter, { ...adapter, deviceId: 'duplicate' }],
+      [{ ...adapter, protection: 'unknown' as const }],
+    ]) {
+      await render(adapters);
+      expect(usbButton()).toBeNull();
+    }
+  });
+  it('shows Linux protection for a missing rule or a live default, not for a protected kiosk', async () => {
+    const protectedAdapter = { ...adapter, protection: 'enabled' as const };
+    await render([adapter], 'linux');
+    expect(usbButton()).not.toBeNull();
+    await render([protectedAdapter], 'linux');
+    expect(usbButton()).toBeNull();
+    await render(
+      [{ ...protectedAdapter, defaultRoutes: [{ nextHop: '192.169.233.10', metric: 0 }] }],
+      'linux',
+    );
+    expect(usbButton()).not.toBeNull();
+  });
+  it('never inspects remote hosts or exposes their local adapters', async () => {
+    state.remote = true;
+    await render([adapter]);
+    expect(usbButton()).toBeNull();
+    expect(inspect).not.toHaveBeenCalled();
   });
 });

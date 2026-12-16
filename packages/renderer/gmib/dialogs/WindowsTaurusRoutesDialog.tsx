@@ -18,15 +18,18 @@ import { useEffect, useRef, useState } from 'react';
 import { isRemoteSession } from '/@common/remote';
 import type { WindowsTaurusAdapter, WindowsTaurusRouteStatus } from '/@common/windowsTaurusRoutes';
 
-const localApi = () => (isRemoteSession ? undefined : window.windowsTaurusRoutes);
+import { useTaurusRoutes } from '../providers/TaurusRoutesProvider';
 
-export const canCheckTaurusRoutes = () => Boolean(localApi()?.isSupportedPlatform);
+const localApi = () => (isRemoteSession ? undefined : window.windowsTaurusRoutes);
 
 const routeWarnings = (status: WindowsTaurusRouteStatus) =>
   status.adapters.filter(
     adapter =>
-      adapter.defaultRoutes.length > 0 ||
-      (status.platform === 'linux' && adapter.protection === 'missing'),
+      status.supported &&
+      adapter.defaultRoutes.length > 0 &&
+      adapter.selectedForInternet === true &&
+      (status.platform === 'linux' ||
+        (status.platform === 'win32' && adapter.protection === 'missing')),
   );
 
 const adapterInterface = (adapter: WindowsTaurusAdapter) =>
@@ -37,7 +40,6 @@ const signature = (adapter: WindowsTaurusAdapter): string =>
     adapter.deviceId,
     adapterInterface(adapter),
     adapter.protection,
-    adapter.confirmedTaurus,
     adapter.defaultRoutes
       .map(route => JSON.stringify([route.nextHop, route.metric, route.table]))
       .sort(),
@@ -84,19 +86,21 @@ function AdapterActions({
   const [confirmedRndisScope, setConfirmedRndisScope] = useState(false);
   const [commands, setCommands] = useState('');
   const showCommands = (text: string) => setCommands(text);
-  const canChange =
-    platform !== 'unsupported' &&
-    routeInspectionComplete &&
-    Boolean(adapter.deviceId) &&
-    adapter.defaultRoutes.length > 0;
-  const isTaurus = adapter.confirmedTaurus || confirmed;
   const isLinux = platform === 'linux';
+  const canChange =
+    Boolean(adapter.deviceId) &&
+    (isLinux
+      ? routeInspectionComplete && adapter.defaultRoutes.length > 0
+      : platform === 'win32' && adapter.protection === 'missing');
+  const isTaurus = adapter.confirmedTaurus || confirmed;
   const alreadyProtected = isLinux && adapter.protection === 'enabled' && !adapter.autoEnabled;
   const canSetAutomatic =
     platform !== 'unsupported' && Boolean(adapter.deviceId) && adapter.automaticSupported !== false;
   const canToggleAutomatic =
     canSetAutomatic && !alreadyProtected && adapter.autoEnabled !== undefined;
   const nextAutomatic = !adapter.autoEnabled;
+  const needsConfirmation =
+    (canChange || (canToggleAutomatic && nextAutomatic)) && !adapter.confirmedTaurus;
   const automaticDisabled =
     disabled || (nextAutomatic && (!isTaurus || (isLinux && !confirmedRndisScope)));
   const automaticLabel = nextAutomatic
@@ -117,10 +121,10 @@ function AdapterActions({
   return (
     <Paper variant="outlined" sx={{ p: 2 }}>
       <Typography sx={{ fontWeight: 'bold' }}>{adapter.interfaceAlias}</Typography>
-      <Typography>USB-серийный номер — {adapter.serialNumber || 'недоступен'}</Typography>
-      {adapter.confirmedTaurus && (
-        <Typography>Серийный номер совпадает с обнаруженным Taurus.</Typography>
-      )}
+      <Typography>
+        {adapter.confirmedTaurus ? 'Taurus' : 'USB-серийный номер'} —{' '}
+        {adapter.serialNumber || 'недоступен'}
+      </Typography>
       {platform === 'linux' ? (
         <Typography>
           Настройка gmib-kiosk (маршруты и DNS) —{' '}
@@ -133,8 +137,10 @@ function AdapterActions({
         </Typography>
       ) : (
         <Typography>
-          {adapter.protection === 'enabled' && 'Защита от маршрута по умолчанию включена.'}
-          {adapter.protection === 'missing' && 'Защита от маршрута по умолчанию не включена.'}
+          {adapter.protection === 'enabled' &&
+            'Защита включена. Windows игнорирует маршрут по умолчанию через этот адаптер.'}
+          {adapter.protection === 'missing' &&
+            'Защита выключена. Исправление включит IgnoreDefaultRoutes для этого адаптера.'}
           {adapter.protection === 'unknown' &&
             'Не удалось определить настройку защиты от маршрута по умолчанию.'}
         </Typography>
@@ -151,7 +157,22 @@ function AdapterActions({
       {adapter.dnsServers.length > 0 && (
         <Typography>DNS на адаптере — {adapter.dnsServers.join(', ')}</Typography>
       )}
-      {(canChange || (canToggleAutomatic && nextAutomatic)) && !adapter.confirmedTaurus && (
+      {adapter.defaultRoutes.length > 0 && adapter.selectedForInternet === false && (
+        <Typography color="text.secondary">Сейчас система выбирает другой маршрут.</Typography>
+      )}
+      {!elevated && (canChange || canToggleAutomatic) && !commands && (
+        <Typography variant="body2" sx={{ mt: 1 }}>
+          {isLinux
+            ? 'Выполните скопированные команды в терминале с правами root.'
+            : 'Выполните скопированные команды в PowerShell от имени администратора.'}
+        </Typography>
+      )}
+      {needsConfirmation && !confirmed && (
+        <Alert severity="info" sx={{ mt: 1 }}>
+          Сверьте серийный номер и подтвердите устройство, чтобы разблокировать кнопки.
+        </Alert>
+      )}
+      {needsConfirmation && (
         <FormControlLabel
           control={
             <Checkbox
@@ -168,7 +189,7 @@ function AdapterActions({
         />
       )}
       {canChange && (
-        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1 }}>
           {elevated && (
             <Button
               variant="contained"
@@ -179,6 +200,7 @@ function AdapterActions({
             </Button>
           )}
           <Button
+            variant={elevated ? 'text' : 'contained'}
             disabled={disabled || !isTaurus}
             onClick={() => {
               setCommands('');
@@ -222,28 +244,30 @@ function AdapterActions({
                       }}
                     />
                   }
-                  label="Правило будет действовать для всех USB RNDIS-адаптеров. Они не будут использоваться для доступа в интернет"
+                  label="Подтверждаю отключение выхода в интернет через все USB RNDIS-адаптеры, включая модемы"
                 />
               )}
             </>
           ) : (
             <>
               <Typography sx={{ fontWeight: 'bold' }}>
-                Автоматически исправлять для этого Taurus
-              </Typography>
-              <Typography>
+                Автоисправление для этого Taurus —{' '}
                 {adapter.autoEnabled === true
-                  ? 'Включено.'
+                  ? 'включено'
                   : adapter.autoEnabled === false
-                    ? 'Выключено.'
-                    : 'Не удалось проверить состояние.'}
+                    ? 'выключено'
+                    : 'статус неизвестен'}
               </Typography>
               <Typography variant="body2">
-                Задача Windows проверяет этот USB-адаптер при запуске системы и при подключении
-                сети, в том числе при закрытом GMIB. После события возможны короткие повторные
-                проверки. До исправления маршрута интернет или VPN могут ненадолго прерваться.
+                Задача планировщика нужна, только если Windows создаёт новый адаптер при
+                переподключении.
               </Typography>
             </>
+          )}
+          {isLinux && canToggleAutomatic && nextAutomatic && !confirmedRndisScope && isTaurus && (
+            <Typography variant="body2">
+              Для копирования и применения правила поставьте галочку выше.
+            </Typography>
           )}
           {canToggleAutomatic && (
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
@@ -286,6 +310,8 @@ function AdapterActions({
               m: 0,
               mt: 1,
               p: 1,
+              maxHeight: '25vh',
+              overflow: 'auto',
               whiteSpace: 'pre-wrap',
               overflowWrap: 'anywhere',
               userSelect: 'text',
@@ -299,19 +325,17 @@ function AdapterActions({
   );
 }
 
-type Props = { requestedOpen: boolean; connectionState: string; onClose: () => void };
-
 export default function WindowsTaurusRoutesDialog({
-  requestedOpen,
   connectionState,
-  onClose,
-}: Props) {
+}: {
+  connectionState: string;
+}) {
+  const { status, setStatus, requestedDeviceId, requestDevice } = useTaurusRoutes();
   const api = localApi();
   const runAction = useRef<(action: RouteAction) => void>(() => undefined);
   const requestInspection = useRef<() => void>(() => undefined);
-  const [status, setStatus] = useState<WindowsTaurusRouteStatus>();
   const [dismissed, setDismissed] = useState<string[]>([]);
-  const [manualOpen, setManualOpen] = useState(false);
+  const [actionDeviceId, setActionDeviceId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [inspectionFailed, setInspectionFailed] = useState(false);
   const [feedback, setFeedback] = useState<{ severity: 'error' | 'success'; message: string }>();
@@ -343,10 +367,8 @@ export default function WindowsTaurusRoutesDialog({
       if (stopped || running) return;
       running = true;
       setBusy(true);
-      if (action) {
-        setManualOpen(true);
-        setFeedback(undefined);
-      }
+      if (action && action.kind !== 'check') setActionDeviceId(action.adapter.deviceId);
+      if (action) setFeedback(undefined);
       try {
         if (action?.kind === 'copy') {
           const commands =
@@ -397,9 +419,9 @@ export default function WindowsTaurusRoutesDialog({
           );
           if (
             !repaired ||
-            next.routeInspectionComplete === false ||
-            repaired.defaultRoutes.length > 0 ||
-            (action.platform === 'win32' && repaired.protection !== 'enabled')
+            (action.platform === 'win32'
+              ? repaired.protection !== 'enabled'
+              : next.routeInspectionComplete === false || repaired.defaultRoutes.length > 0)
           ) {
             throw new Error('Повторная проверка не подтвердила исправление.');
           }
@@ -408,7 +430,7 @@ export default function WindowsTaurusRoutesDialog({
               severity: 'success',
               message:
                 action.platform === 'win32'
-                  ? 'Защита включена. Активного маршрута по умолчанию через адаптер нет.'
+                  ? 'Проверка подтвердила, что IgnoreDefaultRoutes включён.'
                   : 'Активный маршрут по умолчанию удалён. DHCP может добавить его снова.',
             });
           }
@@ -458,39 +480,40 @@ export default function WindowsTaurusRoutesDialog({
       stopped = true;
       for (const event of events) window.removeEventListener(event, scheduleInspection);
     };
-  }, [api]);
+  }, [api, setStatus]);
 
   useEffect(() => requestInspection.current(), [connectionState]);
   useEffect(() => {
-    if (requestedOpen) requestInspection.current();
-  }, [requestedOpen]);
+    if (requestedDeviceId) requestInspection.current();
+  }, [requestedDeviceId]);
 
   if (!api?.isSupportedPlatform) return null;
   const adapters = status?.adapters ?? [];
   const warnings = status ? routeWarnings(status) : [];
+  const deviceId = requestedDeviceId ?? actionDeviceId;
+  const visible = deviceId ? adapters.filter(adapter => adapter.deviceId === deviceId) : warnings;
+  const relevantWarnings = warnings.filter(adapter => visible.includes(adapter));
   const open =
-    requestedOpen ||
-    manualOpen ||
-    warnings.some(adapter => !dismissed.includes(signature(adapter)));
+    Boolean(deviceId) || warnings.some(adapter => !dismissed.includes(signature(adapter)));
   const close = () => {
     if (busy) return;
-    setDismissed(warnings.map(signature));
-    setManualOpen(false);
+    setDismissed(previous => [...new Set([...previous, ...relevantWarnings.map(signature)])]);
+    setActionDeviceId(undefined);
     setFeedback(undefined);
-    onClose();
+    requestDevice(undefined);
   };
   const run = (action: RouteAction) => runAction.current(action);
 
   return (
     <>
-      {!open && warnings.length > 0 && (
+      {!open && warnings.some(adapter => !adapter.confirmedTaurus) && (
         <Alert
           severity="warning"
           action={
             <Button
               color="inherit"
               onClick={() => {
-                setManualOpen(true);
+                setDismissed([]);
                 requestInspection.current();
               }}
             >
@@ -498,9 +521,7 @@ export default function WindowsTaurusRoutesDialog({
             </Button>
           }
         >
-          {warnings.some(adapter => adapter.defaultRoutes.length > 0)
-            ? 'Обнаружен маршрут по умолчанию через USB-адаптер.'
-            : 'На USB-адаптере не полностью применена настройка маршрутов и DNS gmib-kiosk.'}
+          Система выбирает USB-адаптер для выхода в интернет. Сверьте серийный номер Taurus.
         </Alert>
       )}
       <Dialog open={open} onClose={close} fullWidth maxWidth="sm">
@@ -508,50 +529,39 @@ export default function WindowsTaurusRoutesDialog({
         <DialogContent>
           <Stack spacing={2}>
             {status?.diagnostic && <Alert severity="info">{status.diagnostic}</Alert>}
-            {warnings.length > 0 && (
-              <>
-                <DialogContentText>
-                  Маршрут по умолчанию через USB-адаптер может нарушить доступ в интернет. Если
-                  после его удаления доступ не восстановится, проверьте настройки DNS.
-                </DialogContentText>
-                {status?.platform === 'linux' && !status.diagnostic && (
-                  <Alert severity="info">
-                    Сверьте серийный номер Taurus. Включите запрет маршрута по умолчанию в
-                    настройках сетевого подключения этого USB-адаптера и нажмите «Проверить снова».
-                  </Alert>
-                )}
-                {warnings.some(adapter => adapter.defaultRoutes.length > 0) &&
-                  !status?.elevated && (
-                    <Alert severity="info">
-                      Для исправления нужны права администратора. Скопируйте команды для запуска
-                      {status?.platform === 'win32' ? ' в PowerShell.' : ' в терминале.'}
-                    </Alert>
-                  )}
-              </>
+            {busy && <DialogContentText>Проверяем USB-сеть…</DialogContentText>}
+            {relevantWarnings.length > 0 && (
+              <Alert severity="warning">
+                Система направляет трафик через USB-адаптер. Интернет или VPN могут перестать
+                работать.
+              </Alert>
             )}
             {status &&
-              (requestedOpen || manualOpen || !warnings.length ? adapters : warnings).map(
-                adapter => (
-                  <AdapterActions
-                    key={signature(adapter)}
-                    adapter={adapter}
-                    platform={status.platform}
-                    routeInspectionComplete={status.routeInspectionComplete !== false}
-                    elevated={status.elevated}
-                    disabled={busy || inspectionFailed || !status.supported}
-                    run={run}
-                  />
-                ),
-              )}
-            {!adapters.length &&
+              visible.map(adapter => (
+                <AdapterActions
+                  key={signature(adapter)}
+                  adapter={adapter}
+                  platform={status.platform}
+                  routeInspectionComplete={status.routeInspectionComplete !== false}
+                  elevated={status.elevated}
+                  disabled={busy || inspectionFailed || !status.supported}
+                  run={run}
+                />
+              ))}
+            {!visible.length &&
               status?.supported &&
               !status.diagnostic &&
               !inspectionFailed &&
               !feedback && (
                 <DialogContentText>USB-сетевые адаптеры Taurus не найдены.</DialogContentText>
               )}
-            {busy && !status && <DialogContentText>Проверяем USB-сеть…</DialogContentText>}
             {feedback && <Alert severity={feedback.severity}>{feedback.message}</Alert>}
+            {inspectionFailed && !busy && (
+              <DialogContentText>
+                Данные об адаптере устарели. Нажмите «Проверить снова», чтобы обновить их и
+                разблокировать действия.
+              </DialogContentText>
+            )}
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -559,7 +569,7 @@ export default function WindowsTaurusRoutesDialog({
             Проверить снова
           </Button>
           <Button disabled={busy} onClick={close}>
-            {warnings.length ? 'Позже' : 'Закрыть'}
+            {relevantWarnings.length ? 'Позже' : 'Закрыть'}
           </Button>
         </DialogActions>
       </Dialog>

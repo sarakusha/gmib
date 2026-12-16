@@ -39,6 +39,9 @@ describe('Taurus route commands', () => {
     const service = createWindowsTaurusRoutes(run);
     await expect(service.repair(id)).rejects.toThrow('Access denied');
     expect(run).toHaveBeenCalledWith(service.commands(id));
+    expect(buildTaurusRouteCommand(id)).not.toMatch(
+      /Remove-NetRoute|RegisterTask|Schedule.Service/,
+    );
     expect(buildTaurusRouteCommand(id)).toContain(`Repair-GmibTaurusRoute '${id}'`);
   });
 
@@ -80,18 +83,18 @@ describe.skipIf(!hasPowerShell)(
     };
 
     it('resolves the new name/index, protects it, and preserves internet/subnet routes', () => {
-      const result = scenario('renamed');
+      const result = scenario('renamed', buildTaurusRouteCommand(id));
       expect(result.failure).toBeNull();
-      expect(result.writes).toEqual(['protect:47', 'remove:47:0.0.0.0/0']);
-      expect(result.routes).toHaveLength(2);
+      expect(result.writes).toEqual(['protect:47']);
+      expect(result.routes).toHaveLength(3);
       expect(result.status.adapters[0]).toMatchObject({
         interfaceAlias: 'Ethernet 47',
         protection: 'enabled',
-        defaultRoutes: [],
+        defaultRoutes: [{ nextHop: '192.169.110.254', metric: 100 }],
         dnsServers: ['192.169.110.254'],
       });
     });
-    it.each(['no-admin', 'disconnected', 'ambiguous', 'unrelated-usb', 'location-id'])(
+    it.each(['no-admin', 'disconnected', 'ambiguous', 'unrelated-usb', 'location-id', 'unknown'])(
       'fails closed for %s',
       name => {
         const result = scenario(name);
@@ -99,23 +102,29 @@ describe.skipIf(!hasPowerShell)(
         expect(result.writes).toEqual([]);
       },
     );
-    it('does not mutate when a copied command no longer has a default route to remove', () => {
-      expect(scenario('no-default')).toMatchObject({ failure: null, writes: [] });
-    });
-    it.each(['permission-error', 'replug-during-repair'])('stops before deletion on %s', name => {
-      const result = scenario(name);
-      expect(result.failure).toBeTruthy();
-      expect(result.writes).toEqual(['protect:47']);
-    });
-    it('reports failure if the default route persists', () => {
-      expect(scenario('route-persists').failure).toContain('Could not verify');
+    it('allows manual protection before DHCP adds a route and skips an enabled adapter', () => {
+      expect(scenario('no-default')).toMatchObject({ failure: null, writes: ['protect:47'] });
+      expect(scenario('already-protected')).toMatchObject({ failure: null, writes: [] });
     });
 
-    it('rejects route deletion when an interface changes during the route query', () => {
-      expect(scenario('replug-during-route-query')).toMatchObject({
-        writes: ['protect:47'],
-        failure: expect.stringContaining('USB adapter changed'),
-      });
+    it.each(['permission-error', 'replug-during-repair', 'setting-ignored'])(
+      'checks the adapter and setting after repair on %s',
+      name => {
+        const result = scenario(name);
+        expect(result.failure).toBeTruthy();
+        expect(result.writes).toEqual(['protect:47']);
+      },
+    );
+
+    it.each([
+      ['inspect-usb', true],
+      ['inspect-lan', false],
+      ['inspect-vpn', false],
+      ['inspect-unknown', undefined],
+    ])('detects the actual IPv4 path on %s', (name, expected) => {
+      const result = scenario(name);
+      expect(result.writes).toEqual([]);
+      expect(result.status.adapters[0].selectedForInternet).toBe(expected);
     });
 
     it('creates a protected SYSTEM task with startup and connected events only', () => {

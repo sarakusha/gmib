@@ -256,6 +256,24 @@ async function readRoutes(): Promise<unknown[]> {
   return result;
 }
 
+async function readInternetRoute(destination: string) {
+  const stdout = await run('ip', ['-j', '-4', 'route', 'get', destination], commandOptions);
+  const routes: unknown = JSON.parse(stdout);
+  if (!Array.isArray(routes) || routes.length !== 1) return undefined;
+  const route: unknown = routes[0];
+  if (
+    !isMapping(route) ||
+    (route.type !== undefined && route.type !== 'unicast') ||
+    typeof route.dev !== 'string' ||
+    !route.dev ||
+    route.via !== undefined ||
+    (route.gateway !== undefined && typeof route.gateway !== 'string')
+  ) {
+    return undefined;
+  }
+  return { dev: route.dev, gateway: route.gateway ?? '0.0.0.0' };
+}
+
 export async function inspectLinuxTaurusRoutes(): Promise<WindowsTaurusRouteStatus> {
   const status: WindowsTaurusRouteStatus = {
     supported: true,
@@ -288,11 +306,8 @@ export async function inspectLinuxTaurusRoutes(): Promise<WindowsTaurusRouteStat
   ]
     .filter(Boolean)
     .join(' ');
-  return {
-    ...status,
-    diagnostic: diagnostic || undefined,
-    routeInspectionComplete,
-    adapters: adapters.map(({ serialNumber, name, interfaceIndex, permanentMac }) => ({
+  const adapterStatuses: WindowsTaurusAdapter[] = adapters.map(
+    ({ serialNumber, name, interfaceIndex, permanentMac }) => ({
       deviceId: deviceIdPrefix + serialNumber,
       serialNumber,
       interfaceAlias: name,
@@ -303,7 +318,35 @@ export async function inspectLinuxTaurusRoutes(): Promise<WindowsTaurusRouteStat
       autoEnabled: automatic,
       automaticSupported: isPolicyRendererSupported(config),
       protection: classifyLinuxTaurusProtection(config, { name, permanentMac }),
-    })),
+    }),
+  );
+  if (adapterStatuses.some(adapter => adapter.defaultRoutes.length > 0)) {
+    // Ask the kernel which IPv4 paths it would use, without sending packets.
+    const internetRoutes = await Promise.all(
+      ['1.1.1.1', '8.8.8.8'].map(destination =>
+        readInternetRoute(destination).catch(() => undefined),
+      ),
+    );
+    for (const adapter of adapterStatuses) {
+      if (!adapter.defaultRoutes.length) continue;
+      if (
+        internetRoutes.some(
+          route =>
+            route?.dev === adapter.interfaceAlias &&
+            adapter.defaultRoutes.some(defaultRoute => defaultRoute.nextHop === route.gateway),
+        )
+      ) {
+        adapter.selectedForInternet = true;
+      } else if (internetRoutes.every(route => route && route.dev !== adapter.interfaceAlias)) {
+        adapter.selectedForInternet = false;
+      }
+    }
+  }
+  return {
+    ...status,
+    diagnostic: diagnostic || undefined,
+    routeInspectionComplete,
+    adapters: adapterStatuses,
   };
 }
 

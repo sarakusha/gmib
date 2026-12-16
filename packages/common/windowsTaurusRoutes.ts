@@ -6,6 +6,8 @@ export type WindowsTaurusAdapter = {
   interfaceIndex: number;
   interfaceGuid: string;
   defaultRoutes: Array<{ nextHop: string; metric: number; table?: string }>;
+  /** Local route lookup for public IPv4 destinations, without sending traffic. */
+  selectedForInternet?: boolean;
   dnsServers: string[];
   confirmedTaurus?: boolean;
   protection: 'enabled' | 'missing' | 'unknown';

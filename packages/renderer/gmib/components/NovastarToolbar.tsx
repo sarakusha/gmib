@@ -1,5 +1,6 @@
 import PinIcon from '@mui/icons-material/Pin';
 import PinOutlinedIcon from '@mui/icons-material/PinOutlined';
+import UsbIcon from '@mui/icons-material/Usb';
 import ReloadIcon from '@mui/icons-material/Refresh';
 import { IconButton, Tooltip } from '@mui/material';
 import { useSnackbar } from 'notistack';
@@ -10,6 +11,7 @@ import { isTaurusPath } from '/@common/novastar';
 import { isRemoteSession, version } from '/@common/remote';
 
 import { useNovastar, useReloadMutation, useSetMappingMutation } from '../api/novastar';
+import { useTaurusUsb } from '../providers/TaurusRoutesProvider';
 import { useSelector } from '../store';
 import { selectCurrentDeviceId } from '../store/selectors';
 
@@ -18,6 +20,7 @@ import BusyButton from './BusyButton';
 const NovastarToolbar: React.FC = () => {
   const path = useSelector(selectCurrentDeviceId);
   const { novastar, isFetching } = useNovastar(path);
+  const usb = useTaurusUsb(novastar?.taurus?.serialNumber);
   const [reload] = useReloadMutation();
   const [setMapping, { isLoading: isMappingPending }] = useSetMappingMutation({
     fixedCacheKey: path,
@@ -59,6 +62,13 @@ const NovastarToolbar: React.FC = () => {
         isBusy={novastar?.isBusy}
         disabled={unavailable}
       />
+      {usb?.needsProtection && (
+        <Tooltip title="USB-сеть Taurus" enterDelay={500} describeChild>
+          <IconButton color="inherit" size="large" aria-label="USB-сеть Taurus" onClick={usb.open}>
+            <UsbIcon />
+          </IconButton>
+        </Tooltip>
+      )}
       {mappingSupported && (
         <Tooltip title="Номера кабинетов" enterDelay={1000} describeChild>
           <span>

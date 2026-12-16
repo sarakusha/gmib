@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { WindowsTaurusAdapter, WindowsTaurusRouteStatus } from '/@common/windowsTaurusRoutes';
 
+import TaurusRoutesProvider, { useTaurusRoutes } from '../providers/TaurusRoutesProvider';
 import WindowsTaurusRoutesDialog from './WindowsTaurusRoutesDialog';
 
 const { remote } = vi.hoisted(() => ({ remote: { active: false } }));
@@ -22,6 +23,7 @@ const adapter: WindowsTaurusAdapter = {
   defaultRoutes: [{ nextHop: '192.168.100.1', metric: 25 }],
   dnsServers: ['192.168.100.1'],
   protection: 'missing',
+  selectedForInternet: true,
 };
 const windowsStatus: WindowsTaurusRouteStatus = {
   supported: true,
@@ -39,6 +41,14 @@ const makeApi = () => ({
   automaticCommands: vi.fn().mockResolvedValue('Automatic setup commands'),
 });
 
+function RequestDevice({ open }: { open: boolean }) {
+  const { requestDevice } = useTaurusRoutes();
+  React.useEffect(() => {
+    if (open) requestDevice(adapter.deviceId);
+  }, [open, requestDevice]);
+  return null;
+}
+
 describe('USB network diagnostics', () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
@@ -48,11 +58,10 @@ describe('USB network diagnostics', () => {
     act(() => {
       root.render(
         <React.StrictMode>
-          <WindowsTaurusRoutesDialog
-            requestedOpen={requestedOpen}
-            connectionState={connectionState}
-            onClose={() => undefined}
-          />
+          <TaurusRoutesProvider>
+            <RequestDevice open={requestedOpen} />
+            <WindowsTaurusRoutesDialog connectionState={connectionState} />
+          </TaurusRoutesProvider>
         </React.StrictMode>,
       );
     });
@@ -103,8 +112,10 @@ describe('USB network diagnostics', () => {
     expect(api.inspect).toHaveBeenCalledTimes(1);
     expect(button('Исправить')?.disabled).toBe(true);
     expect(button('Копировать команды')?.disabled).toBe(true);
+    expect(document.body.textContent).toContain('Сверьте серийный номер');
     act(() => document.body.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
     expect(button('Исправить')?.disabled).toBe(false);
+    expect(button('Копировать команды')?.disabled).toBe(false);
 
     await clickAction('Исправить');
     expect(api.repair).toHaveBeenCalledExactlyOnceWith(adapter.deviceId);
@@ -112,10 +123,75 @@ describe('USB network diagnostics', () => {
 
     api.inspect.mockResolvedValue({
       ...windowsStatus,
-      adapters: [{ ...adapter, defaultRoutes: [], protection: 'enabled' }],
+      adapters: [{ ...adapter, protection: 'enabled' }],
     });
     await clickAction('Исправить');
-    expect(document.body.textContent).toContain('Защита включена. Активного маршрута');
+    expect(document.body.textContent).toContain(
+      'Проверка подтвердила, что IgnoreDefaultRoutes включён',
+    );
+    expect(button('Исправить')).toBeUndefined();
+    expect(button('Копировать команды')).toBeUndefined();
+    expect(button('Закрыть')).toBeDefined();
+  });
+
+  it.each([
+    { protection: 'enabled' as const },
+    { protection: 'unknown' as const },
+    { defaultRoutes: [] },
+    { selectedForInternet: false },
+    { selectedForInternet: undefined },
+  ])(
+    'does not interrupt Windows when a USB default is ignored, absent or not selected (%o)',
+    async patch => {
+      api.inspect.mockResolvedValue({
+        ...windowsStatus,
+        adapters: [{ ...adapter, ...patch, confirmedTaurus: true }],
+      });
+      await render();
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+      expect(button('Подробнее')).toBeUndefined();
+      expect(api.repair).not.toHaveBeenCalled();
+    },
+  );
+
+  it('shows only the requested device and never falls back to another one after unplug', async () => {
+    const other = {
+      ...adapter,
+      deviceId: 'other',
+      serialNumber: 'ABCDE',
+      interfaceAlias: 'Ethernet 9',
+      selectedForInternet: false,
+    };
+    api.inspect.mockResolvedValue({
+      ...windowsStatus,
+      adapters: [other, { ...adapter, confirmedTaurus: true, defaultRoutes: [] }],
+    });
+    await render(true);
+    expect(document.body.textContent).toContain('Ethernet 2');
+    expect(document.body.textContent).not.toContain('Ethernet 9');
+    expect(button('Копировать команды')?.disabled).toBe(false);
+    api.inspect.mockResolvedValue({ ...windowsStatus, adapters: [other] });
+    await clickAction('Проверить снова');
+    expect(document.body.textContent).toContain('не найдены');
+    expect(document.body.textContent).not.toContain('Ethernet 9');
+    expect(button('Копировать команды')).toBeUndefined();
+  });
+
+  it('explains why commands are unavailable during a recheck and recovers after failure', async () => {
+    const verified = { ...windowsStatus, adapters: [{ ...adapter, confirmedTaurus: true }] };
+    api.inspect.mockResolvedValue(verified);
+    await render();
+    const pending = Promise.withResolvers<WindowsTaurusRouteStatus>();
+    api.inspect.mockReturnValueOnce(pending.promise);
+    await clickAction('Проверить снова');
+    expect(button('Копировать команды')?.disabled).toBe(true);
+    expect(document.body.textContent).toContain('Проверяем USB-сеть');
+    pending.reject(new Error('PowerShell error'));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(document.body.textContent).toContain('Данные об адаптере устарели');
+    expect(button('Копировать команды')?.disabled).toBe(true);
+    await clickAction('Проверить снова');
+    expect(button('Копировать команды')?.disabled).toBe(false);
   });
 
   it('warns again for a changed interface and lets users reopen a dismissed warning', async () => {
@@ -166,6 +242,8 @@ describe('USB network diagnostics', () => {
       platform: 'linux',
     });
     await render();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    await render(true);
     expect(document.body.textContent).toContain(
       'Настройка gmib-kiosk (маршруты и DNS) — не задана полностью',
     );
@@ -175,6 +253,23 @@ describe('USB network diagnostics', () => {
     expect(button('Исправить')).toBeUndefined();
     expect(button('Копировать команды')).toBeUndefined();
     expect(button('Проверить снова')).toBeDefined();
+  });
+
+  it('warns for a selected Linux route even when Netplan is configured but not applied', async () => {
+    const linux = { ...windowsStatus, platform: 'linux' as const };
+    api.inspect.mockResolvedValue({
+      ...linux,
+      adapters: [{ ...adapter, selectedForInternet: false }],
+    });
+    await render();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    api.inspect.mockResolvedValue({
+      ...linux,
+      adapters: [{ ...adapter, protection: 'enabled', confirmedTaurus: true }],
+    });
+    await render(false, 'USB online');
+    expect(button('Исправить')?.disabled).toBe(false);
+    expect(button('Позже')).toBeDefined();
   });
 
   it('distinguishes removal of an active Linux route from persistent protection', async () => {
@@ -243,7 +338,7 @@ describe('USB network diagnostics', () => {
     const safeAdapter = { ...adapter, defaultRoutes: [], autoEnabled: false };
     api.inspect.mockResolvedValue({ ...windowsStatus, adapters: [safeAdapter] });
     await render(true);
-    expect(button('Исправить')).toBeUndefined();
+    expect(button('Исправить')?.disabled).toBe(true);
     expect(button('Включить автоисправление')?.disabled).toBe(true);
     act(() => document.body.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
     await clickAction('Включить автоисправление');
@@ -281,7 +376,7 @@ describe('USB network diagnostics', () => {
       expect(api.setAutomatic).not.toHaveBeenCalled();
       expect(document.body.querySelector('pre')?.textContent).toBe('Automatic setup commands');
       expect(button('Копировать команду выключения')).toBeUndefined();
-      expect(document.body.textContent).toContain('Выключено.');
+      expect(document.body.textContent).toContain('Автоисправление для этого Taurus — выключено');
       expect(document.body.textContent).toContain('Нет доступа к буферу обмена');
     } finally {
       writeText.mockRestore();
@@ -297,12 +392,10 @@ describe('USB network diagnostics', () => {
     };
     const linuxStatus = { ...windowsStatus, platform: 'linux', adapters: [linuxAdapter] };
     api.inspect.mockResolvedValue(linuxStatus);
-    await render();
+    await render(true);
     expect(button('Настроить защиту как в gmib-kiosk')?.disabled).toBe(true);
     expect(button('Копировать команду настройки')?.disabled).toBe(true);
-    expect(document.body.textContent).toContain(
-      'Правило будет действовать для всех USB RNDIS-адаптеров',
-    );
+    expect(document.body.textContent).toContain('через все USB RNDIS-адаптеры');
     expect(document.body.textContent).not.toContain('примерно раз в минуту');
 
     act(() => document.body.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());

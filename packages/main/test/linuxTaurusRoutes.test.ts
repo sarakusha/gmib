@@ -176,7 +176,11 @@ describe('Linux Taurus route inspection and command', () => {
       .mockResolvedValueOnce({
         stdout: JSON.stringify([{ dst: 'default', dev: iface.name, gateway: '192.168.2.1' }]),
       })
-      .mockResolvedValueOnce({ stdout: JSON.stringify(kiosk) });
+      .mockResolvedValueOnce({ stdout: JSON.stringify(kiosk) })
+      .mockRejectedValueOnce(new Error('Network unreachable'))
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify([{ dst: '8.8.8.8', dev: iface.name, gateway: '192.168.2.1' }]),
+      });
 
     await expect(inspectLinuxTaurusRoutes()).resolves.toMatchObject({
       platform: 'linux',
@@ -187,21 +191,50 @@ describe('Linux Taurus route inspection and command', () => {
           protection: 'enabled',
           autoEnabled: false,
           defaultRoutes: [{ nextHop: '192.168.2.1', metric: 0, table: 'main' }],
+          selectedForInternet: true,
         },
       ],
     });
+    for (const destination of ['1.1.1.1', '8.8.8.8']) {
+      expect(run).toHaveBeenCalledWith(
+        'ip',
+        ['-j', '-4', 'route', 'get', destination],
+        expect.any(Object),
+      );
+    }
+  });
+
+  it.each([
+    ['both paths use other interfaces', [{ dev: 'eth0' }], false],
+    ['the second path is undetermined', [], undefined],
+    ['Taurus uses another gateway', [{ dev: iface.name, gateway: '192.168.2.2' }], undefined],
+  ])('reports internet route selection when %s', async (_label, secondLookup, expected) => {
+    mockAdapter(iface.name, 'A0005306');
+    run
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify([{ dst: 'default', dev: iface.name, gateway: '192.168.2.1' }]),
+      })
+      .mockResolvedValueOnce({ stdout: JSON.stringify(kiosk) })
+      .mockResolvedValueOnce({ stdout: JSON.stringify([{ dev: 'wlan0', gateway: '10.0.0.1' }]) })
+      .mockResolvedValueOnce({ stdout: JSON.stringify(secondLookup) });
+
+    const status = await inspectLinuxTaurusRoutes();
+    expect(status.adapters[0]?.selectedForInternet).toBe(expected);
   });
 
   it('preserves the adapter when Netplan cannot be read', async () => {
     mockAdapter(iface.name, 'A0005306');
     run
-      .mockResolvedValueOnce({ stdout: '[]' })
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify([{ dst: 'default', dev: 'wlan0', gateway: '10.0.0.1' }]),
+      })
       .mockRejectedValueOnce(new Error('Permission denied'));
 
     await expect(inspectLinuxTaurusRoutes()).resolves.toMatchObject({
       diagnostic: expect.any(String),
       adapters: [{ serialNumber: 'A0005306', protection: 'unknown' }],
     });
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it('distinguishes absent, staged and inaccessible Netplan policy state', async () => {

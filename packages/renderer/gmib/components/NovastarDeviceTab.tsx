@@ -26,6 +26,7 @@ import {
   useSetBrightnessMutation,
   useSetTaurusDisplayModeMutation,
 } from '../api/novastar';
+import { useTaurusUsb } from '../providers/TaurusRoutesProvider';
 import { useToolbar } from '../providers/ToolbarProvider';
 import { useDispatch, useSelector } from '../store';
 
@@ -89,6 +90,7 @@ const NovastarDeviceTab: React.FC<{ device: Novastar | undefined; selected?: boo
   device,
   selected = false,
 }) => {
+  const usb = useTaurusUsb(device?.taurus?.serialNumber);
   const [, setToolbar] = useToolbar();
   const tab = useSelector(selectCurrentTab);
   const active = selected && tab === 'devices' && device !== undefined;
@@ -196,6 +198,16 @@ const NovastarDeviceTab: React.FC<{ device: Novastar | undefined; selected?: boo
                 <NameCell>Серийный номер</NameCell>
                 <ValueCell align="right">{taurus.serialNumber}</ValueCell>
               </TableRow>
+              {usb?.managed && !usb.needsProtection && (
+                <TableRow>
+                  <NameCell>Защита USB-сети</NameCell>
+                  <ValueCell align="right">
+                    <Button size="small" onClick={usb.open}>
+                      Управление
+                    </Button>
+                  </ValueCell>
+                </TableRow>
+              )}
               <TableRow>
                 <NameCell>Идентификатор привязки</NameCell>
                 <ValueCell align="right">{device.path}</ValueCell>

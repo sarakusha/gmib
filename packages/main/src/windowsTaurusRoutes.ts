@@ -6,6 +6,8 @@ import script from './windowsTaurusRoutes.ps1?raw';
 
 const [eventScript] = script.split(/\r?\n#region Task Scheduler configuration\r?\n/, 1);
 
+const [repairScript] = eventScript.split(/\r?\n#region Event repair\r?\n/, 1);
+
 export const validateTaurusUsbId = (id: unknown): string => {
   if (typeof id !== 'string' || !/^USB\\VID_2207&PID_0013\\[A-Z0-9_-]{4,64}$/i.test(id)) {
     throw new Error('Некорректный идентификатор USB Taurus');
@@ -14,7 +16,7 @@ export const validateTaurusUsbId = (id: unknown): string => {
 };
 
 export const buildTaurusRouteCommand = (id: unknown): string =>
-  `${script}\nRepair-GmibTaurusRoute '${validateTaurusUsbId(id)}'\nGet-GmibTaurusStatus | ConvertTo-Json -Depth 6\n`;
+  `${repairScript}\nRepair-GmibTaurusRoute '${validateTaurusUsbId(id)}'\n`;
 
 export const buildTaurusAutomaticCommand = (id: unknown, enabled: boolean): string => {
   const deviceId = validateTaurusUsbId(id);

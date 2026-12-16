@@ -49,13 +49,82 @@ function Get-GmibTaurusAdapters {
                 [pscustomobject]@{ nextHop = [string]$_.NextHop; metric = [int]$_.RouteMetric }
             })
             dnsServers = @($dns.ServerAddresses | Where-Object { $_ })
-            protection = $(if ($ip.IgnoreDefaultRoutes -eq 'Enabled') { 'enabled' } else { 'missing' })
+            protection = $(switch ([string]$ip.IgnoreDefaultRoutes) {
+                'Enabled' { 'enabled' }
+                'Disabled' { 'missing' }
+                default { 'unknown' }
+            })
         }
     }
 }
 
+function Resolve-GmibTaurusAdapter([string]$deviceId) {
+    $matches = @(Get-GmibTaurusAdapters | Where-Object { $_.deviceId -eq $deviceId })
+    if ($matches.Count -ne 1) { throw 'USB device is missing or ambiguous. Reconnect and check again.' }
+    return $matches[0]
+}
+
+function Assert-GmibSameAdapter($expected) {
+    $current = Resolve-GmibTaurusAdapter $expected.deviceId
+    if ($current.interfaceGuid -ne $expected.interfaceGuid -or $current.interfaceIndex -ne $expected.interfaceIndex) {
+        throw 'USB adapter changed during the operation. Check again.'
+    }
+    return $current
+}
+
+function Repair-GmibTaurusRoute([string]$deviceId) {
+    if (-not (Test-GmibAdministrator)) { throw 'Run this command in PowerShell as administrator.' }
+    $adapter = Resolve-GmibTaurusAdapter $deviceId
+    $current = Assert-GmibSameAdapter $adapter
+    if ($current.protection -eq 'enabled') { return }
+    if ($current.protection -ne 'missing') { throw 'Could not read IgnoreDefaultRoutes. Check the adapter again.' }
+
+    # Windows can keep the DHCP default in ActiveStore even though it ignores it.
+    Set-NetIPInterface -InterfaceIndex $current.interfaceIndex -AddressFamily IPv4 -IgnoreDefaultRoutes Enabled
+    $after = Assert-GmibSameAdapter $adapter
+    if ($after.protection -ne 'enabled') { throw 'Could not verify IgnoreDefaultRoutes. Check the adapter again.' }
+}
+
+#region Event repair
+function Invoke-GmibTaurusEventRepair([string]$deviceId) {
+    # Boot/network events can precede the adapter and its IPv4 interface.
+    for ($retry = 0; $retry -lt 6; $retry++) {
+        try {
+            $matches = @(Get-GmibTaurusAdapters | Where-Object { $_.deviceId -eq $deviceId })
+            if ($matches.Count -eq 1) {
+                Repair-GmibTaurusRoute $deviceId
+                return
+            }
+        } catch {
+            if ($retry -eq 5) { throw }
+        }
+        if ($retry -lt 5) { Start-Sleep -Seconds 3 }
+    }
+}
+
+#region Task Scheduler configuration
+
 function Get-GmibTaurusStatus {
     $adapters = @(Get-GmibTaurusAdapters)
+    $candidates = @($adapters | Where-Object { $_.protection -eq 'missing' -and $_.defaultRoutes.Count -gt 0 })
+    if ($candidates.Count) {
+        # Find-NetRoute queries the routing table only. Ignore more specific routes, e.g. a VPN.
+        $selected = @(foreach ($address in '1.1.1.1', '8.8.8.8') {
+            try {
+                Find-NetRoute -RemoteIPAddress $address -ErrorAction Stop | Where-Object { $_.DestinationPrefix }
+            } catch { # A lookup failure is not evidence that the USB route is in use.
+            }
+        })
+        foreach ($candidate in $candidates) {
+            $viaUsb = @($selected | Where-Object {
+                $_.DestinationPrefix -eq '0.0.0.0/0' -and $_.InterfaceIndex -eq $candidate.interfaceIndex -and
+                $_.NextHop -in $candidate.defaultRoutes.nextHop
+            }).Count -gt 0
+            if ($viaUsb -or $selected.Count -eq 2) {
+                $candidate | Add-Member -NotePropertyName selectedForInternet -NotePropertyValue $viaUsb
+            }
+        }
+    }
     try {
         $scheduler = Connect-GmibTaskScheduler
         $folder = $scheduler.GetFolder('\')
@@ -77,64 +146,6 @@ function Get-GmibTaurusStatus {
         adapters = $adapters
     }
 }
-
-function Resolve-GmibTaurusAdapter([string]$deviceId) {
-    $matches = @(Get-GmibTaurusAdapters | Where-Object { $_.deviceId -eq $deviceId })
-    if ($matches.Count -ne 1) { throw 'USB device is missing or ambiguous. Reconnect and check again.' }
-    return $matches[0]
-}
-
-function Assert-GmibSameAdapter($expected) {
-    $current = Resolve-GmibTaurusAdapter $expected.deviceId
-    if ($current.interfaceGuid -ne $expected.interfaceGuid -or $current.interfaceIndex -ne $expected.interfaceIndex) {
-        throw 'USB adapter changed during the operation. Check again.'
-    }
-    return $current
-}
-
-function Repair-GmibTaurusRoute([string]$deviceId, [switch]$EnsureProtection) {
-    if (-not (Test-GmibAdministrator)) { throw 'Run this command in PowerShell as administrator.' }
-    $adapter = Resolve-GmibTaurusAdapter $deviceId
-    # An old copied command does nothing when the problematic route has already disappeared.
-    if (-not $EnsureProtection -and $adapter.defaultRoutes.Count -eq 0) { return }
-    $current = Assert-GmibSameAdapter $adapter
-    # DHCP address and the connected subnet route remain intact. This is per adapter instance.
-    if ($current.protection -ne 'enabled') {
-        Set-NetIPInterface -InterfaceIndex $current.interfaceIndex -AddressFamily IPv4 -IgnoreDefaultRoutes Enabled
-    }
-    $current = Assert-GmibSameAdapter $adapter
-    foreach ($route in $current.defaultRoutes) {
-        $verified = Assert-GmibSameAdapter $adapter
-        $exact = @(Get-NetRoute -InterfaceIndex $verified.interfaceIndex -AddressFamily IPv4 -PolicyStore ActiveStore |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -and $_.NextHop -eq $route.nextHop })
-        foreach ($entry in $exact) {
-            $null = Assert-GmibSameAdapter $adapter
-            Remove-NetRoute -InputObject $entry -Confirm:$false
-        }
-    }
-    $after = Assert-GmibSameAdapter $adapter
-    if ($after.defaultRoutes.Count -gt 0 -or $after.protection -ne 'enabled') {
-        throw 'Could not verify the fix. Check the current routes and permissions.'
-    }
-}
-
-function Invoke-GmibTaurusEventRepair([string]$deviceId) {
-    # Boot/network events can precede the adapter and its IPv4 interface.
-    for ($retry = 0; $retry -lt 6; $retry++) {
-        try {
-            $matches = @(Get-GmibTaurusAdapters | Where-Object { $_.deviceId -eq $deviceId })
-            if ($matches.Count -eq 1) {
-                Repair-GmibTaurusRoute $deviceId -EnsureProtection
-                return
-            }
-        } catch {
-            if ($retry -eq 5) { throw }
-        }
-        if ($retry -lt 5) { Start-Sleep -Seconds 3 }
-    }
-}
-
-#region Task Scheduler configuration
 
 function Connect-GmibTaskScheduler {
     $scheduler = New-Object -ComObject 'Schedule.Service'
