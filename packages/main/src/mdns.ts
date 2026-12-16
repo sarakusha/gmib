@@ -2,6 +2,7 @@ import { app } from 'electron';
 import { isIPv4 } from 'net';
 import os from 'os';
 
+import { isCharonService } from '@nibus/service';
 import debugFactory from 'debug';
 
 import type { RemoteHost } from '/@common/helpers';
@@ -57,6 +58,7 @@ const forgetGmibService = (svc: RemoteService): void => {
 };
 
 export const pickRemoteService = (svc: RemoteService): RemoteHost | undefined => {
+  if (isCharonService(svc)) return undefined;
   const addresses = pickRemoteAddresses(svc);
   if (addresses.length === 0) return undefined;
   const { port, host, txt } = svc;
@@ -77,6 +79,16 @@ localConfig.onDidChange('hosts', () => {
 });
 
 const serviceUp = (svc: RemoteService): void => {
+  if (isCharonService(svc)) {
+    forgetGmibService(svc);
+    const previous = remoteHosts.get(svc.fqdn);
+    if (previous) {
+      remoteHosts.delete(svc.fqdn);
+      getMainWindow()?.webContents.send('serviceDown', previous);
+    }
+    emitRemoteServicesChanged();
+    return;
+  }
   rememberGmibService(svc);
   const remote = pickRemoteService(svc);
   if (remote) {
@@ -92,8 +104,8 @@ const serviceUp = (svc: RemoteService): void => {
 
 const serviceDown = (svc: RemoteService): void => {
   forgetGmibService(svc);
+  const remote = remoteHosts.get(svc.fqdn) ?? pickRemoteService(svc);
   remoteHosts.delete(svc.fqdn);
-  const remote = pickRemoteService(svc);
   if (remote) {
     getMainWindow()?.webContents.send('serviceDown', remote);
     debug(`serviceDown ${JSON.stringify(remote)}`);

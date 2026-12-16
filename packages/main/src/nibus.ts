@@ -29,7 +29,9 @@ const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:nibus`);
 const identifier = localConfig.get('identifier');
 const discoveryName = getGmibServiceName(identifier);
 const discoveryHostname = getGmibServiceHostname(identifier);
-const service = new NibusService({ discovery: false });
+// GMIB publishes its own service. NiBUS tracks gateway records independently
+// because Bonjour does not report address-only DHCP changes.
+const service = new NibusService({ discovery: false, charonDiscovery: true });
 
 let discoveryService: ReturnType<typeof bonjour.publish> | undefined;
 
@@ -139,6 +141,10 @@ const quitHandler = (event: Event): void => {
   });
   debug(`Starting local NIBUS as ${discoveryName} (${discoveryHostname})...`);
   await service.start(secret.toString('base64'));
+  if (isClosing || isClosed) {
+    await service.stop();
+    return;
+  }
   discoveryService = bonjour.publish({
     name: discoveryName,
     host: discoveryHostname,

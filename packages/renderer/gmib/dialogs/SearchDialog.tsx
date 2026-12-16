@@ -101,14 +101,6 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
       mibTypeRef.current && (defaultValues.current.type = mibTypeRef.current.value);
     }
   }, [open, kind]);
-  const addDevice = (key: string): void => {
-    const dev = detected.find(item => deviceKey(item) === key);
-    if (!dev?.owner) return;
-    const [found] = filterDevicesByAddress(devices, new Address(dev.address));
-    if (!found || found.parent !== dev.owner) {
-      window.nibus.createDevice(dev.owner, dev.address.toString(), dev.type, dev.version);
-    }
-  };
   useDefaultKeys({
     enterHandler: startStop,
     cancelHandler: close,
@@ -150,7 +142,9 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
               <MenuItem value="0">Все</MenuItem>
               {links.map(device => (
                 <MenuItem key={device.id} value={device.id}>
-                  {device.isEmptyAddress ? `${device.path}` : device.address}
+                  {device.isEmptyAddress || device.category === 'charon'
+                    ? device.path
+                    : device.address}
                 </MenuItem>
               ))}
             </Select>
@@ -200,18 +194,32 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
             {detected.map(info => {
               const mib =
                 info.type > 0 ? window.nibus.findMibByType(info.type, info.version) : undefined;
+              const link = links.find(device => device.id === info.owner);
+              const alreadyAdded = filterDevicesByAddress(devices, new Address(info.address)).some(
+                device => device.id === info.owner || device.parent === info.owner,
+              );
               return (
                 <ListItem key={deviceKey(info)}>
                   <ListItemIcon>
                     <DeviceIcon color="inherit" mib={mib} />
                   </ListItemIcon>
-                  <ListItemText primary={info.address.toString()} secondary={mib} />
+                  <ListItemText
+                    primary={info.address.toString()}
+                    secondary={
+                      link?.category === 'charon'
+                        ? [mib, link.path].filter(Boolean).join(' · ')
+                        : mib
+                    }
+                  />
                   <ListItemSecondaryAction>
                     <IconButton
                       id={deviceKey(info)}
                       aria-label="Add"
-                      onClick={() => addDevice(deviceKey(info))}
-                      disabled={isSearching}
+                      onClick={() => {
+                        if (link)
+                          window.nibus.createDevice(link.id, info.address, info.type, info.version);
+                      }}
+                      disabled={isSearching || !link || alreadyAdded || !mib}
                       size="large"
                     >
                       <AddIcon />

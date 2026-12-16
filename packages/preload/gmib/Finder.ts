@@ -16,14 +16,16 @@ interface FinderEvents extends RunnableEvents {
   found: (info: DeviceInfo) => void;
 }
 
-const getConnection = (owner: DeviceId): INibusConnection | undefined => {
+type Link = { owner: DeviceId; connection: INibusConnection };
+
+const getConnection = (owner: DeviceId): Link | undefined => {
   const device = findDeviceById(owner);
   if (!device) {
     debug(`Unknown device ${owner}`);
     return undefined;
   }
   const { connection, address: ownerAddress } = device;
-  if (!connection) {
+  if (!connection || connection.isClosed) {
     debug(`Device ${ownerAddress} not connected`);
     return undefined;
   }
@@ -31,49 +33,57 @@ const getConnection = (owner: DeviceId): INibusConnection | undefined => {
     debug(`Device ${ownerAddress} does not own the connection`);
     return undefined;
   }
-  return connection;
+  return { owner, connection };
 };
 
 const isOwner = (connection: INibusConnection, address: Address): boolean => {
   const { owner } = connection;
-  if (!owner || (address.type !== AddressType.net && !address.equals(owner.address))) return false;
+  if (!owner) return false;
+  if (address.type !== AddressType.net) return address.equals(owner.address);
   const mib: string = Reflect.getMetadata('mib', owner);
   return (
-    mib?.startsWith('minihost') && address.equals(`${owner.domain}.${owner.subnet}.${owner.did}`)
+    (mib?.startsWith('minihost') || mib === 'charon') &&
+    address.domain === owner.domain &&
+    address.subnet === owner.subnet &&
+    address.device === owner.did
   );
 };
 
 export default class Finder extends Runnable<FinderOptions, FinderEvents> {
-  protected async macFinder(address: Address, connections: INibusConnection[]): Promise<void> {
-    let rest = connections.filter(connection => !isOwner(connection, address));
+  protected async macFinder(address: Address, connections: Link[]): Promise<void> {
+    let rest = connections.filter(({ connection }) => !isOwner(connection, address));
     let first = true;
     while (this.isRunning && !this.isCanceled && rest.length > 0) {
       if (first) first = false;
       else await delay(1);
+      if (this.isCanceled) return;
       const results = await Promise.all(
-        rest.map(async connection => tuplify(await connection.getVersion(address), connection)),
+        rest.map(async link => tuplify(await link.connection.getVersion(address), link)),
       );
+      if (this.isCanceled) return;
       results.forEach(
-        ([response, connection]) =>
+        ([response, { connection, owner }]) =>
           response &&
+          !connection.isClosed &&
+          connection.owner?.id === owner &&
           this.emit('found', {
             address: address.toString(),
             version: response.version,
             type: response.type,
-            owner: connection.owner?.id,
+            owner,
           }),
       );
       rest = results
-        .filter(([response]) => response === undefined)
+        .filter(([response, { connection }]) => !response && !connection.isClosed)
         .map(([, connection]) => connection);
     }
   }
 
   protected async runImpl({ owners, type, address }: FinderOptions): Promise<void> {
     const connections = owners.map(getConnection).filter(notEmpty);
-    if (!connections) throw new Error('Invalid connections');
+    if (!connections.length) return;
     const addr = new Address(address);
-    let counter = 0;
+    let emptyRounds = 0;
     let createRequest: () => SarpDatagram;
     let queryType = SarpQueryType.All;
     if (type) {
@@ -82,75 +92,77 @@ export default class Finder extends Runnable<FinderOptions, FinderEvents> {
     } else {
       switch (addr.type) {
         case AddressType.net:
-          // Не реализовано, используем запрос по адресу
-          // if (false) {
-          //   queryType = SarpQueryType.ByNet;
-          //   createRequest = () => createSarp(queryType, [...addr.raw.slice(0, 5)].reverse());
-          //   break;
-          // } else {
+        case AddressType.mac:
           await this.macFinder(addr, connections);
           return;
-        // }
         case AddressType.group:
           queryType = SarpQueryType.ByGroup;
           createRequest = () => createSarp(queryType, [...addr.raw.slice(0, 5)].reverse());
           break;
-        case AddressType.mac:
-          await this.macFinder(addr, connections);
-          return;
         default:
           queryType = SarpQueryType.All;
           createRequest = () => createSarp(queryType, [0, 0, 0, 0, 0]);
           break;
       }
     }
-    const createSarpListener = (
-      connection: INibusConnection,
-    ): ((datagram: SarpDatagram) => void) => {
-      const detected = new Set<string>(
-        connections
-          .map(({ owner }) => owner)
-          .filter(notEmpty)
-          .map(({ address: ownerAddress }) => ownerAddress.toString()),
-      );
-      return (datagram: SarpDatagram) => {
-        void (async () => {
-          if (datagram.queryType !== queryType) return;
-          const { deviceType } = datagram;
-          if (!deviceType || (queryType === SarpQueryType.ByType && deviceType !== type)) return;
-          const mac = new Address(datagram.mac);
-          const key = mac.toString();
-          if (detected.has(key)) return;
-          const info = await connection.getVersion(mac);
-          counter = 0;
-          detected.add(key);
-          this.emit('found', {
-            owner: connection.owner?.id,
-            address: key,
-            version: info?.version,
-            type: deviceType,
+    const pending: Promise<void>[] = [];
+    const listeners = connections.map(({ connection, owner }) => {
+      // The same MAC can be reachable directly on USB and behind Charon.
+      const detected = new Set([connection.owner!.address.toString()]);
+      const listener = (datagram: SarpDatagram): void => {
+        if (this.isCanceled || datagram.queryType !== queryType || !datagram.isResponse) return;
+        const { deviceType } = datagram;
+        if (!deviceType || (queryType === SarpQueryType.ByType && deviceType !== type)) return;
+        const mac = new Address(datagram.mac);
+        const key = mac.toString();
+        if (detected.has(key)) return;
+        detected.add(key);
+        emptyRounds = 0;
+        const read = connection
+          .getVersion(mac)
+          .catch(error => {
+            debug('Error reading version for %s: %s', key, error);
+            return undefined;
+          })
+          .then(info => {
+            if (this.isCanceled || connection.isClosed || connection.owner?.id !== owner) return;
+            this.emit('found', { owner, address: key, version: info?.version, type: deviceType });
           });
-        })();
+        pending.push(read);
       };
-    };
-    let listeners: [INibusConnection, (datagram: SarpDatagram) => void][] = [];
+      connection.on('sarp', listener);
+      return tuplify(connection, listener);
+    });
     try {
-      listeners = connections.map(connection => {
-        const listener = createSarpListener(connection);
-        connection.on('sarp', listener);
-        return tuplify(connection, listener);
-      });
-
-      let first = true;
-
-      while (!this.isCanceled && counter < 3) {
-        if (first) first = false;
-        else await delay(3);
-        counter += 1;
-        await Promise.all(connections.map(connection => connection.sendDatagram(createRequest())));
+      // Charon answers an empty-address version request itself. SARP goes to RS-485.
+      if (queryType !== SarpQueryType.ByGroup) {
+        await Promise.all(
+          connections.map(async ({ connection, owner }) => {
+            if (connection.description.category !== 'charon') return;
+            const info = await connection.getVersion(Address.empty);
+            if (!info || this.isCanceled || connection.isClosed || connection.owner?.id !== owner)
+              return;
+            if (!type || info.type === type) {
+              this.emit('found', {
+                owner,
+                address: info.source.toString(),
+                version: info.version,
+                type: info.type,
+              });
+            }
+          }),
+        );
+      }
+      while (!this.isCanceled && emptyRounds < 3) {
+        const active = connections.filter(({ connection }) => !connection.isClosed);
+        if (!active.length) break;
+        emptyRounds += 1;
+        await Promise.all(active.map(({ connection }) => connection.sendDatagram(createRequest())));
+        await delay(3);
       }
     } finally {
       listeners.forEach(([connection, listener]) => connection.off('sarp', listener));
+      await Promise.all(pending);
     }
   }
 }
