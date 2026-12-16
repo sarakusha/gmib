@@ -26,17 +26,17 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1
       '@nibus/core':
-        specifier: ^6.1.0
-        version: 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
+        specifier: ^6.1.1
+        version: 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
       '@nibus/detection':
-        specifier: ^6.1.0
-        version: 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
+        specifier: ^6.1.1
+        version: 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
       '@nibus/mibs':
-        specifier: ^6.1.0
-        version: 6.1.0
+        specifier: ^6.1.1
+        version: 6.1.1
       '@nibus/service':
-        specifier: ^6.1.0
-        version: 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
+        specifier: ^6.1.1
+        version: 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
       '@nodable/entities':
         specifier: ^3.1.0
         version: 3.1.0
@@ -1357,20 +1357,20 @@ packages:
       '@emotion/styled':
         optional: true
 
-  '@nibus/core@6.1.0':
-    resolution: {integrity: sha512-CsoLymTgdkSz84kTdhYcTJJvZtmhJrROWlhUHN49Rago9nTKRr+Rs57+zTFHbi3M+DrkPkNz8eCsvNA59vhK5w==}
+  '@nibus/core@6.1.1':
+    resolution: {integrity: sha512-XUq4zrIBHaK6g1OBS9UeaEZR+pL4V88eIv/kCYgl/7u/3KtdErV97Nb/ZcLht62tMrtaDnE2AxkOr51LB/eNZA==}
     peerDependencies:
-      '@nibus/mibs': ^6.1.0
+      '@nibus/mibs': ^6.1.1
       debug: ^4.3.0
 
-  '@nibus/detection@6.1.0':
-    resolution: {integrity: sha512-yC4dR12ZWGjH8AGzk48xRESyWNdWaVKTz8JV3TuAZSsc5MBhNxg/mUrnyTMFLHITLYpQHlTrKhzmoDwtAyW6wA==}
+  '@nibus/detection@6.1.1':
+    resolution: {integrity: sha512-/JJeQalbXFuRkvMxR9UGjMAxgEYHfdCdSJFsHfVRSNyCwxOxcjk07tevRZP0Qy9XVQL8Ke9CUcUnLn2quulMuA==}
 
-  '@nibus/mibs@6.1.0':
-    resolution: {integrity: sha512-k3QtE334K9dGZ76nVJJANb+i50L2IDvo8PjKU9Zp4itwUFJsSk/MCkcCDomQ1L+6A9QiiiHHef7vtQEBGeHOTA==}
+  '@nibus/mibs@6.1.1':
+    resolution: {integrity: sha512-axZL7bSHqNGtBHUN9D29jzPK8o2qDNViWqEFosxx1xhNIK6RLOKW8EOzogsaq/fXX/noB8o+aqlrqAQXvltnLA==}
 
-  '@nibus/service@6.1.0':
-    resolution: {integrity: sha512-yXs8fg+wLoHofIL9SFXMWWFVVYX/BCPZKzD9KtDJjd7B9FVBmjocSJKWpS2141a0r7K6Ycs3wPGQFjYirF+AxQ==}
+  '@nibus/service@6.1.1':
+    resolution: {integrity: sha512-Sw1TR05nSPcV4WNiZ6TuCqXNo2TxRRxdOXE2ir9eBOuV0nPFlNr3TcfNStCN15TzjT8jdS5FgVJcEBOm27iRAw==}
     peerDependencies:
       debug: ^4.3.0
 
@@ -6877,9 +6877,9 @@ snapshots:
     transitivePeerDependencies:
       - '@types/react'
 
-  '@nibus/core@6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)':
+  '@nibus/core@6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)':
     dependencies:
-      '@nibus/mibs': 6.1.0
+      '@nibus/mibs': 6.1.1
       conf: 15.1.0
       crc: 4.3.2
       debug: 4.4.3
@@ -6900,9 +6900,9 @@ snapshots:
     transitivePeerDependencies:
       - buffer
 
-  '@nibus/detection@6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)':
+  '@nibus/detection@6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)':
     dependencies:
-      '@nibus/core': 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
+      '@nibus/core': 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
       '@types/js-yaml': 4.0.9
       fp-ts: 2.16.11
       io-ts: 2.2.22(fp-ts@2.16.11)
@@ -6912,7 +6912,7 @@ snapshots:
       - buffer
       - debug
 
-  '@nibus/mibs@6.1.0':
+  '@nibus/mibs@6.1.1':
     dependencies:
       debug: 4.4.3
       fp-ts: 2.16.11
@@ -6920,11 +6920,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@nibus/service@6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)':
+  '@nibus/service@6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)':
     dependencies:
       '@homebridge/ciao': 1.3.12
-      '@nibus/core': 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
-      '@nibus/detection': 6.1.0(@nibus/mibs@6.1.0)(debug@4.4.3)
+      '@nibus/core': 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
+      '@nibus/detection': 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
       '@serialport/bindings-cpp': 13.0.1
       debug: 4.4.3
       fp-ts: 2.16.11
