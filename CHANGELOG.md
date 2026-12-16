@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [5.8.0](https://github.com/sarakusha/gmib/compare/v5.7.8...v5.8.0) (2026-12-16)
+
+### Features
+
+* add Charon firmware updates to the GMIB device tab ([0a8773e](https://github.com/sarakusha/gmib/commit/0a8773ebcd3c4b184a1518c9afe05ea19e4cfaf6))
+* discover Charon and search downstream RS-485 devices ([1c885b0](https://github.com/sarakusha/gmib/commit/1c885b01b5acfc25cfab8c1ec0a8eb0f0164c7a2))
+* implement Charon firmware transfer and boot verification ([4ec65bb](https://github.com/sarakusha/gmib/commit/4ec65bb0cc648d9dbf7632d6b46e59d88b612353))
+* import and persist external NiBUS MIB files ([9843951](https://github.com/sarakusha/gmib/commit/9843951cd6bad2456071730ff5dcfaae7e9b68c6))
+* manage external MIB descriptions in GMIB ([1040b84](https://github.com/sarakusha/gmib/commit/1040b84e16151823fad1fda38d29673f45a186e6))
+* **novastar:** configure classic controller topology and receiving cards ([cd25d35](https://github.com/sarakusha/gmib/commit/cd25d354a03bf9bfe7f64eeb05542240e0ce1c45))
+* **novastar:** toggle cabinet numbers from the device toolbar ([bc6b2c0](https://github.com/sarakusha/gmib/commit/bc6b2c047b0a919b9c81ec8163ca999cb3dba8a2))
+* unify mDNS discovery for GMIB and Charon ([0c53098](https://github.com/sarakusha/gmib/commit/0c53098aaaf2f977a5a85b13a6462a991c213fd4))
+
+### Bug Fixes
+
+* attribute playback completions to their start day ([5a85de4](https://github.com/sarakusha/gmib/commit/5a85de422ba2ec87964350c16b1096e92f0ecdcb))
+* **deps:** migrate Renovate dashboard configuration ([80acb55](https://github.com/sarakusha/gmib/commit/80acb5568e911d3851c1490d70a115928eb07a97))
+* **deps:** restore Renovate with safer update policies ([e8a4b82](https://github.com/sarakusha/gmib/commit/e8a4b82af53d8e61c6e65418638ea0b66c9e0380))
+* display NiBUS Unix timestamps in local time ([6a5c146](https://github.com/sarakusha/gmib/commit/6a5c146bd5813b9428e8cb126f8e4fe46d6f4fb6))
+* display Unix timestamps from NiBUS descriptions in UTC ([e9d1f1e](https://github.com/sarakusha/gmib/commit/e9d1f1e494dd9f7cdcbc11bd7180c1fb523a2411))
+* forward fresh Charon announcements to NiBUS ([aef0e4a](https://github.com/sarakusha/gmib/commit/aef0e4a36db885d5255d00fb86bee32b272d57da))
+* gate remote device operations by the connected GMIB version ([4f23f44](https://github.com/sarakusha/gmib/commit/4f23f44ebd02ea8e6a709b62225b18b22ccc8f97))
+* hide Taurus USB warnings when no other default route is available ([5e92620](https://github.com/sarakusha/gmib/commit/5e926200e45de4fb00b6c515a329b5d208a04998))
+* highlight only unsaved properties in EditCell ([fb82c5c](https://github.com/sarakusha/gmib/commit/fb82c5c34b4089af6ae770ce5ab691da1fb890af))
+* **novastar:** migrate to NovaStar 3.0.0 and Taurus 0.4.2 ([a5e329e](https://github.com/sarakusha/gmib/commit/a5e329e15a5cb70f21d2e676ac73212618d067ff))
+* open MIB files from the external descriptions dialog ([6eeee6d](https://github.com/sarakusha/gmib/commit/6eeee6d9fb95191a612251805faeb56b23775df5))
+* recover NovaStar USB connections after a busy port ([a896dde](https://github.com/sarakusha/gmib/commit/a896dde984a4ce360461d44116ccdd2a29d06c28))
+* use smaller filenames in playback statistics ([b96dd46](https://github.com/sarakusha/gmib/commit/b96dd46f0181eaae8ad3a829a18f14381f5f8b61))
+* warn only when Taurus USB is selected for internet traffic ([ed2793c](https://github.com/sarakusha/gmib/commit/ed2793c6697956e0128e39918beae8d43659d468))
+
 ## [5.7.8](https://github.com/sarakusha/gmib/compare/v5.7.7...v5.7.8) (2026-11-18)
 
 ### Features

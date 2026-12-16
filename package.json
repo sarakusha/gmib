@@ -1,6 +1,6 @@
 {
   "name": "gmib",
-  "version": "5.7.8",
+  "version": "5.8.0",
   "description": "Nata-Info gmib tool",
   "private": true,
   "engines": {
