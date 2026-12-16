@@ -189,13 +189,22 @@ describe('Taurus USB routes in the properties toolbar', () => {
   const render = async (
     adapters: WindowsTaurusAdapter[],
     platform: 'win32' | 'linux' = 'win32',
+    hasOtherDefaultRoute = true,
   ) => {
-    inspect.mockResolvedValue({ supported: true, elevated: false, platform, adapters });
+    inspect.mockResolvedValue({
+      supported: true,
+      elevated: false,
+      platform,
+      adapters,
+      hasOtherDefaultRoute,
+    });
     await act(() => {
       root.render(
         <TaurusRoutesProvider>
           <NovastarToolbar />
-          <WindowsTaurusRoutesDialog connectionState={JSON.stringify([adapters, platform])} />
+          <WindowsTaurusRoutesDialog
+            connectionState={JSON.stringify([adapters, platform, hasOtherDefaultRoute])}
+          />
         </TaurusRoutesProvider>,
       );
       return Promise.resolve();
@@ -232,7 +241,11 @@ describe('Taurus USB routes in the properties toolbar', () => {
     };
     await render([other, adapter]);
     expect(usbButton()).not.toBeNull();
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const later = [...document.querySelectorAll('button')].find(
+      button => button.textContent === 'Позже',
+    );
+    expect(later).toBeDefined();
+    await click(later);
     await click(usbButton());
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Ethernet 3');
     expect(document.body.textContent).not.toContain('Ethernet 7');
@@ -248,23 +261,28 @@ describe('Taurus USB routes in the properties toolbar', () => {
     ]);
     expect(usbButton()).toBeNull();
   });
-  it('reopens a postponed warning for the same Taurus', async () => {
-    await render([
-      {
+  it.each(['win32', 'linux'] as const)(
+    'hides all USB prompts on %s when Taurus is the only gateway',
+    async platform => {
+      const usb = {
         ...adapter,
         selectedForInternet: true,
         defaultRoutes: [{ nextHop: '192.169.233.10', metric: 0 }],
-      },
-    ]);
-    const later = [...document.querySelectorAll('button')].find(
-      button => button.textContent === 'Позже',
-    );
-    expect(later).toBeDefined();
-    await click(later);
-    await click(usbButton());
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Ethernet 3');
-    expect(inspect).toHaveBeenCalledTimes(2);
-  });
+      };
+      await render([usb], platform, false);
+      expect(usbButton()).toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.body.textContent).not.toContain('Подробнее');
+      await render([usb], platform, true);
+      expect(usbButton()).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      await render([usb], platform, false);
+      expect(usbButton()).toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      await render([usb], platform, true);
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    },
+  );
   it('ignores a partial serial, unconfirmed or ambiguous devices, missing USB and unknown Windows status', async () => {
     for (const adapters of [
       [],

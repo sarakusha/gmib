@@ -19,7 +19,8 @@ export const useTaurusRoutes = () => useContext(TaurusRoutesContext);
 
 export function useTaurusUsb(serialNumber?: string) {
   const { status, requestDevice } = useTaurusRoutes();
-  if (isRemoteSession || !status?.supported || !serialNumber) return undefined;
+  if (isRemoteSession || !status?.supported || !status.hasOtherDefaultRoute || !serialNumber)
+    return undefined;
   const matches = status.adapters.filter(
     adapter => adapter.serialNumber.toUpperCase() === serialNumber.toUpperCase(),
   );

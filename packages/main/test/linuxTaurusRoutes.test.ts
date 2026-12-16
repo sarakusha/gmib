@@ -174,7 +174,10 @@ describe('Linux Taurus route inspection and command', () => {
     mockAdapter(iface.name, 'A0005306');
     run
       .mockResolvedValueOnce({
-        stdout: JSON.stringify([{ dst: 'default', dev: iface.name, gateway: '192.168.2.1' }]),
+        stdout: JSON.stringify([
+          { dst: 'default', dev: iface.name, gateway: '192.168.2.1' },
+          { dst: 'default', dev: 'wlan0', gateway: '10.0.0.1' },
+        ]),
       })
       .mockResolvedValueOnce({ stdout: JSON.stringify(kiosk) })
       .mockRejectedValueOnce(new Error('Network unreachable'))
@@ -184,6 +187,7 @@ describe('Linux Taurus route inspection and command', () => {
 
     await expect(inspectLinuxTaurusRoutes()).resolves.toMatchObject({
       platform: 'linux',
+      hasOtherDefaultRoute: true,
       adapters: [
         {
           deviceId: 'usb:2207:0013:A0005306',
@@ -212,7 +216,10 @@ describe('Linux Taurus route inspection and command', () => {
     mockAdapter(iface.name, 'A0005306');
     run
       .mockResolvedValueOnce({
-        stdout: JSON.stringify([{ dst: 'default', dev: iface.name, gateway: '192.168.2.1' }]),
+        stdout: JSON.stringify([
+          { dst: 'default', dev: iface.name, gateway: '192.168.2.1' },
+          { dst: 'default', dev: 'wlan0', gateway: '10.0.0.1' },
+        ]),
       })
       .mockResolvedValueOnce({ stdout: JSON.stringify(kiosk) })
       .mockResolvedValueOnce({ stdout: JSON.stringify([{ dev: 'wlan0', gateway: '10.0.0.1' }]) })
@@ -220,6 +227,26 @@ describe('Linux Taurus route inspection and command', () => {
 
     const status = await inspectLinuxTaurusRoutes();
     expect(status.adapters[0]?.selectedForInternet).toBe(expected);
+  });
+
+  it.each([
+    ['no other adapter', []],
+    ['local network only', [{ dst: '192.168.1.0/24', dev: 'eth0' }]],
+    ['link down', [{ dst: 'default', dev: 'eth0', flags: ['linkdown'] }]],
+    ['dead next hop', [{ dst: 'default', nexthops: [{ dev: 'eth0', flags: ['dead'] }] }]],
+    ['loopback', [{ dst: 'default', dev: 'lo' }]],
+  ] as const)('skips internet route selection for Taurus with %s', async (_label, routes) => {
+    mockAdapter(iface.name, 'A0005306');
+    run
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify([
+          { dst: 'default', dev: iface.name, gateway: '192.168.2.1' },
+          ...routes,
+        ]),
+      })
+      .mockResolvedValueOnce({ stdout: JSON.stringify(kiosk) });
+    expect((await inspectLinuxTaurusRoutes()).hasOtherDefaultRoute).toBe(false);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it('preserves the adapter when Netplan cannot be read', async () => {

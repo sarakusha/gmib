@@ -30,6 +30,7 @@ const windowsStatus: WindowsTaurusRouteStatus = {
   elevated: true,
   adapters: [adapter],
   platform: 'win32',
+  hasOtherDefaultRoute: true,
 };
 
 const makeApi = () => ({
@@ -134,18 +135,12 @@ describe('USB network diagnostics', () => {
     expect(button('Закрыть')).toBeDefined();
   });
 
-  it.each([
-    { protection: 'enabled' as const },
-    { protection: 'unknown' as const },
-    { defaultRoutes: [] },
-    { selectedForInternet: false },
-    { selectedForInternet: undefined },
-  ])(
-    'does not interrupt Windows when a USB default is ignored, absent or not selected (%o)',
-    async patch => {
+  it.each(['enabled', 'unknown'] as const)(
+    'does not warn when Windows protection is %s',
+    async protection => {
       api.inspect.mockResolvedValue({
         ...windowsStatus,
-        adapters: [{ ...adapter, ...patch, confirmedTaurus: true }],
+        adapters: [{ ...adapter, protection, confirmedTaurus: true }],
       });
       await render();
       expect(document.body.querySelector('[role="dialog"]')).toBeNull();
@@ -153,6 +148,34 @@ describe('USB network diagnostics', () => {
       expect(api.repair).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { defaultRoutes: [] },
+    { selectedForInternet: false },
+    { selectedForInternet: undefined },
+  ])('warns when Windows protection is disabled and there is another gateway (%o)', async patch => {
+    api.inspect.mockResolvedValue({
+      ...windowsStatus,
+      adapters: [{ ...adapter, ...patch, confirmedTaurus: true }],
+    });
+    await render();
+    expect(button('Позже')).toBeDefined();
+    expect(document.body.textContent).toContain('Windows может выбрать USB-адаптер');
+    expect(document.body.textContent).not.toContain('Система направляет трафик');
+    expect(api.repair).not.toHaveBeenCalled();
+  });
+
+  it('keeps a Windows warning dismissed when DHCP changes the USB gateway', async () => {
+    api.inspect.mockResolvedValue({
+      ...windowsStatus,
+      adapters: [{ ...adapter, defaultRoutes: [] }],
+    });
+    await render();
+    await clickAction('Позже');
+    api.inspect.mockResolvedValue(windowsStatus);
+    await render(false, 'DHCP ready');
+    expect(button('Подробнее')).toBeDefined();
+  });
 
   it('shows only the requested device and never falls back to another one after unplug', async () => {
     const other = {

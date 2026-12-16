@@ -117,14 +117,18 @@ describe.skipIf(!hasPowerShell)(
     );
 
     it.each([
-      ['inspect-usb', true],
-      ['inspect-lan', false],
-      ['inspect-vpn', false],
-      ['inspect-unknown', undefined],
-    ])('detects the actual IPv4 path on %s', (name, expected) => {
+      ['inspect-only-usb', false],
+      ['inspect-no-gateway', false],
+      ['inspect-second-taurus', false],
+      ['inspect-down', false],
+      ['inspect-ignored', false],
+      ['inspect-lan', true],
+      ['inspect-lan-only-gateway', true],
+    ])('detects an independent Windows default route on %s', (name, expected) => {
       const result = scenario(name);
       expect(result.writes).toEqual([]);
-      expect(result.status.adapters[0].selectedForInternet).toBe(expected);
+      expect(result.status.adapters).toHaveLength(name === 'inspect-second-taurus' ? 2 : 1);
+      expect(result.status.hasOtherDefaultRoute).toBe(expected);
     });
 
     it('creates a protected SYSTEM task with startup and connected events only', () => {

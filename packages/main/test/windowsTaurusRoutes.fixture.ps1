@@ -10,27 +10,33 @@ $script:routes = @(
     [pscustomobject]@{ InterfaceIndex = 47; DestinationPrefix = '192.169.110.0/24'; NextHop = '0.0.0.0'; RouteMetric = 256 }
 )
 function Test-GmibAdministrator { return $Scenario -ne 'no-admin' }
-function Get-NetAdapter { if ($Scenario -notin @('disconnected', 'event-disconnected')) { $script:adapter }; if ($Scenario -eq 'ambiguous') { $script:adapter } }
+function Get-NetAdapter {
+    if ($Scenario -notin @('disconnected', 'event-disconnected')) { $script:adapter }
+    if ($Scenario -eq 'ambiguous') { $script:adapter }
+    if ($Scenario -like 'inspect-*' -and $Scenario -ne 'inspect-only-usb') {
+        $other = [pscustomobject]@{ PnPDeviceID = 'PCI\LAN'; Status = 'Up'; ifIndex = 7; Name = 'Ethernet 2'; InterfaceGuid = 'other-guid' }
+        if ($Scenario -eq 'inspect-down') { $other.Status = 'Disconnected' }
+        if ($Scenario -eq 'inspect-second-taurus') { $other.PnPDeviceID = 'USB\VID_2207&PID_0013&MI_00\SECOND' }
+        $other
+    }
+}
 function Get-PnpDeviceProperty($InstanceId, $KeyName, $ErrorAction) {
     if ($KeyName -eq 'DEVPKEY_Device_CompatibleIds') { return [pscustomobject]@{ Data = @('USB\Class_E0&SubClass_01&Prot_03') } }
+    if ($KeyName -eq 'DEVPKEY_Device_Parent' -and $InstanceId -like '*SECOND') { return [pscustomobject]@{ Data = 'USB\VID_2207&PID_0013\OTHER123' } }
     if ($KeyName -eq 'DEVPKEY_Device_Parent') { return [pscustomobject]@{ Data = 'USB\VID_2207&PID_0013\26707A000004040' } }
 }
 function Get-NetIPInterface($InterfaceIndex, $AddressFamily) {
     if ($Scenario -eq 'event-delayed' -and $script:sleeps -lt 2) { return }
+    if ($InterfaceIndex -eq 7) { return [pscustomobject]@{ IgnoreDefaultRoutes = $(if ($Scenario -eq 'inspect-ignored') { 'Enabled' } else { 'Disabled' }) } }
     if ($Scenario -eq 'unknown') { return [pscustomobject]@{} }
     return [pscustomobject]@{ IgnoreDefaultRoutes = $(if ($script:protected) { 'Enabled' } else { 'Disabled' }) }
 }
 function Start-Sleep($Seconds) { if ($Seconds -ne 3) { throw 'Unexpected event retry interval' }; $script:sleeps++ }
 function Get-DnsClientServerAddress($InterfaceIndex, $AddressFamily) { return [pscustomobject]@{ ServerAddresses = @('192.169.110.254') } }
-function Get-NetRoute($AddressFamily, $PolicyStore) { $script:routes }
-function Find-NetRoute($RemoteIPAddress) {
-    if ($Scenario -eq 'inspect-unknown') { throw 'Cannot determine route' }
-    [pscustomobject]@{ IPAddress = '192.169.110.1'; InterfaceIndex = 47 }
-    if ($Scenario -eq 'inspect-vpn') {
-        return [pscustomobject]@{ InterfaceIndex = 47; DestinationPrefix = '0.0.0.0/1'; NextHop = '192.169.110.254' }
-    }
-    if ($Scenario -eq 'inspect-usb' -and $RemoteIPAddress -eq '8.8.8.8') { return $script:routes[0] }
-    return $script:routes[1]
+function Get-NetRoute($AddressFamily, $PolicyStore) {
+    if ($Scenario -in @('inspect-only-usb', 'inspect-no-gateway')) { return $script:routes[0] }
+    if ($Scenario -eq 'inspect-lan-only-gateway') { return $script:routes[1] }
+    $script:routes
 }
 $script:task = $null
 $script:registration = $null

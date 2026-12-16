@@ -22,27 +22,32 @@ import { useTaurusRoutes } from '../providers/TaurusRoutesProvider';
 
 const localApi = () => (isRemoteSession ? undefined : window.windowsTaurusRoutes);
 
-const routeWarnings = (status: WindowsTaurusRouteStatus) =>
-  status.adapters.filter(
-    adapter =>
-      status.supported &&
-      adapter.defaultRoutes.length > 0 &&
-      adapter.selectedForInternet === true &&
-      (status.platform === 'linux' ||
-        (status.platform === 'win32' && adapter.protection === 'missing')),
+const routeWarnings = (status: WindowsTaurusRouteStatus) => {
+  if (!status.supported || !status.hasOtherDefaultRoute) return [];
+  return status.adapters.filter(adapter =>
+    status.platform === 'win32'
+      ? adapter.protection === 'missing'
+      : status.platform === 'linux' &&
+        adapter.defaultRoutes.length > 0 &&
+        adapter.selectedForInternet === true,
   );
+};
 
 const adapterInterface = (adapter: WindowsTaurusAdapter) =>
   adapter.interfaceGuid || adapter.interfaceIndex;
 
-const signature = (adapter: WindowsTaurusAdapter): string =>
+const signature = (
+  platform: WindowsTaurusRouteStatus['platform'],
+  adapter: WindowsTaurusAdapter,
+): string =>
   JSON.stringify([
     adapter.deviceId,
     adapterInterface(adapter),
     adapter.protection,
-    adapter.defaultRoutes
-      .map(route => JSON.stringify([route.nextHop, route.metric, route.table]))
-      .sort(),
+    platform === 'linux' &&
+      adapter.defaultRoutes
+        .map(route => JSON.stringify([route.nextHop, route.metric, route.table]))
+        .sort(),
   ]);
 
 type RouteAction =
@@ -157,7 +162,7 @@ function AdapterActions({
       {adapter.dnsServers.length > 0 && (
         <Typography>DNS на адаптере — {adapter.dnsServers.join(', ')}</Typography>
       )}
-      {adapter.defaultRoutes.length > 0 && adapter.selectedForInternet === false && (
+      {isLinux && adapter.defaultRoutes.length > 0 && adapter.selectedForInternet === false && (
         <Typography color="text.secondary">Сейчас система выбирает другой маршрут.</Typography>
       )}
       {!elevated && (canChange || canToggleAutomatic) && !commands && (
@@ -353,7 +358,13 @@ export default function WindowsTaurusRoutesDialog({
         if (!stopped) {
           setStatus(next);
           setInspectionFailed(false);
-          const current = new Set(routeWarnings(next).map(signature));
+          if (!next.hasOtherDefaultRoute) {
+            requestDevice(undefined);
+            setActionDeviceId(undefined);
+          }
+          const current = new Set(
+            routeWarnings(next).map(adapter => signature(next.platform, adapter)),
+          );
           setDismissed(previous => previous.filter(entry => current.has(entry)));
         }
         return next;
@@ -480,7 +491,7 @@ export default function WindowsTaurusRoutesDialog({
       stopped = true;
       for (const event of events) window.removeEventListener(event, scheduleInspection);
     };
-  }, [api, setStatus]);
+  }, [api, setStatus, requestDevice]);
 
   useEffect(() => requestInspection.current(), [connectionState]);
   useEffect(() => {
@@ -488,16 +499,18 @@ export default function WindowsTaurusRoutesDialog({
   }, [requestedDeviceId]);
 
   if (!api?.isSupportedPlatform) return null;
-  const adapters = status?.adapters ?? [];
-  const warnings = status ? routeWarnings(status) : [];
+  if (!status?.hasOtherDefaultRoute) return null;
+  const adapters = status.adapters;
+  const warnings = routeWarnings(status);
+  const warningKey = (adapter: WindowsTaurusAdapter) => signature(status.platform, adapter);
   const deviceId = requestedDeviceId ?? actionDeviceId;
   const visible = deviceId ? adapters.filter(adapter => adapter.deviceId === deviceId) : warnings;
   const relevantWarnings = warnings.filter(adapter => visible.includes(adapter));
   const open =
-    Boolean(deviceId) || warnings.some(adapter => !dismissed.includes(signature(adapter)));
+    Boolean(deviceId) || warnings.some(adapter => !dismissed.includes(warningKey(adapter)));
   const close = () => {
     if (busy) return;
-    setDismissed(previous => [...new Set([...previous, ...relevantWarnings.map(signature)])]);
+    setDismissed(previous => [...new Set([...previous, ...relevantWarnings.map(warningKey)])]);
     setActionDeviceId(undefined);
     setFeedback(undefined);
     requestDevice(undefined);
@@ -521,7 +534,9 @@ export default function WindowsTaurusRoutesDialog({
             </Button>
           }
         >
-          Система выбирает USB-адаптер для выхода в интернет. Сверьте серийный номер Taurus.
+          {status.platform === 'win32'
+            ? 'Защита USB-сети выключена. Сверьте серийный номер Taurus.'
+            : 'Система выбирает USB-адаптер для выхода в интернет. Сверьте серийный номер Taurus.'}
         </Alert>
       )}
       <Dialog open={open} onClose={close} fullWidth maxWidth="sm">
@@ -532,22 +547,22 @@ export default function WindowsTaurusRoutesDialog({
             {busy && <DialogContentText>Проверяем USB-сеть…</DialogContentText>}
             {relevantWarnings.length > 0 && (
               <Alert severity="warning">
-                Система направляет трафик через USB-адаптер. Интернет или VPN могут перестать
-                работать.
+                {status.platform === 'win32'
+                  ? 'Windows может выбрать USB-адаптер вместо основной сети. Включите защиту, чтобы сохранить доступ в интернет и VPN.'
+                  : 'Система направляет трафик через USB-адаптер. Интернет или VPN могут перестать работать.'}
               </Alert>
             )}
-            {status &&
-              visible.map(adapter => (
-                <AdapterActions
-                  key={signature(adapter)}
-                  adapter={adapter}
-                  platform={status.platform}
-                  routeInspectionComplete={status.routeInspectionComplete !== false}
-                  elevated={status.elevated}
-                  disabled={busy || inspectionFailed || !status.supported}
-                  run={run}
-                />
-              ))}
+            {visible.map(adapter => (
+              <AdapterActions
+                key={warningKey(adapter)}
+                adapter={adapter}
+                platform={status.platform}
+                routeInspectionComplete={status.routeInspectionComplete !== false}
+                elevated={status.elevated}
+                disabled={busy || inspectionFailed || !status.supported}
+                run={run}
+              />
+            ))}
             {!visible.length &&
               status?.supported &&
               !status.diagnostic &&

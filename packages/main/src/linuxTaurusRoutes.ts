@@ -136,35 +136,37 @@ export function classifyLinuxTaurusProtection(
   return result;
 }
 
+function defaultHops(route: Record<string, unknown>) {
+  if (
+    (route.dst !== 'default' && route.dst !== '0.0.0.0/0') ||
+    (route.type !== undefined && route.type !== 'unicast')
+  )
+    return [];
+  return Array.isArray(route.nexthops) ? route.nexthops.filter(isMapping) : [route];
+}
+
+function linkDown(route: Record<string, unknown>) {
+  return (
+    Array.isArray(route.flags) && route.flags.some(flag => flag === 'linkdown' || flag === 'dead')
+  );
+}
+
 export function getLinuxTaurusDefaultRoutes(
   routes: unknown[],
   name: string,
 ): WindowsTaurusAdapter['defaultRoutes'] {
-  return routes.flatMap(route => {
-    if (
-      !isMapping(route) ||
-      (route.dst !== 'default' && route.dst !== '0.0.0.0/0') ||
-      (route.type !== undefined && route.type !== 'unicast')
-    ) {
-      return [];
-    }
-
-    const nexthops = Array.isArray(route.nexthops) ? route.nexthops : [route];
-    return nexthops.flatMap(nextHop =>
-      isMapping(nextHop) && nextHop.dev === name
-        ? [
-            {
-              nextHop: typeof nextHop.gateway === 'string' ? nextHop.gateway : '0.0.0.0',
-              metric: typeof route.metric === 'number' ? route.metric : 0,
-              table:
-                typeof route.table === 'string' || typeof route.table === 'number'
-                  ? String(route.table)
-                  : 'main',
-            },
-          ]
-        : [],
-    );
-  });
+  return routes.filter(isMapping).flatMap(route =>
+    defaultHops(route)
+      .filter(hop => hop.dev === name)
+      .map(hop => ({
+        nextHop: typeof hop.gateway === 'string' ? hop.gateway : '0.0.0.0',
+        metric: typeof route.metric === 'number' ? route.metric : 0,
+        table:
+          typeof route.table === 'string' || typeof route.table === 'number'
+            ? String(route.table)
+            : 'main',
+      })),
+  );
 }
 
 async function readAttribute(directory: string, attribute: string): Promise<string> {
@@ -320,7 +322,21 @@ export async function inspectLinuxTaurusRoutes(): Promise<WindowsTaurusRouteStat
       protection: classifyLinuxTaurusProtection(config, { name, permanentMac }),
     }),
   );
-  if (adapterStatuses.some(adapter => adapter.defaultRoutes.length > 0)) {
+  const usbNames = new Set(adapters.map(adapter => adapter.name));
+  const hasOtherDefaultRoute = routes?.some(
+    route =>
+      isMapping(route) &&
+      !linkDown(route) &&
+      defaultHops(route).some(
+        hop =>
+          typeof hop.dev === 'string' &&
+          hop.dev !== '' &&
+          hop.dev !== 'lo' &&
+          !usbNames.has(hop.dev) &&
+          !linkDown(hop),
+      ),
+  );
+  if (hasOtherDefaultRoute && adapterStatuses.some(adapter => adapter.defaultRoutes.length > 0)) {
     // Ask the kernel which IPv4 paths it would use, without sending packets.
     const internetRoutes = await Promise.all(
       ['1.1.1.1', '8.8.8.8'].map(destination =>
@@ -346,6 +362,7 @@ export async function inspectLinuxTaurusRoutes(): Promise<WindowsTaurusRouteStat
     ...status,
     diagnostic: diagnostic || undefined,
     routeInspectionComplete,
+    hasOtherDefaultRoute,
     adapters: adapterStatuses,
   };
 }

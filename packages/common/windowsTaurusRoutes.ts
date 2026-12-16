@@ -6,7 +6,7 @@ export type WindowsTaurusAdapter = {
   interfaceIndex: number;
   interfaceGuid: string;
   defaultRoutes: Array<{ nextHop: string; metric: number; table?: string }>;
-  /** Local route lookup for public IPv4 destinations, without sending traffic. */
+  /** Linux only. Local route lookup for public IPv4 destinations, without sending traffic. */
   selectedForInternet?: boolean;
   dnsServers: string[];
   confirmedTaurus?: boolean;
@@ -20,6 +20,8 @@ export type WindowsTaurusRouteStatus = {
   elevated: boolean;
   adapters: WindowsTaurusAdapter[];
   platform: 'win32' | 'linux' | 'unsupported';
+  /** Another interface has a usable IPv4 default route, regardless of internet reachability. */
+  hasOtherDefaultRoute?: boolean;
   diagnostic?: string;
   routeInspectionComplete?: boolean;
 };

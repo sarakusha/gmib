@@ -29,9 +29,8 @@ function Get-GmibUsbIdentity($adapter) {
     }
 }
 
-function Get-GmibTaurusAdapters {
-    $routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
-    foreach ($adapter in @(Get-NetAdapter)) {
+function Get-GmibTaurusAdapters($networkAdapters = @(Get-NetAdapter), $routes = @()) {
+    foreach ($adapter in $networkAdapters) {
         if ($adapter.Status -ne 'Up') { continue }
         $identity = Get-GmibUsbIdentity $adapter
         if (-not $identity) { continue }
@@ -105,23 +104,19 @@ function Invoke-GmibTaurusEventRepair([string]$deviceId) {
 #region Task Scheduler configuration
 
 function Get-GmibTaurusStatus {
-    $adapters = @(Get-GmibTaurusAdapters)
-    $candidates = @($adapters | Where-Object { $_.protection -eq 'missing' -and $_.defaultRoutes.Count -gt 0 })
-    if ($candidates.Count) {
-        # Find-NetRoute queries the routing table only. Ignore more specific routes, e.g. a VPN.
-        $selected = @(foreach ($address in '1.1.1.1', '8.8.8.8') {
-            try {
-                Find-NetRoute -RemoteIPAddress $address -ErrorAction Stop | Where-Object { $_.DestinationPrefix }
-            } catch { # A lookup failure is not evidence that the USB route is in use.
-            }
-        })
-        foreach ($candidate in $candidates) {
-            $viaUsb = @($selected | Where-Object {
-                $_.DestinationPrefix -eq '0.0.0.0/0' -and $_.InterfaceIndex -eq $candidate.interfaceIndex -and
-                $_.NextHop -in $candidate.defaultRoutes.nextHop
-            }).Count -gt 0
-            if ($viaUsb -or $selected.Count -eq 2) {
-                $candidate | Add-Member -NotePropertyName selectedForInternet -NotePropertyValue $viaUsb
+    $networkAdapters = @(Get-NetAdapter)
+    $routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+    $adapters = @(Get-GmibTaurusAdapters $networkAdapters $routes)
+    $hasOtherDefaultRoute = $false
+    if ($adapters.Count) {
+        foreach ($other in $networkAdapters) {
+            if ($other.Status -ne 'Up' -or $other.ifIndex -in $adapters.interfaceIndex -or
+                $other.ifIndex -notin $routes.InterfaceIndex) { continue }
+            # A default route can remain listed even when Windows ignores it.
+            $ip = Get-NetIPInterface -InterfaceIndex $other.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            if ($ip.IgnoreDefaultRoutes -eq 'Disabled') {
+                $hasOtherDefaultRoute = $true
+                break
             }
         }
     }
@@ -143,6 +138,7 @@ function Get-GmibTaurusStatus {
         supported = $true
         elevated = (Test-GmibAdministrator)
         platform = 'win32'
+        hasOtherDefaultRoute = $hasOtherDefaultRoute
         adapters = $adapters
     }
 }
