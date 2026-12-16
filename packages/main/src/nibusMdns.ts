@@ -36,9 +36,10 @@ export class NibusRecords {
   private readonly instances = new Map<string, Instance>();
   private readonly hosts = new Map<string, Map<string, number>>();
 
-  receive(packet: ResponsePacket, sender: RemoteInfo): void {
+  receive(packet: ResponsePacket, sender: RemoteInfo): ReadonlySet<string> {
     const now = Date.now();
     const replaced = new Set<string>();
+    const announced = new Set<string>();
     for (const rr of [...packet.answers, ...packet.additionals]) {
       if (rr.type === 'OPT') continue;
       const name = normalize(rr.name);
@@ -78,7 +79,9 @@ export class NibusRecords {
         instance.txt = { values: decodeTxt(Array.isArray(rr.data) ? rr.data : [rr.data]), expires };
       } else continue;
       this.instances.set(key, instance);
+      if (expires > now) announced.add(key);
     }
+    return announced;
   }
 
   snapshot(questions?: QueryOutgoingPacket['questions']): NibusEndpoint[] {

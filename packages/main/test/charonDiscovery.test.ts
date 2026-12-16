@@ -87,6 +87,7 @@ it('passes announcements seen before service startup and standalone DHCP updates
   detach = discovery.bindNibusDiscovery(serviceMock);
   const sync = mock.syncCharonGateways;
   expect(sync).toHaveBeenLastCalledWith([expect.objectContaining({ addresses: [ip], port: 9761 })]);
+  expect(sync.mock.lastCall?.[0][0]).not.toHaveProperty('announced');
   expect(discovery.getRemoteHosts()).toEqual([]);
   expect(mock.master.registerGmibAddresses).not.toHaveBeenCalled();
   expect(mock.send).not.toHaveBeenCalled();
@@ -98,11 +99,63 @@ it('passes announcements seen before service startup and standalone DHCP updates
       referer: { address: next.data },
     }),
   ]);
+  expect(sync.mock.lastCall?.[0][0]).not.toHaveProperty('announced');
   announce(0, [next]);
   expect(sync).toHaveBeenCalledTimes(2);
   announce(0, [{ ...next, ttl: 0 }]);
   expect(sync).toHaveBeenLastCalledWith([]);
   expect(mock.transports[0].query).toHaveBeenCalledOnce();
+});
+
+it('marks only Charon instances announced in each reply, including unchanged PTR, SRV and TXT records', () => {
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  const second = `Other.${service}`;
+  const office = `Office.${service}`;
+  const officePtr = { ...ptr, data: office };
+  announce(0, [
+    ptr,
+    srv,
+    txt,
+    a,
+    { ...ptr, data: second },
+    { ...srv, name: second, data: { target: 'other.local', port: 9761 } },
+    { ...txt, name: second },
+    { ...a, name: 'other.local', data: '192.0.2.43' },
+    officePtr,
+    { ...srv, name: office, data: { target: host, port: 9001 } },
+    { ...txt, name: office, data: ['platform=linux'] },
+  ]);
+  const sync = mock.syncCharonGateways;
+  const flags = () =>
+    sync.mock.lastCall?.[0].map(({ fqdn, announced }: { fqdn: string; announced?: boolean }) => [
+      fqdn,
+      announced,
+    ]);
+  expect(flags()).toEqual([
+    [name.toLowerCase(), true],
+    [second.toLowerCase(), true],
+    [office.toLowerCase(), undefined],
+  ]);
+  sync.mockClear();
+  for (const record of [ptr, srv, txt]) {
+    announce(0, [officePtr], [record]);
+    expect(flags()).toEqual([
+      [name.toLowerCase(), true],
+      [second.toLowerCase(), undefined],
+      [office.toLowerCase(), undefined],
+    ]);
+  }
+  expect(sync).toHaveBeenCalledTimes(3);
+  announce(0, [officePtr, a, { ...ptr, data: `Unknown.${service}` }]);
+  announce(1, [ptr]);
+  vi.advanceTimersByTime(30_000);
+  expect(sync).toHaveBeenCalledTimes(3);
+  expect(mock.send).toHaveBeenCalledOnce();
+  announce(0, [{ ...txt, ttl: 0 }]);
+  expect(flags()).toEqual([
+    [second.toLowerCase(), undefined],
+    [office.toLowerCase(), undefined],
+  ]);
 });
 
 it('keeps GMIB hosts and Charon separate on reclassification and goodbye', () => {
@@ -132,8 +185,9 @@ it('keeps duplicate services until the last interface loses them and expires sta
   detach = discovery.bindNibusDiscovery(serviceMock);
   announce(0, [ptr, srv, txt, a]);
   announce(1, [ptr, srv, txt, { ...a, ttl: 25 }]);
+  expect(mock.syncCharonGateways).toHaveBeenCalledTimes(3);
   announce(0, [{ ...ptr, ttl: 0 }]);
-  expect(mock.syncCharonGateways).toHaveBeenCalledTimes(2);
+  expect(mock.syncCharonGateways).toHaveBeenCalledTimes(3);
   vi.advanceTimersByTime(30_000);
   expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([]);
   expect(mock.transports[1].query).toHaveBeenLastCalledWith([
@@ -148,8 +202,10 @@ it('prefers a changed address over an unchanged copy on another interface', () =
   announce(1, [ptr, srv, txt, a]);
   const next = '192.0.2.43';
   announce(0, [{ ...a, data: next }]);
+  const calls = mock.syncCharonGateways.mock.calls.length;
   announce(1, [ptr, srv, txt, a]);
   vi.advanceTimersByTime(30_000);
+  expect(mock.syncCharonGateways).toHaveBeenCalledTimes(calls);
   expect(mock.syncCharonGateways).toHaveBeenLastCalledWith([
     expect.objectContaining({ addresses: [next] }),
   ]);

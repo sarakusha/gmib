@@ -98,7 +98,8 @@ function updateRemoteHost(fqdn: string, svc?: NibusEndpoint): void {
 type Observation = { endpoint: NibusEndpoint; revision: number };
 let revision = 0;
 
-function refresh(query = false): void {
+function refresh(response?: { transport: MulticastDNS; announced: ReadonlySet<string> }): void {
+  const query = !response;
   const latest = new Map<string, Observation>();
   for (const source of interfaces.values()) {
     const questions: QueryOutgoingPacket['questions'] = [];
@@ -118,10 +119,29 @@ function refresh(query = false): void {
     if (query) source.transport.query(questions);
   }
   const next = new Map([...latest].map(([key, { endpoint }]) => [key, endpoint]));
-  if (isDeepStrictEqual(services, next)) return;
+  const announced = new Set<NibusEndpoint>();
+  if (response) {
+    const received = interfaces.get(response.transport)?.observations;
+    for (const key of response.announced) {
+      const endpoint = next.get(key);
+      // An incomplete or stale copy on another interface cannot confirm this endpoint.
+      if (
+        endpoint &&
+        isCharonService(endpoint) &&
+        isDeepStrictEqual(received?.get(key)?.endpoint, endpoint)
+      ) {
+        announced.add(endpoint);
+      }
+    }
+  }
+  const changed = !isDeepStrictEqual(services, next);
+  if (!changed && !announced.size) return;
   const previous = services;
   services = next;
-  nibus?.syncCharonGateways([...services.values()]);
+  nibus?.syncCharonGateways(
+    Array.from(services.values(), svc => (announced.has(svc) ? { ...svc, announced: true } : svc)),
+  );
+  if (!changed) return;
   for (const key of previous.keys()) {
     if (!next.has(key)) updateRemoteHost(key);
   }
@@ -133,8 +153,7 @@ function refresh(query = false): void {
 function listen(transport: MulticastDNS) {
   const records = new NibusRecords();
   const receive = (packet: ResponsePacket, sender: RemoteInfo) => {
-    records.receive(packet, sender);
-    refresh();
+    refresh({ transport, announced: records.receive(packet, sender) });
   };
   transport.on('response', receive);
   return { transport, records, receive, observations: new Map<string, Observation>() };
@@ -152,7 +171,7 @@ const poll = (): void => {
   for (const transport of active) {
     if (!interfaces.has(transport)) interfaces.set(transport, listen(transport));
   }
-  refresh(true);
+  refresh();
 };
 
 // The existing reload request is routed to the selected host, including remote sessions.
