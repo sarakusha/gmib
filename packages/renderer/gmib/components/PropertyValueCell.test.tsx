@@ -21,8 +21,9 @@ function renderValue(value: number | null, type = 'unixTimeType', error?: string
   );
 }
 
-it('shows Unix seconds in UTC and distinguishes zero from an unread value', () => {
-  expect(renderValue(1797427498)).toContain('16.12.2026, 13:24:58 UTC');
+it('shows Unix seconds in the local time zone and distinguishes zero from an unread value', () => {
+  const localSeconds = new Date(2026, 11, 16, 16, 24, 58).getTime() / 1000;
+  expect(renderValue(localSeconds)).toContain('16.12.2026, 16:24:58</td>');
   expect(renderValue(0)).toContain('Ещё не было');
   expect(renderValue(null)).not.toContain('Ещё не было');
 });

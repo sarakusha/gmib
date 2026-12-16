@@ -30,7 +30,7 @@ type CellComponent = React.FunctionComponent<ValueState>;
 function formatReadOnlyValue(type: string, value: ValueType): ValueType {
   if (type !== 'unixTimeType' || typeof value !== 'number') return value;
   if (value === 0) return 'Ещё не было';
-  return `${new Date(value * 1000).toLocaleString('ru-RU', { timeZone: 'UTC' })} UTC`;
+  return new Date(value * 1000).toLocaleString('ru-RU');
 }
 
 const PropertyValueCell: React.FC<Props> = ({ meta, name, state, onChangeProperty }) => {
