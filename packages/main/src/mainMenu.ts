@@ -9,7 +9,7 @@ import semverGt from 'semver/functions/gte';
 import debounce from 'lodash/debounce';
 import sortBy from 'lodash/sortBy';
 
-import { openExternalMib } from './externalMibs';
+import { listExternalMibs, openExternalMib } from './externalMibs';
 import localConfig from './localConfig';
 import { linuxAutostart } from './linux';
 import relaunch from './relaunch';
@@ -242,6 +242,17 @@ const remoteMenu = (params?: WindowParams): AppMenuItem | undefined => {
       {
         label: 'Открыть MIB-файл…',
         click: () => void openExternalMib(),
+      },
+      {
+        label: 'Внешние MIB…',
+        click: () => {
+          const window = findManagedWindow(gmibParams.id) ?? getMainWindow();
+          if (window) {
+            window.show();
+            window.focus();
+            window.webContents.send('manageExternalMibs', listExternalMibs());
+          }
+        },
       },
       {
         label: 'Изменить список ...',

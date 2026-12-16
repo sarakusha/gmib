@@ -31,6 +31,7 @@ import WindowsTaurusRoutesDialog from '../dialogs/WindowsTaurusRoutesDialog';
 import TaurusRoutesProvider from '../providers/TaurusRoutesProvider';
 import { useToolbar } from '../providers/ToolbarProvider';
 import { useDispatch, useSelector } from '../store';
+import { setExternalMibs } from '../store/mibsSlice';
 import { setAutobrightness, setProtectionProp } from '../store/configSlice';
 import {
   setActivateDialogOpen,
@@ -61,6 +62,7 @@ import AppBar from './AppBar';
 import ConnectionFeedback from './ConnectionFeedback';
 import Devices from './Devices';
 import Drawer from './Drawer';
+import ExternalMibsDialog from './ExternalMibsDialog';
 import GmibTabs from './GmibTabs';
 import HttpPages from './HttpPages';
 
@@ -113,6 +115,7 @@ const App: React.FC = () => {
   const loading = useSelector(selectLoading);
   const { status: sessionStatus, error: sessionError } = useSelector(selectSession);
   const isRemoteDialogOpen = useSelector(selectIsRemoteDialogOpen);
+  const externalMibs = useSelector(state => state.mibs.external);
   const { enabled: protectionEnabled = false } = useSelector(selectOverheatProtection) ?? {};
   const broadcastDetected = useSelector(selectBroadcastDetected);
   const gmibDiscoveryBlocked = useSelector(selectGmibDiscoveryBlocked);
@@ -194,6 +197,13 @@ const App: React.FC = () => {
         loading={loading}
         status={sessionStatus}
         error={sessionError}
+      />
+      <ExternalMibsDialog
+        open={externalMibs !== null}
+        items={externalMibs ?? []}
+        onClose={() => dispatch(setExternalMibs(null))}
+        onImport={window.dialogs.openExternalMib}
+        onRemove={window.dialogs.removeExternalMib}
       />
       <RemoteHostsDialog
         open={isRemoteDialogOpen}

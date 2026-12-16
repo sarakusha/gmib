@@ -7,8 +7,10 @@ import type { ExternalMib } from '/@common/externalMib';
 import {
   bindExternalMibs,
   getExternalMibs,
+  listExternalMibs,
   openExternalMib,
   readExternalMib,
+  removeExternalMib,
 } from '../src/externalMibs';
 
 const mock = vi.hoisted(() => ({
@@ -60,7 +62,7 @@ describe('external NiBUS files', () => {
     const once = vi.fn();
     const mainFrame = {};
     bindExternalMibs({
-      ipc: { handle },
+      ipc: { handle, on: vi.fn() },
       once,
       send: mock.notify,
       isDestroyed: () => false,
@@ -87,15 +89,48 @@ describe('external NiBUS files', () => {
     mock.showMessageBox.mockResolvedValueOnce({ response: 1 });
     await openExternalMib();
     expect(getExternalMibs()).toEqual([saved]);
-    expect(mock.notify).toHaveBeenCalledTimes(1);
+    expect(mock.notify).toHaveBeenCalledTimes(2);
     mock.showMessageBox.mockResolvedValueOnce({ response: 0 });
     await openExternalMib();
     expect(getExternalMibs()).toEqual([{ name: saved.name, data: JSON.parse(changed) }]);
-    expect(mock.notify).toHaveBeenCalledTimes(2);
+    expect(mock.notify).toHaveBeenCalledTimes(4);
+    expect(mock.notify).toHaveBeenLastCalledWith('externalMibsChanged', [
+      { name: saved.name, deviceType: 0xfee1, version: '1', builtIn: false },
+    ]);
     expect(request({ senderFrame: mainFrame })).toEqual(getExternalMibs());
     expect(request({ senderFrame: {} })).toEqual([]);
     expect(mock.showErrorBox).not.toHaveBeenCalled();
     once.mock.calls[0][1]();
+  });
+
+  it('only removes the confirmed local copy, keeping the source and other descriptions', async () => {
+    const path = join(dir, 'charon.mib.xsd');
+    await writeFile(path, schema.replace('0xfee1', '0xC101'));
+    const override = await readExternalMib(path);
+    const extra = { ...override, name: 'custom' };
+    mock.definitions = [extra, override];
+    expect(listExternalMibs()).toEqual([
+      { name: 'custom', deviceType: 0xc101, version: '1', builtIn: false },
+      { name: 'charon', deviceType: 0xc101, version: '1', builtIn: true },
+    ]);
+    mock.showMessageBox.mockResolvedValueOnce({ response: 1 });
+    await removeExternalMib('charon');
+    expect(getExternalMibs()).toEqual([extra, override]);
+    expect(mock.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({ buttons: ['Вернуть встроенное', 'Отмена'], defaultId: 1 }),
+    );
+    mock.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    await removeExternalMib('charon');
+    expect(getExternalMibs()).toEqual([extra]);
+    expect(await readExternalMib(path)).toEqual(override);
+    await removeExternalMib('charon');
+    expect(mock.showMessageBox).toHaveBeenCalledTimes(2);
+    mock.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    await removeExternalMib('custom');
+    expect(mock.showMessageBox).toHaveBeenLastCalledWith(
+      expect.objectContaining({ buttons: ['Удалить', 'Отмена'] }),
+    );
+    expect(getExternalMibs()).toEqual([]);
   });
 
   it.each([

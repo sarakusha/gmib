@@ -3,6 +3,8 @@ import type { Dialog, SaveDialogSyncOptions } from 'electron';
 import { readFileSync, writeFileSync } from 'fs';
 
 import { setActivateDialogOpen, setRemoteDialogOpen } from '/@renderer/store/currentSlice';
+import { setExternalMibs, updateExternalMibs } from '/@renderer/store/mibsSlice';
+import type { ExternalMibInfo } from '/@common/externalMib';
 
 import ipcDispatch from '../common/ipcDispatch';
 
@@ -61,5 +63,15 @@ export const loadJSON = (title = 'Загрузить из'): Record<string, unkn
   return null;
 };
 
+export const openExternalMib = (): void => ipcRenderer.send('openExternalMib');
+export const removeExternalMib = (name: string): void =>
+  ipcRenderer.send('removeExternalMib', name);
+
+ipcRenderer.on('manageExternalMibs', (_, items: ExternalMibInfo[]) =>
+  ipcDispatch(setExternalMibs(items)),
+);
+ipcRenderer.on('externalMibsChanged', (_, items: ExternalMibInfo[]) =>
+  ipcDispatch(updateExternalMibs(items)),
+);
 ipcRenderer.on('editRemoteHosts', () => ipcDispatch(setRemoteDialogOpen(true)));
 ipcRenderer.on('activateLicense', () => ipcDispatch(setActivateDialogOpen(true)));

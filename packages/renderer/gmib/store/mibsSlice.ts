@@ -1,6 +1,7 @@
 import type { PayloadAction } from '@reduxjs/toolkit';
 import { createEntityAdapter, createSlice } from '@reduxjs/toolkit';
 
+import type { ExternalMibInfo } from '/@common/externalMib';
 import type { ValueType } from '/@common/helpers';
 
 export interface PropMetaInfo {
@@ -32,8 +33,17 @@ export const mibsAdapter = createEntityAdapter<MibInfo, string>({ selectId: mib 
 
 const mibsSlice = createSlice({
   name: 'mibs',
-  initialState: mibsAdapter.getInitialState({ types: [] as MibTypeOption[] }),
+  initialState: mibsAdapter.getInitialState({
+    types: [] as MibTypeOption[],
+    external: null as ExternalMibInfo[] | null,
+  }),
   reducers: {
+    setExternalMibs(state, { payload }: PayloadAction<ExternalMibInfo[] | null>) {
+      state.external = payload;
+    },
+    updateExternalMibs(state, { payload }: PayloadAction<ExternalMibInfo[]>) {
+      if (state.external) state.external = payload;
+    },
     setMibTypes(state, { payload }: PayloadAction<MibTypeOption[]>) {
       state.types = payload;
     },
@@ -46,6 +56,7 @@ const mibsSlice = createSlice({
   },
 });
 
-export const { addMib, removeMib, setMibTypes } = mibsSlice.actions;
+export const { addMib, removeMib, setMibTypes, setExternalMibs, updateExternalMibs } =
+  mibsSlice.actions;
 
 export default mibsSlice;

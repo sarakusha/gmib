@@ -8,7 +8,7 @@ import type { WebContents } from 'electron';
 import { dialog } from 'electron';
 import Store from 'electron-store';
 
-import type { ExternalMib } from '/@common/externalMib';
+import type { ExternalMib, ExternalMibInfo } from '/@common/externalMib';
 
 type MibStore = { definitions: ExternalMib[] };
 let store: Store<MibStore> | undefined;
@@ -27,13 +27,69 @@ export function bindExternalMibs(contents: WebContents): void {
     clients.add(contents);
     return getExternalMibs();
   });
+  contents.ipc.on('openExternalMib', event => {
+    if (event.senderFrame === contents.mainFrame) void openExternalMib();
+  });
+  contents.ipc.on('removeExternalMib', (event, name: unknown) => {
+    if (event.senderFrame === contents.mainFrame && typeof name === 'string') {
+      void removeExternalMib(name);
+    }
+  });
   contents.once('destroyed', () => clients.delete(contents));
 }
 
-function deviceType({ data }: ExternalMib): number {
+function appInfo({ data }: ExternalMib) {
   const mib = data as IMibDevice | undefined;
   const device = mib?.types?.[mib.device] as IMibDeviceType | undefined;
-  return toInt(device?.appinfo?.device_type);
+  return device?.appinfo;
+}
+
+const deviceType = (mib: ExternalMib): number => toInt(appInfo(mib)?.device_type);
+
+export function listExternalMibs(): ExternalMibInfo[] {
+  const builtIns = getMibNames();
+  return getExternalMibs().map(mib => ({
+    name: mib.name,
+    deviceType: deviceType(mib),
+    version: appInfo(mib)?.mib_version,
+    builtIn: builtIns.includes(mib.name),
+  }));
+}
+
+function saveExternalMibs(definitions: ExternalMib[], imported?: ExternalMib): void {
+  getStore().set('definitions', definitions);
+  const items = listExternalMibs();
+  for (const contents of clients) {
+    if (contents.isDestroyed()) continue;
+    if (imported) contents.send('externalMib', imported);
+    contents.send('externalMibsChanged', items);
+  }
+}
+
+export async function removeExternalMib(name: string): Promise<void> {
+  try {
+    const item = listExternalMibs().find(mib => mib.name === name);
+    if (!item) return;
+    const { response } = await dialog.showMessageBox({
+      type: 'question',
+      message: item.builtIn
+        ? `Вернуть встроенное описание «${name}»?`
+        : `Удалить описание «${name}»?`,
+      detail:
+        'GMIB удалит сохранённую копию на этом компьютере. Исходный файл останется на диске. Изменение вступит в силу после перезапуска GMIB.',
+      buttons: [item.builtIn ? 'Вернуть встроенное' : 'Удалить', 'Отмена'],
+      cancelId: 1,
+      defaultId: 1,
+    });
+    if (response !== 0) return;
+    // Running NiBUS sessions keep their registered prototypes until restart.
+    saveExternalMibs(getExternalMibs().filter(mib => mib.name !== name));
+  } catch (error) {
+    dialog.showErrorBox(
+      'Не удалось удалить описание',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 export async function readExternalMib(path: string): Promise<ExternalMib> {
@@ -84,13 +140,7 @@ export async function openExternalMib(): Promise<void> {
       });
       if (response !== 0) return;
     }
-    getStore().set('definitions', [
-      ...getExternalMibs().filter(item => item.name !== mib.name),
-      mib,
-    ]);
-    for (const contents of clients) {
-      if (!contents.isDestroyed()) contents.send('externalMib', mib);
-    }
+    saveExternalMibs([...getExternalMibs().filter(item => item.name !== mib.name), mib], mib);
     await dialog.showMessageBox({
       type: 'info',
       message: `Описание «${mib.name}» сохранено`,
