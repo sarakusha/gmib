@@ -141,7 +141,7 @@ export const selectDevicesByAddress: (state: RootState, address: AddressParam) =
     filterDevicesByAddress,
   );
 
-export const { selectById: selectMibByName } = mibsAdapter.getSelectors<RootState>(
+export const { selectById: selectMibByKey } = mibsAdapter.getSelectors<RootState>(
   state => state.mibs,
 );
 

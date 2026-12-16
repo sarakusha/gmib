@@ -13,13 +13,7 @@ import type {
   PortArg,
 } from '@nibus/core';
 import type { VersionInfo } from '@nibus/core/nibus/NibusConnection';
-import {
-  findDeviceById,
-  findMibByType,
-  Flasher,
-  getMibTypes as getMibTypesOrig,
-  getNibusSession,
-} from '@nibus/core';
+import { findDeviceById, findMibByType, Flasher, getNibusSession } from '@nibus/core';
 import { nanoid } from 'nanoid';
 import debugFactory from 'debug';
 import debounce from 'lodash/debounce';
@@ -71,6 +65,7 @@ import { host, isRemoteSession, port } from '/@common/remote';
 
 import { getSecret, initialized } from '../common/identify';
 
+import { getMibKey, initializeExternalMibs } from './externalMibs';
 import Finder from './Finder';
 import Minihost2Loader from './Minihost2Loader';
 import Minihost3Loader from './Minihost3Loader';
@@ -97,6 +92,7 @@ let startupController: AbortController | undefined;
 let sessionAttempt = 0;
 let connectionError: string | undefined;
 
+const mibsReady = initializeExternalMibs();
 const session = getNibusSession(port, host);
 
 session.on('log', line => {
@@ -278,7 +274,7 @@ function scheduleSessionStart(): void {
 }
 
 function openSession(): void {
-  if (!isDisposed) startSession();
+  void mibsReady.then(startSession);
 }
 
 function startSession() {
@@ -383,8 +379,9 @@ function startSession() {
           ];
         }),
       );
+      const mibKey = getMibKey(proto, mib);
       const mibInfo: MibInfo = {
-        name: mib,
+        key: mibKey,
         properties,
         disableBatchReading: Reflect.getMetadata('disableBatchReading', proto),
       };
@@ -394,7 +391,8 @@ function startSession() {
         address: address.toString(),
         connected: !!connection,
         path: connection?.path,
-        mib: Reflect.getMetadata('mib', device),
+        mib,
+        mibKey,
         isEmptyAddress: address.isEmpty,
         props: getProps(device),
         isBusy: 0,
@@ -742,18 +740,6 @@ export const telemetry = memoize((id: DeviceId): NibusTelemetry => {
 });
 
 export const getBrightnessHistory = session.getBrightnessHistory.bind(session);
-
-type EntryType<T> = T extends Record<infer N, infer V> ? [N, V] : never;
-
-const entries = <T extends Record<string, unknown>>(obj: T): EntryType<T>[] =>
-  Object.entries(obj) as EntryType<T>[];
-
-export const mibTypes = sortBy(
-  entries(getMibTypesOrig())
-    .map(([type, mibs]) => ({ value: type, name: mibs.map(({ mib }) => mib).join(', ') }))
-    .filter(({ value }) => value !== '0'),
-  ['name'],
-);
 
 const OFFSET_SUCCESS = 0x1800;
 

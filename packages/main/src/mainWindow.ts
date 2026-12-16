@@ -4,6 +4,7 @@ import { join } from 'path';
 
 import debugFactory from 'debug';
 
+import { bindExternalMibs } from './externalMibs';
 import kioskMode from './kioskMode';
 import { getLicenseState } from './licenseState';
 import localConfig from './localConfig';
@@ -109,6 +110,7 @@ export const createAppWindow = (
     address,
     isDevRuntime ? import.meta.env.VITE_DEV_SERVER_URL : undefined,
   );
+  bindExternalMibs(browserWindow.webContents);
   browserWindow.loadURL(pageUrl).catch((err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
     debug(`error while load main window ${pageUrl}: ${msg}`);

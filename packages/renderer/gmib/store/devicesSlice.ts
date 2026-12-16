@@ -16,6 +16,7 @@ export type DeviceState = {
   id: DeviceId;
   address: string;
   mib: string;
+  mibKey?: string;
   connected: boolean;
   path?: string;
   isEmptyAddress: boolean;

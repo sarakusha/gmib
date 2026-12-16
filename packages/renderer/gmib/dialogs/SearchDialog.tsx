@@ -49,6 +49,7 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
   const { isSearching, detected } = useSelector(selectFinder);
   const [kind, setKind] = useState<SearchKind>('byType');
   const links = useSelector(selectLinks);
+  const mibTypes = useSelector(state => state.mibs.types);
   const devices = useDevices();
   const dispatch = useDispatch();
   const connectionRef = useRef<HTMLInputElement>(null);
@@ -178,7 +179,7 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
               fullWidth
             >
               <MenuItem value="0">Не выбран</MenuItem>
-              {window.nibus.mibTypes.map(({ name, value }) => (
+              {mibTypes.map(({ name, value }) => (
                 <MenuItem key={value.toString()} value={String(value)}>
                   {name}
                 </MenuItem>

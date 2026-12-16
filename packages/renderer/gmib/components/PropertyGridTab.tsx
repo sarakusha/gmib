@@ -8,7 +8,7 @@ import { reloadDevice } from '../store/deviceThunks';
 
 import { noop } from '/@common/helpers';
 
-import { selectCurrentTab, selectMibByName } from '../store/selectors';
+import { selectCurrentTab, selectMibByKey } from '../store/selectors';
 
 import ErrorCard from './ErrorCard';
 import PropertyGridToolbar from './PropertyGridToolbar';
@@ -18,8 +18,8 @@ import type { MinihostTabProps } from './TabContainer';
 import TableCell from './TableCell';
 
 const PropertyGridTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
-  const { mib, error, props } = useDevice(id) ?? {};
-  const meta = useSelector(state => selectMibByName(state, mib ?? ''));
+  const { mib, mibKey, error, props } = useDevice(id) ?? {};
+  const meta = useSelector(state => selectMibByKey(state, mibKey ?? mib ?? ''));
   const tab = useSelector(selectCurrentTab);
   const active: boolean = selected && tab === 'devices';
   const dispatch = useDispatch();

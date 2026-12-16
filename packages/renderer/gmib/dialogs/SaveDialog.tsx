@@ -16,7 +16,7 @@ import React, { useCallback, useMemo, useReducer } from 'react';
 
 import FormFieldSet from '../components/FormFieldSet';
 import { useDevice, useSelector } from '../store';
-import { selectMibByName } from '../store/selectors';
+import { selectMibByKey } from '../store/selectors';
 
 import type { ValueState, ValueType } from '/@common/helpers';
 
@@ -69,8 +69,8 @@ const extractValues = (props: Record<string, ValueState>): Record<string, ValueT
   );
 
 const SaveDialog: React.FC<Props> = ({ deviceId, open, close }) => {
-  const { mib = '', props = {} } = useDevice(deviceId) ?? {};
-  const meta = useSelector(state => selectMibByName(state, mib));
+  const { mib = '', mibKey, props = {} } = useDevice(deviceId) ?? {};
+  const meta = useSelector(state => selectMibByKey(state, mibKey ?? mib));
   const [names, initial] = useMemo(() => {
     const keys: [id: number, name: string, displayName: string][] = meta
       ? sortedUniqBy(
