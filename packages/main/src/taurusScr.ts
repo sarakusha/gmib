@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { VirtualModeTypeEnum } from '@novastar/native/VirtualModeType';
 import type { LEDDisplayInfo, ScrConfig } from '@novastar/screen';
 import { loadScreenConfig } from '@novastar/screen';
 import type {
@@ -59,6 +60,12 @@ export const convertScrToTaurusConfiguration = (
   configuration: ScrConfig,
 ): TaurusLedScreenConfiguration => ({
   screens: configuration.screens.map((value, screenIndex) => {
+    if (
+      (value.VirtualMode ?? VirtualModeTypeEnum.Disable) !== VirtualModeTypeEnum.Disable ||
+      value.VirtualModeParams?.IsVirtualScreen
+    ) {
+      throw new RangeError('Виртуальный режим SCR при загрузке в Taurus не поддерживается.');
+    }
     const screen = value as ScrScreen;
     const rawRegions = getRegions(screen, screenIndex);
     const senders = uniqueSorted(
@@ -82,12 +89,18 @@ export const convertScrToTaurusConfiguration = (
         requiredInteger(region.Y, `screen ${screenIndex + 1} card ${index + 1} Y`),
       ),
     );
+    // Standard SCR can contain absolute cabinet coordinates. Older files may
+    // already be relative to the screen, with a separate nonzero origin.
+    const offsetX = requiredInteger(screen.X ?? 0, 'screen offset X');
+    const offsetY = requiredInteger(screen.Y ?? 0, 'screen offset Y');
+    const originX = xCoordinates[0] === offsetX ? offsetX : 0;
+    const originY = yCoordinates[0] === offsetY ? offsetY : 0;
     const receivingCards = rawRegions.map<TaurusReceivingCardRegion>((region, index) => {
       const x = requiredInteger(region.X, `screen ${screenIndex + 1} card ${index + 1} X`);
       const y = requiredInteger(region.Y, `screen ${screenIndex + 1} card ${index + 1} Y`);
       return {
-        x,
-        y,
+        x: x - originX,
+        y: y - originY,
         xInPort: requiredInteger(
           region.XInPort ?? 0,
           `screen ${screenIndex + 1} card ${index + 1} port X`,
@@ -136,10 +149,7 @@ export const convertScrToTaurusConfiguration = (
         `screen ${screenIndex + 1} rows`,
         true,
       ),
-      offset: {
-        x: requiredInteger(screen.X ?? 0, `screen ${screenIndex + 1} offset X`),
-        y: requiredInteger(screen.Y ?? 0, `screen ${screenIndex + 1} offset Y`),
-      },
+      offset: { x: offsetX, y: offsetY },
       portNumber: Math.max(...portOrder) + 1,
       portOrder,
       receivingCards,
@@ -228,11 +238,12 @@ export const inspectTaurusScr = (
   filename: string,
   current: TaurusLedScreenConfiguration,
   backupAvailable: boolean,
+  input?: ScrConfig,
 ): TaurusScrInspection => {
   if (path.extname(filename).toLowerCase() !== '.scr') {
     throw new TypeError('A NovaLCT .scr file is required');
   }
-  const decoded = loadScreenConfig(filename);
+  const decoded = input ?? loadScreenConfig(filename);
   const target = convertScrToTaurusConfiguration(decoded);
   if (!target.screens.length) throw new TypeError('SCR does not contain any screens');
   const warnings: string[] = [];
