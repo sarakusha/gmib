@@ -130,6 +130,22 @@ let isClosing = false;
 let useLocalNovastar = hasLocalNovastarTransport();
 
 let ready = new Deferred();
+// Startup already registers the local ports through the NiBUS session.
+let lastMaster: string | undefined = 'local';
+
+const masterReady = (): void => {
+  ready.resolve();
+  // A candidate can be promoted via a TXT update. Refresh once when the destination
+  // changes, not on every announcement or connection retry to an unreachable master.
+  const destination = masterProxy?.fqdn ?? 'local';
+  if (destination === lastMaster) return;
+  lastMaster = destination;
+  void waitWebContents().then(webContents => {
+    if (!isClosing && !webContents.isDestroyed() && destination === lastMaster) {
+      webContents.send('reloadDevices');
+    }
+  });
+};
 
 const getRemotePeer = (remote: RemoteService): MasterElectionPeer =>
   parseMasterElectionPeer(remote.txt);
@@ -216,7 +232,7 @@ const tryCreateMasterBrowser = () => {
         } catch (err) {
           debug(`error while master open: ${err}`);
         }
-        ready.resolve();
+        masterReady();
       }
     })
     .catch(err => {
@@ -344,7 +360,7 @@ const createProxy = (remote: RemoteService) => {
       secret = Buffer.from(value.toString(16), 'hex');
     },
   });
-  ready.resolve();
+  masterReady();
 };
 
 const handleRemoteService = (remote: RemoteService, updated = false): void => {
@@ -355,11 +371,6 @@ const handleRemoteService = (remote: RemoteService, updated = false): void => {
         `(${remotePeer.role})`,
     );
     rememberRemoteGmib(remote);
-    if (!updated) {
-      void waitWebContents().then(webContents =>
-        setTimeout(() => webContents.send('reloadDevices'), 1000).unref(),
-      );
-    }
     if (isLocalService(remote) || disableNet || useLocalNovastar) return;
     if (remotePeer.role === 'master') clearTimeout(timeout);
     if (serviceActive && shouldYieldMasterRole(getLocalPeer(), remotePeer)) {
@@ -390,6 +401,7 @@ browser.on('update', remote => handleRemoteService(remote, true));
 browser.on('down', remote => {
   debug(`master service down ${getMasterHost(remote)}:${remote.port}`);
   forgetRemoteGmib(remote);
+  if (lastMaster === remote.fqdn) lastMaster = undefined;
   if (isMaster || useLocalNovastar) return;
 
   // The final expiry may arrive on a different interface than the first announcement.
@@ -419,7 +431,7 @@ const localTransportTimer = setInterval(() => {
     if (!master.open()) {
       void master.discover().catch(error => debug(`Local NovaStar discovery failed: ${error}`));
     }
-    ready.resolve();
+    masterReady();
     debug('using local NovaStar transport');
   });
 }, LOCAL_TRANSPORT_REFRESH_MS);

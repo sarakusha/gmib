@@ -1,15 +1,19 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { NibusService } from '@nibus/service';
+import type * as mdns from '../src/mdns';
 
 const mock = await vi.hoisted(async () => {
   const { EventEmitter } = await import('node:events');
   const transport = () => Object.assign(new EventEmitter(), { query: vi.fn() });
   return {
     app: new EventEmitter(),
-    server: new EventEmitter(),
+    server: Object.assign(new EventEmitter(), {
+      ports: {},
+      send: vi.fn().mockResolvedValue(undefined),
+    }),
     transports: [transport(), transport()],
-    syncCharonGateways: vi.fn(),
+    syncCharonGateways: vi.fn<NibusService['syncCharonGateways']>(),
     hostsChanged: vi.fn(() => vi.fn()),
     master: { registerGmibAddresses: vi.fn(), unregisterGmibAddresses: vi.fn() },
     send: vi.fn(),
@@ -40,13 +44,14 @@ const serviceMock = {
   syncCharonGateways: mock.syncCharonGateways,
 } as unknown as NibusService;
 
-let discovery: typeof import('../src/mdns');
+let discovery: typeof mdns;
 let detach: (() => void) | undefined;
 
 beforeEach(async () => {
   vi.useFakeTimers();
   vi.resetModules();
   vi.clearAllMocks();
+  mock.server.ports = {};
   discovery = await import('../src/mdns');
   mock.app.emit('ready');
   await Promise.resolve();
@@ -79,6 +84,27 @@ it('polls once per interface at startup, every 30 seconds and on the existing re
     expect(t.query).toHaveBeenCalledTimes(3);
     expect(t.listenerCount('response')).toBe(0);
   });
+});
+
+it('replays only open NovaStar serial ports to the requesting NiBUS session on reload', () => {
+  const serial = {
+    portInfo: { path: 'COM4' },
+    description: { category: 'novastar', foreign: true },
+  };
+  const socket = {};
+  const { server } = mock;
+  server.ports = {
+    COM4: { toJSON: () => serial },
+    COM5: { toJSON: () => ({ description: { category: 'minihost' } }) },
+    gateway: { toJSON: () => ({ description: { category: 'charon' } }) },
+  };
+  detach = discovery.bindNibusDiscovery(serviceMock);
+  server.emit('client:reloadDevices', socket);
+  expect(server.send.mock.calls).toEqual([[socket, 'add', serial]]);
+  detach();
+  detach = undefined;
+  server.emit('client:reloadDevices', socket);
+  expect(server.send).toHaveBeenCalledOnce();
 });
 
 it('passes announcements seen before service startup and standalone DHCP updates to NiBUS immediately', () => {

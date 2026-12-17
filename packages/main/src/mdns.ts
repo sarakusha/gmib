@@ -1,5 +1,5 @@
 import { app } from 'electron';
-import { isIPv4 } from 'net';
+import { isIPv4, type Socket } from 'net';
 import os from 'os';
 import { isDeepStrictEqual } from 'node:util';
 import type { RemoteInfo } from 'node:dgram';
@@ -179,9 +179,21 @@ const poll = (): void => {
 export function bindNibusDiscovery(service: DiscoverySink): () => void {
   nibus = service;
   service.syncCharonGateways([...services.values()]);
-  service.server.on('client:reloadDevices', poll);
+  const reload = (socket: Socket) => {
+    poll();
+    // The NiBUS detector only announces newly attached ports. After a master
+    // change the local session also needs to register already open USB bridges.
+    for (const port of Object.values(service.server.ports)) {
+      const info = port.toJSON();
+      if (info.description.category !== 'novastar' || !info.description.foreign) continue;
+      void service.server.send(socket, 'add', info).catch(error => {
+        debug(`Could not announce NovaStar port ${info.portInfo.path}: ${error}`);
+      });
+    }
+  };
+  service.server.on('client:reloadDevices', reload);
   return () => {
-    service.server.off('client:reloadDevices', poll);
+    service.server.off('client:reloadDevices', reload);
     nibus = undefined;
   };
 }

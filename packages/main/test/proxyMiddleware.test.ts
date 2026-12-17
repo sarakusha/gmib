@@ -15,6 +15,7 @@ const service = {
 };
 
 const app = new EventEmitter();
+const send = vi.fn();
 const browser = Object.assign(new EventEmitter(), {
   services: [] as (typeof service)[],
   update: vi.fn(),
@@ -50,7 +51,7 @@ beforeEach(async () => {
   }));
   vi.doMock('../src/localConfig', () => ({ default: { get: () => 'local' } }));
   vi.doMock('../src/mainWindow', () => ({
-    waitWebContents: () => Promise.resolve({ send: vi.fn() }),
+    waitWebContents: () => Promise.resolve({ send, isDestroyed: () => false }),
   }));
   vi.doMock('../src/relaunch', () => ({}));
   vi.doMock('../src/secret', () => ({ getOutgoingSecret: () => Promise.resolve() }));
@@ -92,6 +93,7 @@ it('ignores a reflected local announcement on arrival and during the election', 
   await vi.advanceTimersByTimeAsync(8100);
   expect(createProxy).not.toHaveBeenCalled();
   expect(master.open).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
 });
 
 it('waits for synchronous mDNS expiry to finish before starting a single local election', async () => {
@@ -121,6 +123,20 @@ it('recognizes the same master when its last announcement expires on another int
   browser.emit('down', { ...service, addresses: ['192.168.23.11'] });
   await vi.advanceTimersByTimeAsync(3100);
   expect(master.open).toHaveBeenCalledOnce();
+});
+
+it('refreshes existing ports after a master change, including promotion by TXT update', async () => {
+  browser.emit('up', { ...service, txt: { ...service.txt, role: 'candidate' } });
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(send).not.toHaveBeenCalled();
+  browser.emit('update', service);
+  browser.emit('update', service);
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(send.mock.calls).toEqual([['reloadDevices']]);
+  browser.emit('down', service);
+  await vi.advanceTimersByTimeAsync(4200);
+  expect(master.open).toHaveBeenCalledOnce();
+  expect(send.mock.calls).toEqual([['reloadDevices'], ['reloadDevices']]);
 });
 
 it('limits TCP connection time without timing out a connected controller operation', async () => {
