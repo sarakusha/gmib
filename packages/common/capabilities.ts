@@ -10,6 +10,7 @@ export type FeatureName =
   | 'novastarRcfgxCompatibility'
   | 'novastarTopologyBackup'
   | 'novastarCardProgress'
+  | 'novastarCardPortSelection'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
   | 'playerEngine'
@@ -48,6 +49,7 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarRcfgxCompatibility: '5.8.1',
   novastarTopologyBackup: '5.8.1',
   novastarCardProgress: '5.8.1',
+  novastarCardPortSelection: '5.8.1',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
   playerEngine: '4.11.0',

@@ -236,7 +236,11 @@ const ClassicConfigurationTab: React.FC<{
   const lastTopology = useRef<string | undefined>(undefined);
   const titleId = useId();
   const knownTargets = state?.current.targets ?? [];
-  const targets = knownTargets.filter(target => selectedTargets.includes(targetKey(target)));
+  const selectedKeys = new Set(selectedTargets);
+  const targets = knownTargets.filter(target => selectedKeys.has(targetKey(target)));
+  const portGroups = Map.groupBy(knownTargets, target => `${target.sender}:${target.port}`);
+  const selectByPort =
+    portGroups.size > 1 && supportsFeature('novastarCardPortSelection', version, isRemoteSession);
   const cabinet = card?.inspection.cabinets.find(item => item.index === cabinetIndex);
   const unsupportedNcp =
     card?.inspection.format === 'ncp' &&
@@ -668,20 +672,54 @@ const ClassicConfigurationTab: React.FC<{
             )}
             {knownTargets.length ? (
               <Stack sx={{ maxHeight: 240, overflowY: 'auto', px: 1 }}>
-                {knownTargets.map(target => {
-                  const key = targetKey(target);
+                {Array.from(portGroups, ([portKey, group]) => {
+                  const portLabel = `Контроллер ${group[0].sender + 1}, порт ${group[0].port + 1}`;
+                  const keys = group.map(targetKey);
+                  const count = keys.filter(key => selectedKeys.has(key)).length;
                   return (
-                    <FormControlLabel
-                      key={key}
-                      control={
-                        <Checkbox
-                          checked={selectedTargets.includes(key)}
-                          disabled={busy || unsupportedNcp}
-                          onChange={event => toggleTarget(key, event.target.checked)}
+                    <React.Fragment key={portKey}>
+                      {selectByPort && (
+                        <FormControlLabel
+                          label={`${portLabel} (${count} из ${group.length})`}
+                          control={
+                            <Checkbox
+                              disabled={busy || unsupportedNcp}
+                              checked={count === group.length}
+                              indeterminate={count > 0 && count < group.length}
+                              onChange={event => {
+                                const next = new Set(selectedKeys);
+                                for (const key of keys) {
+                                  if (event.target.checked) next.add(key);
+                                  else next.delete(key);
+                                }
+                                setSelectedTargets([...next]);
+                              }}
+                            />
+                          }
                         />
-                      }
-                      label={`Контроллер ${target.sender + 1}, порт ${target.port + 1}, карта ${target.receivingCard + 1}`}
-                    />
+                      )}
+                      {group.map(target => {
+                        const key = targetKey(target);
+                        return (
+                          <FormControlLabel
+                            key={key}
+                            sx={selectByPort ? { pl: 3 } : undefined}
+                            control={
+                              <Checkbox
+                                checked={selectedKeys.has(key)}
+                                disabled={busy || unsupportedNcp}
+                                onChange={event => toggleTarget(key, event.target.checked)}
+                              />
+                            }
+                            label={
+                              selectByPort
+                                ? `Карта ${target.receivingCard + 1}`
+                                : `${portLabel}, карта ${target.receivingCard + 1}`
+                            }
+                          />
+                        );
+                      })}
+                    </React.Fragment>
                   );
                 })}
               </Stack>

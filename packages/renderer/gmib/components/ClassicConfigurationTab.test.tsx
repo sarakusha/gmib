@@ -682,6 +682,31 @@ describe('NovaStar Classic configuration', () => {
     expect(button('Применить к картам').disabled).toBe(true);
   });
 
+  it('selects one port independently on each sender and keeps individual card edits', async () => {
+    const another = { ...target, receivingCard: 3 };
+    const otherSender = { ...target, sender: 1 };
+    mock.query.mockReturnValue({
+      currentData: {
+        ...state,
+        current: { ...state.current, targets: [target, another, otherSender] },
+      },
+    });
+    render();
+    await click('Конфигурация');
+    await choose('.rcfgx,.ncp', 'cards.rcfgx');
+    const [, firstPort, firstCard, , secondPort] =
+      container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    act(() => firstPort.click());
+    expect(container.textContent).toContain('Контроллер 1, порт 2 (2 из 2)');
+    expect(secondPort.checked).toBe(false);
+    act(() => firstCard.click());
+    expect(firstPort.dataset.indeterminate).toBe('true');
+    act(() => secondPort.click());
+    await click('Применить к картам');
+    await click('Подтвердить');
+    expect(mock.applyCard.mock.calls[0][0]).toMatchObject({ targets: [another, otherSender] });
+  });
+
   it('keeps the file preview and explicit card selection while switching tabs', async () => {
     const otherTarget = { sender: 1, port: 0, receivingCard: 0 };
     mock.query.mockReturnValue({
