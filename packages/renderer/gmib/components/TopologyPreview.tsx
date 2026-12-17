@@ -10,6 +10,8 @@ import {
 } from '@mui/material';
 import React from 'react';
 
+import { portColor } from './novastarPort';
+
 import type { ClassicCabinet, ClassicTopologySummary } from '/@common/classicTopology';
 
 type Layout = ClassicTopologySummary['screens'][number] & { id?: number };
@@ -28,7 +30,7 @@ export const TopologyTable: React.FC<{
     )}
     {topology.screens.length ? (
       <Box sx={{ overflowX: 'auto' }}>
-        <Table size="small" aria-label={title}>
+        <Table size="small" aria-label={title} sx={{ '& .MuiTableCell-root': { px: 1 } }}>
           <TableHead>
             <TableRow>
               <TableCell>Экран</TableCell>
@@ -72,11 +74,6 @@ const label = (c: ClassicCabinet) =>
   `Контроллер ${c.sender + 1}, порт ${c.port + 1}, карта ${c.receivingCard + 1}`;
 const position = (c: ClassicCabinet) =>
   `(${c.x}, ${c.y}) · ${c.width}×${c.height}${c.input == null || c.input === 255 ? '' : ` · DVI ${c.input}`}`;
-const portColors = ['#17679a', '#08776e', '#7253a6', '#a14954', '#536c2d', '#9d5130'];
-
-export const portColor = (port: number, sender = 0) =>
-  portColors[(port + sender * 3) % portColors.length];
-
 function compare(before: ClassicCabinet[], after: ClassicCabinet[]) {
   const previous = new Map(before.map(c => [address(c), c]));
   const next = new Map(after.map(c => [address(c), c]));

@@ -18,21 +18,10 @@ import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import ClassicEthernetDiagnostics from './ClassicEthernetDiagnostics';
 import ModuleInfo from './ModuleInfo';
+import TaurusTelemetry from './TaurusTelemetry';
 import TelemetryToolbar from './TelemetryToolbar';
 
 import type { Novastar } from '/@common/novastar';
-
-// const useStyles = makeStyles(theme => ({
-//   grid: {
-//     display: 'grid',˝˝
-//     gap: 2,
-//     // alignItems: 'stretch',
-//   },
-//   header: {
-//     marginTop: theme.spacing(1),
-//   },
-//   item: {},
-// }));
 
 const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: boolean }> = ({
   device,
@@ -44,13 +33,13 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
   const [selectors, setSelectors] = useState(
     new Set([NovastarSelector.Temperature, NovastarSelector.Voltage]),
   );
-  const [startTelemetry] = useStartTelemetryMutation();
+  const [startTelemetry, request] = useStartTelemetryMutation();
   const [cancelTelemetry] = useCancelTelemetryMutation();
-  // const [loading, setLoading] = useState(false);
   const isBusy = !device || device.isBusy;
   const { path, screens = [], configurationId, cardProgress } = device ?? {};
   const locations = screens.map(({ info }) => info && getScreenLocation(info));
   const isTaurus = Boolean(device?.taurus);
+  const ready = device?.taurus?.authenticated !== false;
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const showEthernet =
     device?.connected &&
@@ -61,7 +50,7 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
   const { isLoading, telemetry: cabinets = [] } =
     useSelector(state => selectNovastarTelemetry(state, path ?? '')) ?? {};
   useEffect(() => {
-    if (!active) return noop;
+    if (!active || !ready) return noop;
     setToolbar(
       <>
         <TelemetryToolbar
@@ -99,6 +88,7 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
     return () => setToolbar(null);
   }, [
     active,
+    ready,
     setToolbar,
     selectors,
     isLoading,
@@ -115,6 +105,17 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
     () => Object.entries(groupBy(cabinets, cabinet => cabinet.screen)),
     [cabinets],
   );
+  if (isTaurus) {
+    return active ? (
+      <TaurusTelemetry
+        screens={grouped}
+        selectors={selectors}
+        loading={isLoading}
+        ready={ready}
+        failed={request?.isError && request.originalArgs?.path === path}
+      />
+    ) : null;
+  }
   return (
     <Box
       sx={{
@@ -139,65 +140,33 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
               }, 1fr)`,
             }}
           >
-            {cabs.map(
-              ({
-                column,
-                row,
-                port,
-                card,
-                status,
-                working,
-                temperature,
-                voltage,
-                mcuVersion,
-                fpgaVersion,
-              }) => {
-                const info: Record<string, unknown> = {};
-                if (isTaurus) {
-                  // Taurus addresses cards from zero, while NovaLCT/NCP presents them from one.
-                  // Keep protocol indices in CabinetInfo and convert only the visible labels.
-                  info.P = port + 1;
-                  info.RC = card + 1;
-                  if (selectors.has(NovastarSelector.Temperature) && temperature != null)
-                    info.t = temperature;
-                  if (selectors.has(NovastarSelector.Voltage) && voltage != null)
-                    info.v = voltage * 1000;
-                  if (selectors.has(NovastarSelector.MCU_Version) && mcuVersion)
-                    info.MCU = mcuVersion;
-                  if (selectors.has(NovastarSelector.FPGA_Version) && fpgaVersion)
-                    info.FPGA = fpgaVersion;
-                }
-                if (status) {
-                  const { tempInfoInScanCard, voltageInfoInScanCard } = status;
-                  if (selectors.has(NovastarSelector.Temperature) && tempInfoInScanCard.IsValid)
-                    info.t = tempInfoInScanCard.Value;
-                  if (selectors.has(NovastarSelector.Voltage) && voltageInfoInScanCard.IsValid)
-                    info.v = voltageInfoInScanCard.Value * 1000;
-                  if (selectors.has(NovastarSelector.MCU_Version) && mcuVersion)
-                    info.MCU = mcuVersion;
-                  if (selectors.has(NovastarSelector.FPGA_Version) && fpgaVersion)
-                    info.FPGA = fpgaVersion;
-                }
-                const error = isTaurus
-                  ? working
-                    ? undefined
-                    : 'Принимающая карта не отвечает'
-                  : status || mcuVersion != null || fpgaVersion != null
-                    ? undefined
-                    : 'Timeout';
-                return (
-                  <div
-                    key={`${column}:${row}`}
-                    style={{
-                      gridColumn: column + 1,
-                      gridRow: row + 1,
-                    }}
-                  >
-                    <ModuleInfo x={column} y={row} info={info} error={error} />
-                  </div>
-                );
-              },
-            )}
+            {cabs.map(({ column, row, status, mcuVersion, fpgaVersion }) => {
+              const info: Record<string, unknown> = {};
+              if (status) {
+                const { tempInfoInScanCard, voltageInfoInScanCard } = status;
+                if (selectors.has(NovastarSelector.Temperature) && tempInfoInScanCard.IsValid)
+                  info.t = tempInfoInScanCard.Value;
+                if (selectors.has(NovastarSelector.Voltage) && voltageInfoInScanCard.IsValid)
+                  info.v = voltageInfoInScanCard.Value * 1000;
+                if (selectors.has(NovastarSelector.MCU_Version) && mcuVersion)
+                  info.MCU = mcuVersion;
+                if (selectors.has(NovastarSelector.FPGA_Version) && fpgaVersion)
+                  info.FPGA = fpgaVersion;
+              }
+              const error =
+                status || mcuVersion != null || fpgaVersion != null ? undefined : 'Timeout';
+              return (
+                <div
+                  key={`${column}:${row}`}
+                  style={{
+                    gridColumn: column + 1,
+                    gridRow: row + 1,
+                  }}
+                >
+                  <ModuleInfo x={column} y={row} info={info} error={error} />
+                </div>
+              );
+            })}
           </Box>
         </React.Fragment>
       ))}
