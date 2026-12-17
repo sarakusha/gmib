@@ -15,6 +15,7 @@ const mock = vi.hoisted(() => ({
   query: vi.fn(),
   inspectTopology: vi.fn(),
   applyTopology: vi.fn(),
+  exportTopology: vi.fn(),
   restore: vi.fn(),
   inspectCard: vi.fn(),
   applyCard: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('../api/classicConfiguration', () => ({
   readClassicConfigurationFile: mock.read,
   useGetClassicConfigurationQuery: mock.query,
   useInspectClassicTopologyMutation: () => [mock.inspectTopology],
+  useExportClassicTopologyMutation: () => [mock.exportTopology],
   useApplyClassicTopologyMutation: () => [mock.applyTopology],
   useRestoreClassicTopologyMutation: () => [mock.restore],
   useInspectClassicCardMutation: () => [mock.inspectCard],
@@ -207,7 +209,7 @@ describe('NovaStar Classic configuration', () => {
     expect(container.textContent).not.toContain(notice);
     expect(container.textContent).not.toContain(reason);
     expect(buttons('Применить SCR')).toHaveLength(0);
-    expect(buttons('Восстановить')).toHaveLength(0);
+    expect(buttons('Восстановить исходную схему')).toHaveLength(0);
     expect(container.textContent).toContain('Для записи и восстановления схемы обновите');
   });
 
@@ -230,7 +232,7 @@ describe('NovaStar Classic configuration', () => {
     expect(container.textContent?.match(/Доступна сохранённая схема/g)).toHaveLength(1);
     expect(container.textContent).toContain('Проверьте порты');
     expect(button('Применить SCR').disabled).toBe(true);
-    expect(button('Восстановить').disabled).toBe(true);
+    expect(button('Восстановить исходную схему').disabled).toBe(true);
     await choose('.rcfgx,.ncp', 'panel.rcfgx');
     const card = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
     await act(() => {
@@ -259,7 +261,7 @@ describe('NovaStar Classic configuration', () => {
     await choose('.rcfgx,.ncp', 'panel.ncp');
     expect(container.textContent).toContain('Профиль NCP');
     expect(button('Применить к картам').disabled).toBe(true);
-    expect(button('Восстановить').disabled).toBe(true);
+    expect(button('Восстановить исходную схему').disabled).toBe(true);
   });
 
   it('shows the error message returned by the host', async () => {
@@ -288,6 +290,30 @@ describe('NovaStar Classic configuration', () => {
     expect(mock.query).not.toHaveBeenCalled();
   });
 
+  it('saves the inspected current revision locally and previews the original before restore', async () => {
+    const saveClassicConfiguration = vi.fn().mockReturnValue(true);
+    vi.stubGlobal('dialogs', { saveClassicConfiguration });
+    mock.exportTopology.mockReturnValue(unwrap({ content: 'YWJj' }));
+    mock.query.mockReturnValue({
+      currentData: { ...state, backup: { layout: incoming, createdAt: Date.UTC(2026, 1, 1) } },
+    });
+    render();
+    await click('Конфигурация');
+    await click('Сохранить текущую в SCR');
+    expect(mock.exportTopology).toHaveBeenCalledWith({
+      ...address,
+      expectedRevision: state.revision,
+    });
+    expect(saveClassicConfiguration).toHaveBeenCalledWith('YWJj', 'scr');
+    await click('Восстановить исходную схему');
+    const dialog = button('Подтвердить').closest('[role="dialog"]');
+    expect(dialog?.textContent).toContain('Исходная схема от');
+    expect(dialog?.textContent).toContain('2026');
+    expect(dialog?.textContent).toContain('640×128');
+    await click('Отмена');
+    expect(mock.restore).not.toHaveBeenCalled();
+  });
+
   it('previews SCR and confirms both writing and restoring', async () => {
     render();
     await click('Конфигурация');
@@ -303,7 +329,7 @@ describe('NovaStar Classic configuration', () => {
       file: { filename: 'display.scr', content: 'dGVzdA==' },
       expectedRevision: state.revision,
     });
-    await click('Восстановить');
+    await click('Восстановить исходную схему');
     await click('Подтвердить');
     expect(mock.restore).toHaveBeenCalledWith({ ...address, expectedRevision: state.revision });
   });
@@ -357,7 +383,7 @@ describe('NovaStar Classic configuration', () => {
     mock.query.mockReturnValue({ currentData: { ...state, revision: newer }, refetch });
     render();
     expect(button('Применить SCR').disabled).toBe(false);
-    await click('Восстановить');
+    await click('Восстановить исходную схему');
     expect(buttons('Подтвердить')).toHaveLength(1);
     mock.query.mockReturnValue({ currentData: state, refetch });
     render();
@@ -376,7 +402,7 @@ describe('NovaStar Classic configuration', () => {
     await choose('.scr', 'display.scr');
     expect(container.textContent).toContain('640×128');
     expect(buttons('Применить SCR')).toHaveLength(0);
-    expect(buttons('Восстановить')).toHaveLength(0);
+    expect(buttons('Восстановить исходную схему')).toHaveLength(0);
   });
 
   it.each([

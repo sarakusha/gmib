@@ -8,6 +8,7 @@ export type FeatureName =
   | 'novastarTopologyRevision'
   | 'novastarCabinetLayout'
   | 'novastarRcfgxCompatibility'
+  | 'novastarTopologyBackup'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
   | 'playerEngine'
@@ -44,6 +45,7 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarTopologyRevision: '5.8.1',
   novastarCabinetLayout: '5.8.1',
   novastarRcfgxCompatibility: '5.8.1',
+  novastarTopologyBackup: '5.8.1',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
   playerEngine: '4.11.0',

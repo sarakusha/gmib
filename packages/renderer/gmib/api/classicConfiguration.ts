@@ -73,6 +73,11 @@ function request<Result>(operation: string) {
       };
     }
     if (
+      operation === 'export-topology' &&
+      !supportsFeature('novastarTopologyBackup', version, isRemoteSession)
+    )
+      return { error: { status: 404, data: 'Экспорт SCR недоступен на этом хосте' } };
+    if (
       operation === 'apply-card' &&
       body.file?.filename.toLowerCase().endsWith('.ncp') &&
       !supportsFeature('novastarNcpPreflight', version, isRemoteSession)
@@ -115,6 +120,9 @@ const classicApi = novastarApi
       inspectClassicTopology: build.mutation<ClassicTopologyInspection, WithFile>({
         queryFn: request<ClassicTopologyInspection>('inspect-topology'),
       }),
+      exportClassicTopology: build.mutation<{ content: string }, TopologyWrite>({
+        queryFn: request<{ content: string }>('export-topology'),
+      }),
       applyClassicTopology: build.mutation<ClassicTopologyState, WithFile & TopologyWrite>({
         queryFn: request<ClassicTopologyState>('apply-topology'),
         invalidatesTags: topologyTag,
@@ -135,6 +143,7 @@ const classicApi = novastarApi
 export const {
   useGetClassicConfigurationQuery,
   useInspectClassicTopologyMutation,
+  useExportClassicTopologyMutation,
   useApplyClassicTopologyMutation,
   useRestoreClassicTopologyMutation,
   useInspectClassicCardMutation,

@@ -27,6 +27,7 @@ import {
 } from '@novastar/screen';
 
 import localConfig from './localConfig';
+import { MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
 
 import type {
   ClassicCabinet,
@@ -203,7 +204,8 @@ function assertRevision(controller: ScreenConfigurator, config: ScrConfig, expec
 }
 
 function readBackup(value: string) {
-  const { scr, virtualModes, storedOnly } = JSON.parse(value) as {
+  const { scr, virtualModes, storedOnly, createdAt } = JSON.parse(value) as {
+    createdAt?: number;
     scr: string;
     virtualModes: LEDDisplayInfo['VirtualModeParams'][];
     storedOnly?: boolean;
@@ -211,6 +213,7 @@ function readBackup(value: string) {
   const topology = decodeScreenConfig(Buffer.from(scr, 'base64'));
   return {
     storedOnly,
+    createdAt,
     topology: {
       ...topology,
       screens: topology.screens.map((screen, index) =>
@@ -220,21 +223,26 @@ function readBackup(value: string) {
   };
 }
 
-function encodeBackup(current: ScrConfig, storedOnly: boolean): string {
-  const value = JSON.stringify({
-    scr: encodeScreenConfig(current).toString('base64'),
-    virtualModes: current.screens.map(screen => screen.VirtualModeParams),
-    storedOnly,
-  });
+function encodeCheckedScr(current: ScrConfig) {
+  const bytes = encodeScreenConfig(current);
   if (
     !isDeepStrictEqual(
       describeTopology(current.screens),
-      describeTopology(readBackup(value).topology.screens),
+      describeTopology(decodeScreenConfig(bytes).screens),
     )
   ) {
     throw new Error('Текущая топология не сохраняется в резервной копии SCR без изменений');
   }
-  return value;
+  return bytes;
+}
+
+function encodeBackup(current: ScrConfig, storedOnly: boolean): string {
+  return JSON.stringify({
+    scr: encodeCheckedScr(current).toString('base64'),
+    virtualModes: current.screens.map(screen => screen.VirtualModeParams),
+    storedOnly,
+    createdAt: Date.now(),
+  });
 }
 
 const archive = (screen: ScrConfig): OscfgConfig => ({
@@ -415,10 +423,25 @@ function topologyState(
   const current = summarize(config?.screens ?? controller.screens);
   const key = hardwareKey(controller);
   const backup = key && getBackups()[key];
+  let preview: ClassicTopologyState['backup'];
+  if (backup) {
+    try {
+      const { topology, createdAt } = readBackup(backup);
+      preview = { layout: summarize(topology.screens), createdAt };
+    } catch {
+      return {
+        current,
+        backupAvailable: false,
+        canWriteTopology: false,
+        warning: 'Не удалось прочитать резервную копию схемы.',
+      };
+    }
+  }
   return {
     current,
     revision: config && key ? topologyRevision(key, config, backup) : undefined,
     backupAvailable: Boolean(backup),
+    backup: preview,
     warning:
       warning ?? (!key ? 'Не удалось определить аппаратный идентификатор контроллера' : undefined),
     ...(config && key ? {} : { canWriteTopology: false }),
@@ -430,6 +453,19 @@ export async function readClassicTopology(
 ): Promise<ClassicTopologyState> {
   const { config, warning } = await readTopology(controller);
   return topologyState(controller, config, warning);
+}
+
+export async function exportClassicTopology(
+  controller: TopologyController,
+  expectedRevision: string,
+) {
+  const { config, warning } = await readTopology(controller);
+  if (!config) throw new Error(warning);
+  assertRevision(controller, config, expectedRevision);
+  const bytes = encodeCheckedScr(config);
+  if (bytes.length > MAX_CLASSIC_FILE_BYTES)
+    throw new RangeError('Размер SCR превышает допустимый');
+  return { content: bytes.toString('base64') };
 }
 
 export async function inspectClassicTopology(

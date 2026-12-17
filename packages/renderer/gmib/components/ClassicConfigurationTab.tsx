@@ -1,6 +1,7 @@
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import RestoreIcon from '@mui/icons-material/Restore';
 import SaveAltIcon from '@mui/icons-material/SaveAlt';
+import SaveAsIcon from '@mui/icons-material/SaveAs';
 import {
   Alert,
   Box,
@@ -33,6 +34,7 @@ import {
   readClassicConfigurationFile,
   useApplyClassicCardMutation,
   useApplyClassicTopologyMutation,
+  useExportClassicTopologyMutation,
   useGetClassicConfigurationQuery,
   useInspectClassicCardMutation,
   useInspectClassicTopologyMutation,
@@ -157,12 +159,13 @@ type Confirmation = 'topology' | 'restore' | 'card';
 type FileKind = 'topology' | 'card';
 const confirmationTitles = {
   topology: 'Записать топологию SCR?',
-  restore: 'Восстановить предыдущую топологию?',
+  restore: 'Восстановить исходную схему?',
   card: 'Применить конфигурацию приёмных карт?',
 };
 
 const operationTitles = {
   inspectTopology: 'Проверка файла SCR',
+  exportTopology: 'Чтение схемы для сохранения',
   inspectCard: 'Проверка файла приёмных карт',
   topology: 'Запись топологии SCR',
   restore: 'Восстановление топологии',
@@ -193,6 +196,7 @@ const ClassicConfigurationTab: React.FC<{
   });
   const [inspectTopology] = useInspectClassicTopologyMutation();
   const [applyTopology] = useApplyClassicTopologyMutation();
+  const [exportTopology] = useExportClassicTopologyMutation();
   const [restoreTopology] = useRestoreClassicTopologyMutation();
   const [inspectCard] = useInspectClassicCardMutation();
   const [applyCard] = useApplyClassicCardMutation();
@@ -257,6 +261,7 @@ const ClassicConfigurationTab: React.FC<{
     hasTopology &&
     state?.canWriteTopology !== false &&
     Boolean(state?.revision);
+  const supportsBackup = supportsFeature('novastarTopologyBackup', version, isRemoteSession);
   const canConfirm = {
     topology:
       writable &&
@@ -347,6 +352,32 @@ const ClassicConfigurationTab: React.FC<{
     }
   };
 
+  const saveTopology = async () => {
+    if (busy || locked.current || !state?.revision || !supportsBackup) return;
+    const request = ++generation.current;
+    locked.current = true;
+    setError(undefined);
+    setOperation('exportTopology');
+    try {
+      const { content } = await exportTopology({
+        ...address,
+        expectedRevision: state.revision,
+      }).unwrap();
+      if (request === generation.current && window.dialogs.saveClassicConfiguration(content, 'scr'))
+        enqueueSnackbar('Схема сохранена в SCR', { variant: 'success' });
+    } catch (reason) {
+      if (request === generation.current) {
+        setError(errorMessage(reason));
+        void refetch();
+      }
+    } finally {
+      if (request === generation.current) {
+        locked.current = false;
+        setOperation(undefined);
+      }
+    }
+  };
+
   const confirmOperation = async () => {
     if (busy || locked.current || !confirmation || !canConfirm[confirmation]) return;
     const request = ++generation.current;
@@ -384,7 +415,7 @@ const ClassicConfigurationTab: React.FC<{
       } else if (confirmation === 'restore' && state?.backupAvailable && state.revision) {
         await restoreTopology({ ...address, expectedRevision: state.revision }).unwrap();
         if (request === generation.current) {
-          enqueueSnackbar('Предыдущая топология восстановлена', { variant: 'success' });
+          enqueueSnackbar('Исходная схема восстановлена', { variant: 'success' });
           setTopology(undefined);
           setTopologyFilename('');
           setSelectedTargets([]);
@@ -425,7 +456,8 @@ const ClassicConfigurationTab: React.FC<{
   }
   const confirmationText = {
     topology: 'Топология из SCR будет записана, сохранена и проверена на контроллере.',
-    restore: 'Топология из резервной копии будет записана и сохранена на контроллере.',
+    restore:
+      'GMIB восстановит схему, сохранённую перед первой заменой. Параметры приёмных карт из RCFGX и NCP останутся без изменений.',
     card: `Выбрано карт: ${targets.length}. ${cardConfirmationText}`,
   };
   const toggleTarget = (key: string, checked: boolean) =>
@@ -528,13 +560,28 @@ const ClassicConfigurationTab: React.FC<{
             Для записи и восстановления схемы обновите удалённый GMIB до 5.8.1 или новее.
           </Alert>
         ) : (
-          <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+          <Stack
+            direction="row"
+            spacing={1}
+            useFlexGap
+            sx={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}
+          >
+            {supportsBackup && (
+              <Button
+                startIcon={<SaveAsIcon />}
+                disabled={busy || !writable}
+                onClick={() => void saveTopology()}
+                sx={{ mr: 'auto' }}
+              >
+                Сохранить текущую в SCR
+              </Button>
+            )}
             <Button
               startIcon={<RestoreIcon />}
               disabled={busy || !canConfirm.restore}
               onClick={() => setConfirmation('restore')}
             >
-              Восстановить
+              Восстановить исходную схему
             </Button>
             <Button
               variant="contained"
@@ -665,6 +712,8 @@ const ClassicConfigurationTab: React.FC<{
 
       <Dialog
         open={Boolean(confirmation)}
+        maxWidth={confirmation === 'restore' ? 'md' : 'sm'}
+        fullWidth={confirmation === 'restore'}
         onClose={() => setConfirmation(undefined)}
         aria-labelledby={titleId}
       >
@@ -682,6 +731,23 @@ const ClassicConfigurationTab: React.FC<{
                 </Alert>
               )}
               <DialogContentText>{confirmationText[confirmation]}</DialogContentText>
+              {confirmation === 'restore' && supportsBackup && state?.backup && (
+                <Stack spacing={2} sx={{ mt: 2 }}>
+                  <TopologyTable
+                    title={
+                      state.backup.createdAt
+                        ? `Исходная схема от ${new Date(state.backup.createdAt).toLocaleString('ru-RU')}`
+                        : 'Исходная схема (дата неизвестна)'
+                    }
+                    topology={state.backup.layout}
+                  />
+                  <ClassicTopologyPreview
+                    current={state.current}
+                    target={state.backup.layout}
+                    targetTitle="Исходная схема"
+                  />
+                </Stack>
+              )}
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setConfirmation(undefined)}>Отмена</Button>

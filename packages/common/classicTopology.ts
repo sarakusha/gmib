@@ -27,6 +27,7 @@ export type ClassicTopologyState = {
   /** Opaque identifier of the read layout and its available rollback, since 5.8.1. */
   revision?: string;
   backupAvailable: boolean;
+  backup?: { createdAt?: number; layout: ClassicTopologySummary };
   warning?: string;
   canWriteTopology?: boolean;
 };

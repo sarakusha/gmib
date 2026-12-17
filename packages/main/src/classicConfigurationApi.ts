@@ -11,6 +11,7 @@ import {
 import {
   applyClassicTopology,
   ClassicTopologyChangedError,
+  exportClassicTopology,
   inspectClassicTopology,
   readClassicTopology,
   restoreClassicTopology,
@@ -78,6 +79,8 @@ api.post('/:operation', async (req, res) => {
         switch (operation) {
           case 'read':
             return readClassicTopology(controller);
+          case 'export-topology':
+            return exportClassicTopology(controller, requireRevision(expectedRevision));
           case 'restore-topology':
             return restoreClassicTopology(
               controller,
@@ -134,14 +137,12 @@ api.post('/:operation', async (req, res) => {
   } catch (error) {
     let status = 502;
     if (error instanceof RcfgxCompatibilityError) {
-      res
-        .status(409)
-        .json({
-          code: 'rcfgx_compatibility',
-          message: error.message,
-          warnings: error.warnings,
-          confirmation: error.confirmation,
-        });
+      res.status(409).json({
+        code: 'rcfgx_compatibility',
+        message: error.message,
+        warnings: error.warnings,
+        confirmation: error.confirmation,
+      });
       return;
     }
     if (error instanceof ClassicTopologyChangedError) {

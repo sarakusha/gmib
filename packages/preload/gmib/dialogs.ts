@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'fs';
 import { setActivateDialogOpen, setRemoteDialogOpen } from '/@renderer/store/currentSlice';
 import { setExternalMibs, updateExternalMibs } from '/@renderer/store/mibsSlice';
 import type { ExternalMibInfo } from '/@common/externalMib';
+import { MAX_CLASSIC_BASE64_LENGTH, MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
 
 import ipcDispatch from '../common/ipcDispatch';
 
@@ -17,6 +18,28 @@ export const showErrorBox: Dialog['showErrorBox'] = (title, content): void => {
 
 export const showSaveDialogSync = (options: SaveDialogSyncOptions): string | undefined =>
   (ipcRenderer.sendSync('showSaveDialogSync', options) as string | undefined) ?? undefined;
+
+export function saveClassicConfiguration(content: string, extension: 'scr'): boolean {
+  if (
+    extension !== 'scr' ||
+    typeof content !== 'string' ||
+    !content ||
+    content.length > MAX_CLASSIC_BASE64_LENGTH
+  )
+    throw new Error('Недопустимый файл конфигурации');
+  const bytes = Buffer.from(content, 'base64');
+  if (bytes.length > MAX_CLASSIC_FILE_BYTES || bytes.toString('base64') !== content)
+    throw new Error('Некорректные данные конфигурации');
+  const path = showSaveDialogSync({
+    title: 'Сохранить конфигурацию NovaStar',
+    defaultPath: `NovaStar-${new Date().toISOString().slice(0, 10)}.${extension}`,
+    filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+  });
+  if (!path) return false;
+  if (!path.toLowerCase().endsWith(`.${extension}`)) throw new Error(`Укажите файл .${extension}`);
+  writeFileSync(path, bytes);
+  return true;
+}
 
 type SaveOpts = Pick<SaveDialogSyncOptions, 'title' | 'defaultPath'> & {
   data: Record<string, unknown>;

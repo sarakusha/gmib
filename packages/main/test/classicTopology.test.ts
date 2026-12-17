@@ -17,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyClassicTopology,
   ClassicTopologyChangedError,
+  exportClassicTopology,
   inspectClassicTopology,
   readClassicTopology,
   restoreClassicTopology,
@@ -407,6 +408,42 @@ describe('classic SCR topology', () => {
     expect(device.restoreOscfg).toHaveBeenCalledOnce();
     expect(store.set).toHaveBeenCalledOnce();
     expect((await readClassicTopology(controller)).backupAvailable).toBe(true);
+  });
+
+  it('exports the current SCR without changing the saved rollback or writing to the device', async () => {
+    const { controller, device } = setup();
+    const before = await currentRevision(controller);
+    const state = await applyClassicTopology(
+      controller,
+      fixtureWithNewPort(),
+      'changed.scr',
+      before,
+    );
+    expect(state.backup?.layout.screens[0].ports).toEqual([0, 1, 2]);
+    expect(state.backup?.createdAt).toEqual(expect.any(Number));
+    const file = await exportClassicTopology(controller, state.revision!);
+    const preview = await inspectClassicTopology(
+      controller,
+      Buffer.from(file.content, 'base64'),
+      'export.scr',
+    );
+    expect(preview.target).toEqual(state.current);
+    await expect(exportClassicTopology(controller, before)).rejects.toThrow(
+      ClassicTopologyChangedError,
+    );
+    expect(store.set).toHaveBeenCalledOnce();
+    expect(device.restoreOscfg).toHaveBeenCalledOnce();
+    const backups = store.get();
+    const [key] = Object.keys(backups);
+    const legacy = JSON.parse(backups[key]);
+    delete legacy.createdAt;
+    backups[key] = JSON.stringify(legacy);
+    const old = await readClassicTopology(controller);
+    expect(old.backup?.createdAt).toBeUndefined();
+    expect(old.backup?.layout).toEqual(state.backup?.layout);
+    await expect(restoreClassicTopology(controller, old.revision!)).resolves.toMatchObject({
+      backupAvailable: false,
+    });
   });
 
   it('saves the original before writing, keeps it on another apply, and restores it', async () => {
