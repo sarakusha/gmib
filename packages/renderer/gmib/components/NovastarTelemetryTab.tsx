@@ -6,10 +6,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useCancelTelemetryMutation, useStartTelemetryMutation } from '../api/novastar';
 import { useToolbar } from '../providers/ToolbarProvider';
 import { useSelector } from '../store';
-import { selectCurrentTab, selectNovastarTelemetry } from '../store/selectors';
+import {
+  selectCurrentTab,
+  selectNovastarTelemetry,
+  selectSessionVersion,
+} from '../store/selectors';
 
+import { supportsFeature } from '/@common/capabilities';
 import { noop, NovastarSelector } from '/@common/helpers';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
+import ClassicEthernetDiagnostics from './ClassicEthernetDiagnostics';
 import ModuleInfo from './ModuleInfo';
 import TelemetryToolbar from './TelemetryToolbar';
 
@@ -44,6 +51,7 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
   const { path, screens = [] } = device ?? {};
   const locations = screens.map(({ info }) => info && getScreenLocation(info));
   const isTaurus = Boolean(device?.taurus);
+  const version = useSelector(selectSessionVersion) ?? remoteVersion;
 
   const { isLoading, telemetry: cabinets = [] } =
     useSelector(state => selectNovastarTelemetry(state, path ?? '')) ?? {};
@@ -91,6 +99,20 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
         display: active ? 'inline-block' : 'none',
       }}
     >
+      {active &&
+        device?.connected &&
+        !isTaurus &&
+        device.configurationId &&
+        screens.length > 0 &&
+        supportsFeature('novastarEthernetDiagnostics', version, isRemoteSession) && (
+          <ClassicEthernetDiagnostics
+            key={JSON.stringify([device.path, device.configurationId])}
+            path={device.path}
+            connectionId={device.configurationId}
+            busy={isBusy || isLoading}
+            progress={device.cardProgress}
+          />
+        )}
       {grouped.map(([screen, cabs], index) => (
         <React.Fragment key={screen}>
           <Typography

@@ -11,7 +11,7 @@ overrides:
 
 patchedDependencies:
   '@nibus/service@6.1.1': 7acb146e52b45b6e7a2e75b47511b972408ebcad0a1db89ec68de8ec61d5f795
-  '@novastar/screen@3.0.0': 998a1db0b7905381dde5c922c4548456fc3a6e6deec0ae45346d099cd9c4ddcb
+  '@novastar/screen@3.0.0': 8f30a83102c3d6f18395ed7cedae461b330b24173a39cc9ca46c90e1c75a7371
   bonjour-service@1.4.4: 51b83af7fd74c8e4ef17cb25b0a16b6957fdd7071a203e88a0a6ac9f46b6200f
 
 importers:
@@ -53,7 +53,7 @@ importers:
         version: 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/screen':
         specifier: 3.0.0
-        version: 3.0.0(patch_hash=998a1db0b7905381dde5c922c4548456fc3a6e6deec0ae45346d099cd9c4ddcb)(debug@4.4.3)(iconv-lite@0.6.3)
+        version: 3.0.0(patch_hash=8f30a83102c3d6f18395ed7cedae461b330b24173a39cc9ca46c90e1c75a7371)(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/serial':
         specifier: 3.0.0
         version: 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
@@ -6977,7 +6977,7 @@ snapshots:
       - buffer
       - iconv-lite
 
-  '@novastar/screen@3.0.0(patch_hash=998a1db0b7905381dde5c922c4548456fc3a6e6deec0ae45346d099cd9c4ddcb)(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/screen@3.0.0(patch_hash=8f30a83102c3d6f18395ed7cedae461b330b24173a39cc9ca46c90e1c75a7371)(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
       '@novastar/codec': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/native': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)

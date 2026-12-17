@@ -5,10 +5,12 @@ import { MAX_CLASSIC_BASE64_LENGTH, MAX_CLASSIC_FILE_BYTES } from '/@common/clas
 import master, { ScreenWriteTargetError } from './MasterBrowser';
 import {
   applyClassicReceivingCard,
+  diagnoseClassicEthernet,
   exportClassicCardBackup,
   inspectClassicReceivingCard,
   RcfgxCompatibilityError,
   saveAppliedClassicCards,
+  startClassicEthernetMeasurement,
 } from './classicReceivingCard';
 import {
   applyClassicTopology,
@@ -65,6 +67,7 @@ api.post('/:operation', async (req, res) => {
     cabinetIndex,
     persist,
     confirmEmbeddedFlash,
+    confirmReset,
     expectedRevision,
     compatibilityConfirmation,
     saveToken,
@@ -80,6 +83,25 @@ api.post('/:operation', async (req, res) => {
       connectionId,
       async (controller, assertCurrent, onProgress) => {
         switch (operation) {
+          case 'diagnose-ethernet':
+            return diagnoseClassicEthernet(
+              controller,
+              () => {
+                assertCurrent();
+                if (res.destroyed) throw new Error('Проверка отменена');
+              },
+              onProgress,
+            );
+          case 'start-ethernet':
+            if (confirmReset !== true || !Array.isArray(targets))
+              throw new TypeError('Подтвердите сброс счётчиков выбранных карт');
+            return startClassicEthernetMeasurement(
+              controller,
+              requireRevision(expectedRevision),
+              targets,
+              assertCurrent,
+              onProgress,
+            );
           case 'read':
             return readClassicTopology(controller);
           case 'export-topology':

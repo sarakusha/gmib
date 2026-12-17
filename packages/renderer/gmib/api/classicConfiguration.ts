@@ -6,6 +6,7 @@ import {
   MAX_CLASSIC_FILE_BYTES,
 } from '/@common/classicConfiguration';
 import type { ClassicTopologyInspection, ClassicTopologyState } from '/@common/classicTopology';
+import type { ClassicEthernetReport } from '/@common/classicEthernet';
 import type {
   ClassicCardApplyResult,
   ClassicCardInspection,
@@ -62,6 +63,11 @@ function request<Result>(operation: string) {
     if (!supportsFeature('novastarConfiguration', version, isRemoteSession)) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
     }
+    if (
+      (operation === 'diagnose-ethernet' || operation === 'start-ethernet') &&
+      !supportsFeature('novastarEthernetDiagnostics', version, isRemoteSession)
+    )
+      return { error: { status: 404, data: 'Диагностика Ethernet недоступна на этом хосте' } };
     if (
       (operation === 'export-cards' || body.file?.filename.toLowerCase().endsWith('.oscfg')) &&
       !supportsFeature('novastarCardBackup', version, isRemoteSession)
@@ -126,6 +132,15 @@ const classicApi = novastarApi
   .enhanceEndpoints({ addTagTypes: ['ClassicTopology'] })
   .injectEndpoints({
     endpoints: build => ({
+      diagnoseClassicEthernet: build.mutation<ClassicEthernetReport, ClassicConfigurationDevice>({
+        queryFn: request<ClassicEthernetReport>('diagnose-ethernet'),
+      }),
+      startClassicEthernet: build.mutation<
+        { started: number },
+        TopologyWrite & { targets: ClassicCardTarget[]; confirmReset: true }
+      >({
+        queryFn: request<{ started: number }>('start-ethernet'),
+      }),
       getClassicConfiguration: build.query<ClassicTopologyState, ClassicConfigurationDevice>({
         queryFn: request<ClassicTopologyState>('read'),
         providesTags: topologyTag,
@@ -163,6 +178,8 @@ const classicApi = novastarApi
   });
 
 export const {
+  useDiagnoseClassicEthernetMutation,
+  useStartClassicEthernetMutation,
   useGetClassicConfigurationQuery,
   useInspectClassicTopologyMutation,
   useExportClassicTopologyMutation,

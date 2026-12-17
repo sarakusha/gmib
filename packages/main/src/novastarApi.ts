@@ -345,8 +345,15 @@ api.post('/telemetry/start', (req, res) => {
   if (!telemetry) {
     res.sendStatus(404);
   } else {
-    void telemetry.start({ selectors: new Set(selectors) });
-    res.end();
+    try {
+      void telemetry.start({ selectors: new Set(selectors) }).catch(error => {
+        console.error('NovaStar telemetry failed', error);
+      });
+      res.end();
+    } catch (error) {
+      if (!(error instanceof ScreenWriteTargetError)) throw error;
+      res.status(error.status).json({ message: error.message });
+    }
   }
 });
 

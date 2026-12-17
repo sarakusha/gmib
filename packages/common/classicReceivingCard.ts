@@ -5,6 +5,9 @@ export interface ClassicCardTarget {
   receivingCard: number;
 }
 
+export const classicCardKey = ({ sender, port, receivingCard }: ClassicCardTarget) =>
+  `${sender}/${port}/${receivingCard}`;
+
 export interface ClassicCardFlashOperation {
   kind: 'store' | 'erase';
   register: string;

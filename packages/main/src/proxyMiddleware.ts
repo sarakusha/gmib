@@ -403,11 +403,15 @@ const middleware = express.Router();
 middleware.use('/novastar', async (req, res, next) => {
   await ready.promise;
   if (masterProxy) {
-    const feature = req.path.startsWith('/configuration/')
-      ? 'novastarConfiguration'
-      : req.method === 'PUT' && req.path === '/mapping'
-        ? 'novastarMapping'
-        : undefined;
+    const feature = ['/configuration/diagnose-ethernet', '/configuration/start-ethernet'].includes(
+      req.path,
+    )
+      ? 'novastarEthernetDiagnostics'
+      : req.path.startsWith('/configuration/')
+        ? 'novastarConfiguration'
+        : req.method === 'PUT' && req.path === '/mapping'
+          ? 'novastarMapping'
+          : undefined;
     if (feature && !supportsFeature(feature, masterProxy.version, true)) {
       res.sendStatus(404);
       return;

@@ -148,6 +148,8 @@ class SafeScreenConfigurator extends ScreenConfigurator {
 
   configurationBusy = false;
 
+  telemetryBusy = false;
+
   sendClassicNcp = this.queue(
     (cabinet: NcpCabinetConfig, target: NcpTarget, options?: NcpSendOptions) =>
       sendNcpCabinetConfig(this.session, cabinet, target, options),
@@ -174,7 +176,7 @@ class SafeScreenConfigurator extends ScreenConfigurator {
   }
 
   get isBusy() {
-    return this.#isBusy > 0 || this.configurationBusy;
+    return this.#isBusy > 0 || this.configurationBusy || this.telemetryBusy;
   }
 
   timeout: NodeJS.Timeout | undefined;
@@ -257,7 +259,13 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       : new TaurusTelemetryLoader(taurusClient as TaurusClient);
     return {
       start: options => {
+        if (controller) {
+          if (controller.isBusy || controller.mappingRequest)
+            throw new ScreenWriteTargetError(409, 'Контроллер занят');
+          controller.telemetryBusy = true;
+        }
         const cabinetHandler = (info: CabinetInfo): void => {
+          if (controller && this.novastarControls.get(address) !== controller) return;
           this.emit('cabinet', address, info);
         };
         loader.on('cabinet', cabinetHandler);
@@ -265,8 +273,17 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         this.emit('telemetry', address, 'started');
         return loader.run(options).finally(() => {
           loader.off('cabinet', cabinetHandler);
+          if (controller) {
+            controller.telemetryBusy = false;
+            const current = this.novastarControls.get(address);
+            if (current !== controller) {
+              // Finish the old poll unless its replacement already started one.
+              if (!current?.telemetryBusy) this.emit('telemetry', address, 'finished');
+              return;
+            }
+          }
           this.emit('telemetry', address, 'finished');
-          this.emit('change', address, { isBusy: false });
+          this.emit('change', address, { isBusy: controller?.isBusy ?? false });
         });
       },
       cancel: () => loader.cancel(),

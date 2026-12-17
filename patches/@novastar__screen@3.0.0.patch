@@ -1,8 +1,17 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cdb5117bc0 100644
+index 705db7a092207204143942a179ffbaba28a66737..8d9c580272a7f471cf7d9d9830696e1b86ce64b6 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -1258,7 +1258,7 @@ function gammaRange(main) {
+@@ -91,6 +91,8 @@ let _novastar_native_SubpixelLightPointLayout = require("@novastar/native/Subpix
+ let _novastar_native_SubpixelLightPointMode = require("@novastar/native/SubpixelLightPointMode");
+ let _novastar_native_ScanBoardConnectType = require("@novastar/native/ScanBoardConnectType");
+ require("@novastar/native/api/ReadAllStatus");
++require("@novastar/native/api/ReadBitErrorRateData");
++require("@novastar/native/api/WriteBitErrorRateClearData");
+ require("@novastar/native/api/ReadControllerModelId");
+ require("@novastar/native/api/ReadScanerCountOfSenderCard");
+ require("@novastar/native/api/WriteSenderCardToGetScanerCount");
+@@ -1258,7 +1260,7 @@ function gammaRange(main) {
  		default: return [_novastar_native_AddressMapping.default.Scanner8BitVideoSource24BitGammaAddr, 4096];
  	}
  }
@@ -11,7 +20,7 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  function* formatPainterRanges(capabilities, main) {
  	const points = main.readUInt16LE(29);
  	const extendedPoints = (capabilities[56] & 1) !== 0 && points > 512;
-@@ -1280,8 +1280,8 @@ function* formatPainterRanges(capabilities, main) {
+@@ -1280,8 +1282,8 @@ function* formatPainterRanges(capabilities, main) {
  	for (const base of [_novastar_native_AddressMapping.default.Scanner_MutiChipRamAAddr, _novastar_native_AddressMapping.default.Scanner_MutiChipRamBAddr]) for (let page = 3; page >= 0; page -= 1) yield [base + page * pageSize, pageSize];
  	if (frequency21) yield [_novastar_native_AddressMapping.default.Frequency21RAM10Addr, 1024];
  	yield [_novastar_native_AddressMapping.default.Scanner_MutiChipRamCAddr, frequency21 ? 128 : 256];
@@ -22,7 +31,7 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  	yield [_novastar_native_AddressMapping.default.Scanner_MutiChipRamDAddr, 256];
  	yield [_novastar_native_AddressMapping.default.WriteConfigRegisterAddrFor2200 + 1024, 1024];
  	yield [_novastar_native_AddressMapping.default.WriteConfigRegisterAddrFor2200, 1024];
-@@ -2319,6 +2319,35 @@ async function readRegister(session, target, address, length) {
+@@ -2319,6 +2321,35 @@ async function readRegister(session, target, address, length) {
  	}
  	return bytes;
  }
@@ -58,7 +67,7 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  /** Internal RCFGX capability probe shared by Format Painter capture and targeted verification. */
  async function readRcfgxCapabilities(session, target) {
  	const capabilities = await readRegister(session, target, _novastar_native_AddressMapping.default.ScanCardFunctionAddr, 512);
-@@ -2329,7 +2358,8 @@ async function readRcfgxCapabilities(session, target) {
+@@ -2329,7 +2360,8 @@ async function readRcfgxCapabilities(session, target) {
  * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
  * The irregular point table comes from the running card. Optional block failures are reported in
  * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
@@ -68,7 +77,7 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  */
  async function readReceivingCardRegisters(session, target) {
  	const selected = { ...target };
-@@ -2369,12 +2399,20 @@ async function readReceivingCardRegisters(session, target) {
+@@ -2369,12 +2401,20 @@ async function readReceivingCardRegisters(session, target) {
  		for (let page = 1; page <= 3; page += 1) registers.delete(_novastar_native_AddressMapping.default.Scanner_MutiChipRamBAddr + page * 256);
  	}
  	if (pointLength) await read(_novastar_native_AddressMapping.default.ScanBoardRunLineTableAddr, pointLength);
@@ -90,7 +99,7 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  	const record = (address, value, delay = 0) => ({
  		address,
  		data: Buffer.from([value]),
-@@ -2384,7 +2422,7 @@ function readbackBinary(registers) {
+@@ -2384,7 +2424,7 @@ function readbackBinary(registers) {
  	const beforeGamma = registers.has(_novastar_native_AddressMappingScanner.default.ExtendLoadParameterAddr) ? _novastar_native_AddressMappingScanner.default.ExtendLoadParameterAddr : _novastar_native_AddressMapping.default.Module_RemoveChipChannelAddr;
  	const frequencyMode = record(_novastar_native_AddressMapping.default.RecaculateFreParameterAddr, 3);
  	for (const [address, bytes] of registers) {
@@ -99,7 +108,7 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  		const data = Buffer.from(bytes);
  		if (address === _novastar_native_AddressMappingScanner.default.Scanner_ParamAddr) data[469] = 0;
  		result.push({
-@@ -2415,7 +2453,8 @@ async function readCabinetProperty(block) {
+@@ -2415,7 +2455,8 @@ async function readCabinetProperty(block) {
  * properties. Check observed to distinguish those fields from native XML defaults in property.
  * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
  * to inspect those raw captures. Takes no flash action and does not change any card registers.
@@ -109,7 +118,7 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  */
  async function readReceivingCardConfig(session, target) {
  	const capture = await readReceivingCardRegisters(session, target);
-@@ -2437,7 +2476,7 @@ async function readReceivingCardConfig(session, target) {
+@@ -2437,7 +2478,7 @@ async function readReceivingCardConfig(session, target) {
  		}
  		observed.IrCabinetProp = cabinet;
  	}
@@ -118,7 +127,122 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  }
  /**
  * Request SPI flash storage of the currently active parameters on exactly one receiving card.
-@@ -5497,7 +5536,8 @@ var ScreenConfigurator = class {
+@@ -4333,6 +4374,54 @@ function readProbe(reply, expectedBytes, decode) {
+ 		value: decode(reply.data)
+ 	};
+ }
++const validBitErrorMarker = 5;
++function readBitErrors(reply) {
++	const result = readProbe(reply, _novastar_native_AddressMapping.default.BitErrorRateOccupancy, (data) => data);
++	if (result.outcome !== "ok") return result;
++	const { value: data } = result;
++	if (data[0] !== validBitErrorMarker) return {
++		outcome: "unavailable",
++		marker: data[0]
++	};
++	return {
++		outcome: "ok",
++		value: data.readUInt16LE(1)
++	};
++}
++/**
++* Read one zero-based physical receiver's status without probing the sender or loading a layout.
++* Set bitErrors to also read its Ethernet counter after a successful status probe. A missing or
++* invalid counter does not invalidate telemetry. Neither read starts or clears a measurement.
++* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus, ReadBitErrorRateData and ParseBitErrorRateData
++* @see Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.ReadErrorBitNum
++*/
++async function diagnoseReceivingCard(session, target, { bitErrors = false } = {}) {
++	const selected = { ...target };
++	assertReceivingCardTarget(selected);
++	const { sender, port, receivingCard } = selected;
++	const status = readProbe(await session.tryReadAllStatus(sender, port, receivingCard), _novastar_native_AddressMapping.default.Scanner_AllMonitorDataOccupancy, (data) => new HWStatus(data).toJSON());
++	if (!bitErrors || status.outcome !== "ok") return {
++		target: selected,
++		status
++	};
++	return {
++		target: selected,
++		status,
++		bitErrors: readBitErrors(await session.tryReadBitErrorRateData(sender, port, receivingCard))
++	};
++}
++/**
++* Clear the accumulated Ethernet error count and start measuring on ONE zero-based receiver.
++* Sends one addressed command and waits for its ACK. A timeout does not imply the counter was
++* preserved. Read back with diagnoseReceivingCard(session, target, { bitErrors: true }) to check availability.
++* Unlike the NovaLCT dialog, diagnostics never broadcast this command or reset on saturation.
++* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable and ReadErrorInfo
++* @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.WriteBitErrorRateClearData
++*/
++async function startBitErrorMeasurement(session, target) {
++	assertReceivingCardTarget(target);
++	await session.WriteBitErrorRateClearData(target.sender, target.port, target.receivingCard, false);
++}
+ const countTriggerCardIndex = 255;
+ const countReady = 2;
+ const countEndMarker = 255;
+@@ -4395,10 +4484,11 @@ async function diagnoseReceiverCounts(session, sender, mode) {
+ * Timeout, negative ACK and invalid payload length are reported per probe. Transport failures
+ * such as a closed connection reject the operation. Only receiverCounts: 'refresh' writes, to
+ * start a volatile measurement on an addressed sender. Counts carry no cabinet mapping.
+-* @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus
++* Set bitErrors to read Ethernet error counters on responding cards, without clearing them.
++* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+ * @see NovaLCT.exe — Nova.GigabitController.FormMain.WriteSenderCardToGetScanerCount, ReadScanerCountOfSenderCard, RequestComplete2
+ */
+-async function diagnoseScreen(session, { senders = [], receivingCards = [], receiverCounts } = {}) {
++async function diagnoseScreen(session, { senders = [], receivingCards = [], receiverCounts, bitErrors } = {}) {
+ 	if (receiverCounts !== void 0 && receiverCounts !== "read" && receiverCounts !== "refresh") throw new TypeError("Invalid receiver count mode");
+ 	const targets = /* @__PURE__ */ new Map();
+ 	for (const sender of senders) {
+@@ -4424,13 +4514,7 @@ async function diagnoseScreen(session, { senders = [], receivingCards = [], rece
+ 	for (const [sender, cards] of targets) {
+ 		const controller = readProbe(await session.tryReadControllerModelId(sender), _novastar_native_AddressMapping.default.ControllerModelIdOccupancy, (data) => ({ modelId: data.readUInt16LE() }));
+ 		const cardResults = [];
+-		for (const target of cards.values()) {
+-			const status = readProbe(await session.tryReadAllStatus(sender, target.port, target.receivingCard), _novastar_native_AddressMapping.default.Scanner_AllMonitorDataOccupancy, (data) => new HWStatus(data).toJSON());
+-			cardResults.push({
+-				target,
+-				status
+-			});
+-		}
++		for (const target of cards.values()) cardResults.push(await diagnoseReceivingCard(session, target, { bitErrors }));
+ 		const entry = {
+ 			sender,
+ 			controller,
+@@ -5383,10 +5467,29 @@ var ScreenConfigurator = class {
+ 	*/
+ 	setMapping = this.queue((enabled) => setMapping(this.session, enabled));
+ 	/**
++	* Read status for one zero-based receiver. Set bitErrors to include its Ethernet counter.
++	* Does not load the layout, probe the sender or clear the counter.
++	* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus and ParseBitErrorRateData
++	*/
++	diagnoseReceivingCard(target, options = {}) {
++		return this.#diagnoseCard({ ...target }, { ...options });
++	}
++	#diagnoseCard = this.queue((target, options) => diagnoseReceivingCard(this.session, target, options));
++	/**
++	* Reset one zero-based receiver's Ethernet error counter and start measuring. Waits for the
++	* addressed acknowledgement. Read the counter separately to check whether it is available.
++	* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable
++	*/
++	startBitErrorMeasurement(target) {
++		return this.#startMeasurement({ ...target });
++	}
++	#startMeasurement = this.queue((target) => startBitErrorMeasurement(this.session, target));
++	/**
+ 	* Probe the loaded senders and expected receiving cards, or sender 0 before discovery.
+ 	* Explicit targets work without loading a topology. Only receiverCounts: 'refresh' starts a
+ 	* measurement on the sender. Each physical address has its own outcome in the returned report.
+-	* @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId and ReadAllStatus
++	* Set bitErrors to include counters on responding receivers. The counters are never reset.
++	* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+ 	*/
+ 	diagnoseScreen(options = {}) {
+ 		return this.#diagnose(cloneConfigValue(options));
+@@ -5497,7 +5600,8 @@ var ScreenConfigurator = class {
  	/**
  	* Read the active register configuration of one zero-based physical target for RCFGX export.
  	* See observed for decoded XML fields and registers for the data returned by hardware.
@@ -128,11 +252,101 @@ index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cd
  	*/
  	readReceivingCardConfig = (target) => this.#readCard({ ...target });
  	#readCard = this.queue((target) => readReceivingCardConfig(this.session, target));
+@@ -6559,6 +6663,7 @@ exports.decodeReceivingCardConfig = decodeReceivingCardConfig;
+ exports.decodeReceivingCardFirmware = decodeReceivingCardFirmware;
+ exports.decodeScreenConfig = decodeScreenConfig;
+ exports.decodeSystemConfig = decodeSystemConfig;
++exports.diagnoseReceivingCard = diagnoseReceivingCard;
+ exports.diagnoseScreen = diagnoseScreen;
+ exports.encodeOscfg = encodeOscfg;
+ exports.encodeReceivingCardConfig = encodeReceivingCardConfig;
+@@ -6603,5 +6708,6 @@ exports.saveScreenConfig = saveScreenConfig;
+ exports.saveSystemConfig = saveSystemConfig;
+ exports.sendNcpCabinetConfig = sendNcpCabinetConfig;
+ exports.setMapping = setMapping;
++exports.startBitErrorMeasurement = startBitErrorMeasurement;
+ exports.verifyReceivingCardConfig = verifyReceivingCardConfig;
+ //# sourceMappingURL=index.cjs.map
+\ No newline at end of file
 diff --git a/dist/index.d.cts b/dist/index.d.cts
-index 2161aaf3d8b70462fe1d57b2284efff164128c4f..768cc128be407b5a0ec936791e2a3b2187324a73 100644
+index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d05320c23b4e 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
-@@ -581,6 +581,8 @@ interface ReceivingCardRegisters {
+@@ -34,6 +34,8 @@ import "@novastar/native/api/ReadAllStatus";
+ import "@novastar/native/api/FuncCard_ReadOutDeviceValue_1";
+ import { AllowedNames, Id, LEDDisplayInfo, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull } from "./common.cjs";
+ import { CoefficientSourceTypeEnum } from "@novastar/native/CoefficientSourceType";
++import "@novastar/native/api/ReadBitErrorRateData";
++import "@novastar/native/api/WriteBitErrorRateClearData";
+ import "@novastar/native/api/ReadScanerCountOfSenderCard";
+ import "@novastar/native/api/WriteSenderCardToGetScanerCount";
+ import { SenderRedundancyInfo, SenderRedundancyInfo as SenderRedundancyInfo$1 } from "@novastar/native/SenderRedundancyInfo";
+@@ -199,7 +201,16 @@ type DiagnosticProbe<T> = {
+   readonly expectedBytes: number;
+   readonly actualBytes: number;
+ };
+-interface ScreenDiagnosticsOptions {
++interface ReceivingCardDiagnosticsOptions {
++  /** Also read the Ethernet bit error counter after a valid status reply. Default false. */
++  readonly bitErrors?: boolean;
++}
++/** An unrecognized marker is not a measurement, even when both counter bytes are zero. */
++type BitErrorProbe = DiagnosticProbe<number> | {
++  readonly outcome: 'unavailable';
++  readonly marker: number;
++};
++interface ScreenDiagnosticsOptions extends ReceivingCardDiagnosticsOptions {
+   /** Zero-based sender addresses. If neither list supplies addresses, probes sender 0. */
+   readonly senders?: readonly number[];
+   /** Expected physical addresses. Probes each listed card and adds its sender to the report. */
+@@ -214,6 +225,8 @@ interface ReceivingCardDiagnostic {
+   readonly target: Readonly<ReceivingCardTarget>;
+   /** A successful reply carries monitor telemetry. Sensor readings have individual validity flags. */
+   readonly status: DiagnosticProbe<ReturnType<HWStatus['toJSON']>>;
++  /** Raw 16-bit count, omitted if not requested or if the status probe failed. */
++  readonly bitErrors?: BitErrorProbe;
+ }
+ /** Receiver total reported by a sender for one zero-based output port. */
+ interface ReceiverPortCount {
+@@ -245,6 +258,23 @@ interface SenderDiagnostic {
+ interface ScreenDiagnosticsReport {
+   readonly senders: readonly SenderDiagnostic[];
+ }
++/**
++ * Read one zero-based physical receiver's status without probing the sender or loading a layout.
++ * Set bitErrors to also read its Ethernet counter after a successful status probe. A missing or
++ * invalid counter does not invalidate telemetry. Neither read starts or clears a measurement.
++ * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus, ReadBitErrorRateData and ParseBitErrorRateData
++ * @see Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.ReadErrorBitNum
++ */
++export declare function diagnoseReceivingCard(session: SessionAPI, target: ReceivingCardTarget, { bitErrors }?: ReceivingCardDiagnosticsOptions): Promise<ReceivingCardDiagnostic>;
++/**
++ * Clear the accumulated Ethernet error count and start measuring on ONE zero-based receiver.
++ * Sends one addressed command and waits for its ACK. A timeout does not imply the counter was
++ * preserved. Read back with diagnoseReceivingCard(session, target, { bitErrors: true }) to check availability.
++ * Unlike the NovaLCT dialog, diagnostics never broadcast this command or reset on saturation.
++ * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable and ReadErrorInfo
++ * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.WriteBitErrorRateClearData
++ */
++export declare function startBitErrorMeasurement(session: SessionAPI, target: ReceivingCardTarget): Promise<void>;
+ /**
+  * Diagnose the specified senders and expected receiving cards on an open session. Addresses are
+  * zero-based and deduplicated. By default, reads sender 0 if no addresses are supplied.
+@@ -253,10 +283,11 @@ interface ScreenDiagnosticsReport {
+  * Timeout, negative ACK and invalid payload length are reported per probe. Transport failures
+  * such as a closed connection reject the operation. Only receiverCounts: 'refresh' writes, to
+  * start a volatile measurement on an addressed sender. Counts carry no cabinet mapping.
+- * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus
++ * Set bitErrors to read Ethernet error counters on responding cards, without clearing them.
++ * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+  * @see NovaLCT.exe — Nova.GigabitController.FormMain.WriteSenderCardToGetScanerCount, ReadScanerCountOfSenderCard, RequestComplete2
+  */
+-export declare function diagnoseScreen(session: SessionAPI, { senders, receivingCards, receiverCounts }?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
++export declare function diagnoseScreen(session: SessionAPI, { senders, receivingCards, receiverCounts, bitErrors }?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
+ type PortCount = 1 | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 20 | 24 | 32 | 40;
+ type DeviceInfo = {
+   model: number;
+@@ -581,6 +612,8 @@ interface ReceivingCardRegisters {
    readonly registers: ReadonlyMap<number, Buffer>;
    /** Blocks whose read timed out or received a negative ACK and for which NovaLCT requires XML regeneration. */
    readonly missingRegisters: readonly number[];
@@ -141,7 +355,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..768cc128be407b5a0ec936791e2a3b21
  }
  /** The recognized subset of the XML model and its original live register data remain available to the caller. */
  interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegisters {
-@@ -590,7 +592,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
+@@ -590,7 +623,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
   * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
   * The irregular point table comes from the running card. Optional block failures are reported in
   * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
@@ -151,7 +365,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..768cc128be407b5a0ec936791e2a3b21
   */
  export declare function readReceivingCardRegisters(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardRegisters>;
  /**
-@@ -598,7 +601,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
+@@ -598,7 +632,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
   * properties. Check observed to distinguish those fields from native XML defaults in property.
   * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
   * to inspect those raw captures. Takes no flash action and does not change any card registers.
@@ -161,7 +375,33 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..768cc128be407b5a0ec936791e2a3b21
   */
  export declare function readReceivingCardConfig(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardReadback>;
  /**
-@@ -769,7 +773,8 @@ declare class ScreenConfigurator {
+@@ -723,11 +758,24 @@ declare class ScreenConfigurator {
+    * @see Nova.LCT.GigabitSystem.LEDConfigAccessor.dll — ScreenMappingAccessor.SetMapping
+    */
+   setMapping: (enabled: boolean) => Promise<void>;
++  /**
++   * Read status for one zero-based receiver. Set bitErrors to include its Ethernet counter.
++   * Does not load the layout, probe the sender or clear the counter.
++   * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus and ParseBitErrorRateData
++   */
++  diagnoseReceivingCard(target: ReceivingCardTarget, options?: ReceivingCardDiagnosticsOptions): Promise<ReceivingCardDiagnostic>;
++  /**
++   * Reset one zero-based receiver's Ethernet error counter and start measuring. Waits for the
++   * addressed acknowledgement. Read the counter separately to check whether it is available.
++   * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable
++   */
++  startBitErrorMeasurement(target: ReceivingCardTarget): Promise<void>;
+   /**
+    * Probe the loaded senders and expected receiving cards, or sender 0 before discovery.
+    * Explicit targets work without loading a topology. Only receiverCounts: 'refresh' starts a
+    * measurement on the sender. Each physical address has its own outcome in the returned report.
+-   * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId and ReadAllStatus
++   * Set bitErrors to include counters on responding receivers. The counters are never reset.
++   * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+    */
+   diagnoseScreen(options?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
+   private readTopologyImpl;
+@@ -769,7 +817,8 @@ declare class ScreenConfigurator {
    /**
     * Read the active register configuration of one zero-based physical target for RCFGX export.
     * See observed for decoded XML fields and registers for the data returned by hardware.
@@ -171,11 +411,93 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..768cc128be407b5a0ec936791e2a3b21
     */
    readReceivingCardConfig: (target: ReceivingCardTarget) => Promise<ReceivingCardReadback>;
    /**
+@@ -1109,4 +1158,4 @@ export declare const sendNcpCabinetConfig: (session: SessionAPI, cabinet: NcpCab
+  * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.SetRcfgxKillMode and WriteCorrectionDataToScan
+  */
+ export declare const applyReceivingCardConfig: (session: SessionAPI, target: ReceivingCardTarget, config: ReceivingCardConfig) => Promise<void>;
+-export { type API, AudioControlModeEnum, type BrightnessRGBV, type CabinetPosition, type CalibrationRestoreOptions, type CalibrationRestoreResult, type CalibrationSource, type DeviceInfo, type DiagnosticProbe, DviSelectModeEnum, HDEnableModeEnum, type LEDDisplayInfo, type ModuleFlashInspection, type ModuleFlashSlot, type NcpCabinetBaseInfo, type NcpCabinetConfig, type NcpConfig, type NcpConfigInfo, type NcpDataGroupBlock, type NcpDataGroupMapping, type NcpReceivingCardFirmware, type NcpSendOptions, type NcpSendProgress, type NcpTarget, type OscfgConfig, type OscfgController, type OscfgExportOptions, type OscfgExportResult, type OscfgReceivingCardGroup, type OscfgRestoreOptions, type OscfgRestorePlan, type OscfgSenderConfig, type OscfgVersion, type PortCount, type ReceiverCountDiagnostic, type ReceiverCountStatus, type ReceiverPortCount, type ReceivingCardCalibrationInspection, type ReceivingCardComparison, type ReceivingCardConfigSaveOptions, type ReceivingCardDiagnostic, type ReceivingCardFirmwareFile, type ReceivingCardFirmwareInfo, type ReceivingCardReadback, type ReceivingCardReadbackProperty, type ReceivingCardRegisters, type ReceivingCardSkippedRange, type ReceivingCardTarget, type ReceivingCardVerification, ScanBoardConnectTypeEnum, type ScrConfig, ScreenConfigurator, type ScreenDiagnosticsOptions, type ScreenDiagnosticsReport, type ScreenReadAsyncGenerator, type ScreenWriter, type SendParam, type SenderDiagnostic, type SenderModulationInfo, type SenderRedundancyInfo, type SessionAPI, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, type SystemParameterConfig, VedioSelectModeEnum, ZoomTypeEnum, getCabinetPosition, getScreenLocation, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull };
+\ No newline at end of file
++export { type API, AudioControlModeEnum, type BitErrorProbe, type BrightnessRGBV, type CabinetPosition, type CalibrationRestoreOptions, type CalibrationRestoreResult, type CalibrationSource, type DeviceInfo, type DiagnosticProbe, DviSelectModeEnum, HDEnableModeEnum, type LEDDisplayInfo, type ModuleFlashInspection, type ModuleFlashSlot, type NcpCabinetBaseInfo, type NcpCabinetConfig, type NcpConfig, type NcpConfigInfo, type NcpDataGroupBlock, type NcpDataGroupMapping, type NcpReceivingCardFirmware, type NcpSendOptions, type NcpSendProgress, type NcpTarget, type OscfgConfig, type OscfgController, type OscfgExportOptions, type OscfgExportResult, type OscfgReceivingCardGroup, type OscfgRestoreOptions, type OscfgRestorePlan, type OscfgSenderConfig, type OscfgVersion, type PortCount, type ReceiverCountDiagnostic, type ReceiverCountStatus, type ReceiverPortCount, type ReceivingCardCalibrationInspection, type ReceivingCardComparison, type ReceivingCardConfigSaveOptions, type ReceivingCardDiagnostic, type ReceivingCardDiagnosticsOptions, type ReceivingCardFirmwareFile, type ReceivingCardFirmwareInfo, type ReceivingCardReadback, type ReceivingCardReadbackProperty, type ReceivingCardRegisters, type ReceivingCardSkippedRange, type ReceivingCardTarget, type ReceivingCardVerification, ScanBoardConnectTypeEnum, type ScrConfig, ScreenConfigurator, type ScreenDiagnosticsOptions, type ScreenDiagnosticsReport, type ScreenReadAsyncGenerator, type ScreenWriter, type SendParam, type SenderDiagnostic, type SenderModulationInfo, type SenderRedundancyInfo, type SessionAPI, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, type SystemParameterConfig, VedioSelectModeEnum, ZoomTypeEnum, getCabinetPosition, getScreenLocation, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull };
+\ No newline at end of file
 diff --git a/dist/index.d.mts b/dist/index.d.mts
-index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..37dc75a4a90ca426cbecf0dc36ca7638467c5e99 100644
+index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08a3f5a760 100644
 --- a/dist/index.d.mts
 +++ b/dist/index.d.mts
-@@ -581,6 +581,8 @@ interface ReceivingCardRegisters {
+@@ -34,6 +34,8 @@ import "@novastar/native/api/ReadAllStatus";
+ import "@novastar/native/api/FuncCard_ReadOutDeviceValue_1";
+ import { AllowedNames, Id, LEDDisplayInfo, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull } from "./common.mjs";
+ import { CoefficientSourceTypeEnum } from "@novastar/native/CoefficientSourceType";
++import "@novastar/native/api/ReadBitErrorRateData";
++import "@novastar/native/api/WriteBitErrorRateClearData";
+ import "@novastar/native/api/ReadScanerCountOfSenderCard";
+ import "@novastar/native/api/WriteSenderCardToGetScanerCount";
+ import { SenderRedundancyInfo, SenderRedundancyInfo as SenderRedundancyInfo$1 } from "@novastar/native/SenderRedundancyInfo";
+@@ -199,7 +201,16 @@ type DiagnosticProbe<T> = {
+   readonly expectedBytes: number;
+   readonly actualBytes: number;
+ };
+-interface ScreenDiagnosticsOptions {
++interface ReceivingCardDiagnosticsOptions {
++  /** Also read the Ethernet bit error counter after a valid status reply. Default false. */
++  readonly bitErrors?: boolean;
++}
++/** An unrecognized marker is not a measurement, even when both counter bytes are zero. */
++type BitErrorProbe = DiagnosticProbe<number> | {
++  readonly outcome: 'unavailable';
++  readonly marker: number;
++};
++interface ScreenDiagnosticsOptions extends ReceivingCardDiagnosticsOptions {
+   /** Zero-based sender addresses. If neither list supplies addresses, probes sender 0. */
+   readonly senders?: readonly number[];
+   /** Expected physical addresses. Probes each listed card and adds its sender to the report. */
+@@ -214,6 +225,8 @@ interface ReceivingCardDiagnostic {
+   readonly target: Readonly<ReceivingCardTarget>;
+   /** A successful reply carries monitor telemetry. Sensor readings have individual validity flags. */
+   readonly status: DiagnosticProbe<ReturnType<HWStatus['toJSON']>>;
++  /** Raw 16-bit count, omitted if not requested or if the status probe failed. */
++  readonly bitErrors?: BitErrorProbe;
+ }
+ /** Receiver total reported by a sender for one zero-based output port. */
+ interface ReceiverPortCount {
+@@ -245,6 +258,23 @@ interface SenderDiagnostic {
+ interface ScreenDiagnosticsReport {
+   readonly senders: readonly SenderDiagnostic[];
+ }
++/**
++ * Read one zero-based physical receiver's status without probing the sender or loading a layout.
++ * Set bitErrors to also read its Ethernet counter after a successful status probe. A missing or
++ * invalid counter does not invalidate telemetry. Neither read starts or clears a measurement.
++ * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus, ReadBitErrorRateData and ParseBitErrorRateData
++ * @see Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.ReadErrorBitNum
++ */
++export declare function diagnoseReceivingCard(session: SessionAPI, target: ReceivingCardTarget, { bitErrors }?: ReceivingCardDiagnosticsOptions): Promise<ReceivingCardDiagnostic>;
++/**
++ * Clear the accumulated Ethernet error count and start measuring on ONE zero-based receiver.
++ * Sends one addressed command and waits for its ACK. A timeout does not imply the counter was
++ * preserved. Read back with diagnoseReceivingCard(session, target, { bitErrors: true }) to check availability.
++ * Unlike the NovaLCT dialog, diagnostics never broadcast this command or reset on saturation.
++ * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable and ReadErrorInfo
++ * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.WriteBitErrorRateClearData
++ */
++export declare function startBitErrorMeasurement(session: SessionAPI, target: ReceivingCardTarget): Promise<void>;
+ /**
+  * Diagnose the specified senders and expected receiving cards on an open session. Addresses are
+  * zero-based and deduplicated. By default, reads sender 0 if no addresses are supplied.
+@@ -253,10 +283,11 @@ interface ScreenDiagnosticsReport {
+  * Timeout, negative ACK and invalid payload length are reported per probe. Transport failures
+  * such as a closed connection reject the operation. Only receiverCounts: 'refresh' writes, to
+  * start a volatile measurement on an addressed sender. Counts carry no cabinet mapping.
+- * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus
++ * Set bitErrors to read Ethernet error counters on responding cards, without clearing them.
++ * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+  * @see NovaLCT.exe — Nova.GigabitController.FormMain.WriteSenderCardToGetScanerCount, ReadScanerCountOfSenderCard, RequestComplete2
+  */
+-export declare function diagnoseScreen(session: SessionAPI, { senders, receivingCards, receiverCounts }?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
++export declare function diagnoseScreen(session: SessionAPI, { senders, receivingCards, receiverCounts, bitErrors }?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
+ type PortCount = 1 | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 20 | 24 | 32 | 40;
+ type DeviceInfo = {
+   model: number;
+@@ -581,6 +612,8 @@ interface ReceivingCardRegisters {
    readonly registers: ReadonlyMap<number, Buffer>;
    /** Blocks whose read timed out or received a negative ACK and for which NovaLCT requires XML regeneration. */
    readonly missingRegisters: readonly number[];
@@ -184,7 +506,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..37dc75a4a90ca426cbecf0dc36ca7638
  }
  /** The recognized subset of the XML model and its original live register data remain available to the caller. */
  interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegisters {
-@@ -590,7 +592,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
+@@ -590,7 +623,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
   * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
   * The irregular point table comes from the running card. Optional block failures are reported in
   * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
@@ -194,7 +516,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..37dc75a4a90ca426cbecf0dc36ca7638
   */
  export declare function readReceivingCardRegisters(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardRegisters>;
  /**
-@@ -598,7 +601,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
+@@ -598,7 +632,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
   * properties. Check observed to distinguish those fields from native XML defaults in property.
   * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
   * to inspect those raw captures. Takes no flash action and does not change any card registers.
@@ -204,7 +526,33 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..37dc75a4a90ca426cbecf0dc36ca7638
   */
  export declare function readReceivingCardConfig(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardReadback>;
  /**
-@@ -769,7 +773,8 @@ declare class ScreenConfigurator {
+@@ -723,11 +758,24 @@ declare class ScreenConfigurator {
+    * @see Nova.LCT.GigabitSystem.LEDConfigAccessor.dll — ScreenMappingAccessor.SetMapping
+    */
+   setMapping: (enabled: boolean) => Promise<void>;
++  /**
++   * Read status for one zero-based receiver. Set bitErrors to include its Ethernet counter.
++   * Does not load the layout, probe the sender or clear the counter.
++   * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus and ParseBitErrorRateData
++   */
++  diagnoseReceivingCard(target: ReceivingCardTarget, options?: ReceivingCardDiagnosticsOptions): Promise<ReceivingCardDiagnostic>;
++  /**
++   * Reset one zero-based receiver's Ethernet error counter and start measuring. Waits for the
++   * addressed acknowledgement. Read the counter separately to check whether it is available.
++   * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable
++   */
++  startBitErrorMeasurement(target: ReceivingCardTarget): Promise<void>;
+   /**
+    * Probe the loaded senders and expected receiving cards, or sender 0 before discovery.
+    * Explicit targets work without loading a topology. Only receiverCounts: 'refresh' starts a
+    * measurement on the sender. Each physical address has its own outcome in the returned report.
+-   * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId and ReadAllStatus
++   * Set bitErrors to include counters on responding receivers. The counters are never reset.
++   * @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+    */
+   diagnoseScreen(options?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
+   private readTopologyImpl;
+@@ -769,7 +817,8 @@ declare class ScreenConfigurator {
    /**
     * Read the active register configuration of one zero-based physical target for RCFGX export.
     * See observed for decoded XML fields and registers for the data returned by hardware.
@@ -214,11 +562,28 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..37dc75a4a90ca426cbecf0dc36ca7638
     */
    readReceivingCardConfig: (target: ReceivingCardTarget) => Promise<ReceivingCardReadback>;
    /**
+@@ -1109,4 +1158,4 @@ export declare const sendNcpCabinetConfig: (session: SessionAPI, cabinet: NcpCab
+  * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.SetRcfgxKillMode and WriteCorrectionDataToScan
+  */
+ export declare const applyReceivingCardConfig: (session: SessionAPI, target: ReceivingCardTarget, config: ReceivingCardConfig) => Promise<void>;
+-export { type API, AudioControlModeEnum, type BrightnessRGBV, type CabinetPosition, type CalibrationRestoreOptions, type CalibrationRestoreResult, type CalibrationSource, type DeviceInfo, type DiagnosticProbe, DviSelectModeEnum, HDEnableModeEnum, type LEDDisplayInfo, type ModuleFlashInspection, type ModuleFlashSlot, type NcpCabinetBaseInfo, type NcpCabinetConfig, type NcpConfig, type NcpConfigInfo, type NcpDataGroupBlock, type NcpDataGroupMapping, type NcpReceivingCardFirmware, type NcpSendOptions, type NcpSendProgress, type NcpTarget, type OscfgConfig, type OscfgController, type OscfgExportOptions, type OscfgExportResult, type OscfgReceivingCardGroup, type OscfgRestoreOptions, type OscfgRestorePlan, type OscfgSenderConfig, type OscfgVersion, type PortCount, type ReceiverCountDiagnostic, type ReceiverCountStatus, type ReceiverPortCount, type ReceivingCardCalibrationInspection, type ReceivingCardComparison, type ReceivingCardConfigSaveOptions, type ReceivingCardDiagnostic, type ReceivingCardFirmwareFile, type ReceivingCardFirmwareInfo, type ReceivingCardReadback, type ReceivingCardReadbackProperty, type ReceivingCardRegisters, type ReceivingCardSkippedRange, type ReceivingCardTarget, type ReceivingCardVerification, ScanBoardConnectTypeEnum, type ScrConfig, ScreenConfigurator, type ScreenDiagnosticsOptions, type ScreenDiagnosticsReport, type ScreenReadAsyncGenerator, type ScreenWriter, type SendParam, type SenderDiagnostic, type SenderModulationInfo, type SenderRedundancyInfo, type SessionAPI, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, type SystemParameterConfig, VedioSelectModeEnum, ZoomTypeEnum, getCabinetPosition, getScreenLocation, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull };
+\ No newline at end of file
++export { type API, AudioControlModeEnum, type BitErrorProbe, type BrightnessRGBV, type CabinetPosition, type CalibrationRestoreOptions, type CalibrationRestoreResult, type CalibrationSource, type DeviceInfo, type DiagnosticProbe, DviSelectModeEnum, HDEnableModeEnum, type LEDDisplayInfo, type ModuleFlashInspection, type ModuleFlashSlot, type NcpCabinetBaseInfo, type NcpCabinetConfig, type NcpConfig, type NcpConfigInfo, type NcpDataGroupBlock, type NcpDataGroupMapping, type NcpReceivingCardFirmware, type NcpSendOptions, type NcpSendProgress, type NcpTarget, type OscfgConfig, type OscfgController, type OscfgExportOptions, type OscfgExportResult, type OscfgReceivingCardGroup, type OscfgRestoreOptions, type OscfgRestorePlan, type OscfgSenderConfig, type OscfgVersion, type PortCount, type ReceiverCountDiagnostic, type ReceiverCountStatus, type ReceiverPortCount, type ReceivingCardCalibrationInspection, type ReceivingCardComparison, type ReceivingCardConfigSaveOptions, type ReceivingCardDiagnostic, type ReceivingCardDiagnosticsOptions, type ReceivingCardFirmwareFile, type ReceivingCardFirmwareInfo, type ReceivingCardReadback, type ReceivingCardReadbackProperty, type ReceivingCardRegisters, type ReceivingCardSkippedRange, type ReceivingCardTarget, type ReceivingCardVerification, ScanBoardConnectTypeEnum, type ScrConfig, ScreenConfigurator, type ScreenDiagnosticsOptions, type ScreenDiagnosticsReport, type ScreenReadAsyncGenerator, type ScreenWriter, type SendParam, type SenderDiagnostic, type SenderModulationInfo, type SenderRedundancyInfo, type SessionAPI, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, type SystemParameterConfig, VedioSelectModeEnum, ZoomTypeEnum, getCabinetPosition, getScreenLocation, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull };
+\ No newline at end of file
 diff --git a/dist/index.mjs b/dist/index.mjs
-index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf634dc9a52d 100644
+index 97e062615c46b0391c9e6606bdde4b97c187818f..41464de84fd66b72cc818932e2ec513b56b4c73d 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
-@@ -1197,7 +1197,7 @@ function gammaRange(main) {
+@@ -89,6 +89,8 @@ import { SubpixelLightPointLayoutEnum } from "@novastar/native/SubpixelLightPoin
+ import { SubpixelLightPointModeEnum } from "@novastar/native/SubpixelLightPointMode";
+ import { ScanBoardConnectTypeEnum, ScanBoardConnectTypeEnum as ScanBoardConnectTypeEnum$1 } from "@novastar/native/ScanBoardConnectType";
+ import "@novastar/native/api/ReadAllStatus";
++import "@novastar/native/api/ReadBitErrorRateData";
++import "@novastar/native/api/WriteBitErrorRateClearData";
+ import "@novastar/native/api/ReadControllerModelId";
+ import "@novastar/native/api/ReadScanerCountOfSenderCard";
+ import "@novastar/native/api/WriteSenderCardToGetScanerCount";
+@@ -1197,7 +1199,7 @@ function gammaRange(main) {
  		default: return [AddressMapping.Scanner8BitVideoSource24BitGammaAddr, 4096];
  	}
  }
@@ -227,7 +592,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  function* formatPainterRanges(capabilities, main) {
  	const points = main.readUInt16LE(29);
  	const extendedPoints = (capabilities[56] & 1) !== 0 && points > 512;
-@@ -1219,8 +1219,8 @@ function* formatPainterRanges(capabilities, main) {
+@@ -1219,8 +1221,8 @@ function* formatPainterRanges(capabilities, main) {
  	for (const base of [AddressMapping.Scanner_MutiChipRamAAddr, AddressMapping.Scanner_MutiChipRamBAddr]) for (let page = 3; page >= 0; page -= 1) yield [base + page * pageSize, pageSize];
  	if (frequency21) yield [AddressMapping.Frequency21RAM10Addr, 1024];
  	yield [AddressMapping.Scanner_MutiChipRamCAddr, frequency21 ? 128 : 256];
@@ -238,7 +603,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  	yield [AddressMapping.Scanner_MutiChipRamDAddr, 256];
  	yield [AddressMapping.WriteConfigRegisterAddrFor2200 + 1024, 1024];
  	yield [AddressMapping.WriteConfigRegisterAddrFor2200, 1024];
-@@ -2258,6 +2258,35 @@ async function readRegister(session, target, address, length) {
+@@ -2258,6 +2260,35 @@ async function readRegister(session, target, address, length) {
  	}
  	return bytes;
  }
@@ -274,7 +639,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  /** Internal RCFGX capability probe shared by Format Painter capture and targeted verification. */
  async function readRcfgxCapabilities(session, target) {
  	const capabilities = await readRegister(session, target, AddressMapping.ScanCardFunctionAddr, 512);
-@@ -2268,7 +2297,8 @@ async function readRcfgxCapabilities(session, target) {
+@@ -2268,7 +2299,8 @@ async function readRcfgxCapabilities(session, target) {
  * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
  * The irregular point table comes from the running card. Optional block failures are reported in
  * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
@@ -284,7 +649,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  */
  async function readReceivingCardRegisters(session, target) {
  	const selected = { ...target };
-@@ -2308,12 +2338,20 @@ async function readReceivingCardRegisters(session, target) {
+@@ -2308,12 +2340,20 @@ async function readReceivingCardRegisters(session, target) {
  		for (let page = 1; page <= 3; page += 1) registers.delete(AddressMapping.Scanner_MutiChipRamBAddr + page * 256);
  	}
  	if (pointLength) await read(AddressMapping.ScanBoardRunLineTableAddr, pointLength);
@@ -306,7 +671,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  	const record = (address, value, delay = 0) => ({
  		address,
  		data: Buffer.from([value]),
-@@ -2323,7 +2361,7 @@ function readbackBinary(registers) {
+@@ -2323,7 +2363,7 @@ function readbackBinary(registers) {
  	const beforeGamma = registers.has(Scanner.ExtendLoadParameterAddr) ? Scanner.ExtendLoadParameterAddr : AddressMapping.Module_RemoveChipChannelAddr;
  	const frequencyMode = record(AddressMapping.RecaculateFreParameterAddr, 3);
  	for (const [address, bytes] of registers) {
@@ -315,7 +680,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  		const data = Buffer.from(bytes);
  		if (address === Scanner.Scanner_ParamAddr) data[469] = 0;
  		result.push({
-@@ -2354,7 +2392,8 @@ async function readCabinetProperty(block) {
+@@ -2354,7 +2394,8 @@ async function readCabinetProperty(block) {
  * properties. Check observed to distinguish those fields from native XML defaults in property.
  * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
  * to inspect those raw captures. Takes no flash action and does not change any card registers.
@@ -325,7 +690,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  */
  async function readReceivingCardConfig(session, target) {
  	const capture = await readReceivingCardRegisters(session, target);
-@@ -2376,7 +2415,7 @@ async function readReceivingCardConfig(session, target) {
+@@ -2376,7 +2417,7 @@ async function readReceivingCardConfig(session, target) {
  		}
  		observed.IrCabinetProp = cabinet;
  	}
@@ -334,7 +699,122 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  }
  /**
  * Request SPI flash storage of the currently active parameters on exactly one receiving card.
-@@ -5436,7 +5475,8 @@ var ScreenConfigurator = class {
+@@ -4272,6 +4313,54 @@ function readProbe(reply, expectedBytes, decode) {
+ 		value: decode(reply.data)
+ 	};
+ }
++const validBitErrorMarker = 5;
++function readBitErrors(reply) {
++	const result = readProbe(reply, AddressMapping.BitErrorRateOccupancy, (data) => data);
++	if (result.outcome !== "ok") return result;
++	const { value: data } = result;
++	if (data[0] !== validBitErrorMarker) return {
++		outcome: "unavailable",
++		marker: data[0]
++	};
++	return {
++		outcome: "ok",
++		value: data.readUInt16LE(1)
++	};
++}
++/**
++* Read one zero-based physical receiver's status without probing the sender or loading a layout.
++* Set bitErrors to also read its Ethernet counter after a successful status probe. A missing or
++* invalid counter does not invalidate telemetry. Neither read starts or clears a measurement.
++* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus, ReadBitErrorRateData and ParseBitErrorRateData
++* @see Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.ReadErrorBitNum
++*/
++async function diagnoseReceivingCard(session, target, { bitErrors = false } = {}) {
++	const selected = { ...target };
++	assertReceivingCardTarget(selected);
++	const { sender, port, receivingCard } = selected;
++	const status = readProbe(await session.tryReadAllStatus(sender, port, receivingCard), AddressMapping.Scanner_AllMonitorDataOccupancy, (data) => new HWStatus(data).toJSON());
++	if (!bitErrors || status.outcome !== "ok") return {
++		target: selected,
++		status
++	};
++	return {
++		target: selected,
++		status,
++		bitErrors: readBitErrors(await session.tryReadBitErrorRateData(sender, port, receivingCard))
++	};
++}
++/**
++* Clear the accumulated Ethernet error count and start measuring on ONE zero-based receiver.
++* Sends one addressed command and waits for its ACK. A timeout does not imply the counter was
++* preserved. Read back with diagnoseReceivingCard(session, target, { bitErrors: true }) to check availability.
++* Unlike the NovaLCT dialog, diagnostics never broadcast this command or reset on saturation.
++* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable and ReadErrorInfo
++* @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.WriteBitErrorRateClearData
++*/
++async function startBitErrorMeasurement(session, target) {
++	assertReceivingCardTarget(target);
++	await session.WriteBitErrorRateClearData(target.sender, target.port, target.receivingCard, false);
++}
+ const countTriggerCardIndex = 255;
+ const countReady = 2;
+ const countEndMarker = 255;
+@@ -4334,10 +4423,11 @@ async function diagnoseReceiverCounts(session, sender, mode) {
+ * Timeout, negative ACK and invalid payload length are reported per probe. Transport failures
+ * such as a closed connection reject the operation. Only receiverCounts: 'refresh' writes, to
+ * start a volatile measurement on an addressed sender. Counts carry no cabinet mapping.
+-* @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus
++* Set bitErrors to read Ethernet error counters on responding cards, without clearing them.
++* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+ * @see NovaLCT.exe — Nova.GigabitController.FormMain.WriteSenderCardToGetScanerCount, ReadScanerCountOfSenderCard, RequestComplete2
+ */
+-async function diagnoseScreen(session, { senders = [], receivingCards = [], receiverCounts } = {}) {
++async function diagnoseScreen(session, { senders = [], receivingCards = [], receiverCounts, bitErrors } = {}) {
+ 	if (receiverCounts !== void 0 && receiverCounts !== "read" && receiverCounts !== "refresh") throw new TypeError("Invalid receiver count mode");
+ 	const targets = /* @__PURE__ */ new Map();
+ 	for (const sender of senders) {
+@@ -4363,13 +4453,7 @@ async function diagnoseScreen(session, { senders = [], receivingCards = [], rece
+ 	for (const [sender, cards] of targets) {
+ 		const controller = readProbe(await session.tryReadControllerModelId(sender), AddressMapping.ControllerModelIdOccupancy, (data) => ({ modelId: data.readUInt16LE() }));
+ 		const cardResults = [];
+-		for (const target of cards.values()) {
+-			const status = readProbe(await session.tryReadAllStatus(sender, target.port, target.receivingCard), AddressMapping.Scanner_AllMonitorDataOccupancy, (data) => new HWStatus(data).toJSON());
+-			cardResults.push({
+-				target,
+-				status
+-			});
+-		}
++		for (const target of cards.values()) cardResults.push(await diagnoseReceivingCard(session, target, { bitErrors }));
+ 		const entry = {
+ 			sender,
+ 			controller,
+@@ -5322,10 +5406,29 @@ var ScreenConfigurator = class {
+ 	*/
+ 	setMapping = this.queue((enabled) => setMapping(this.session, enabled));
+ 	/**
++	* Read status for one zero-based receiver. Set bitErrors to include its Ethernet counter.
++	* Does not load the layout, probe the sender or clear the counter.
++	* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadAllStatus and ParseBitErrorRateData
++	*/
++	diagnoseReceivingCard(target, options = {}) {
++		return this.#diagnoseCard({ ...target }, { ...options });
++	}
++	#diagnoseCard = this.queue((target, options) => diagnoseReceivingCard(this.session, target, options));
++	/**
++	* Reset one zero-based receiver's Ethernet error counter and start measuring. Waits for the
++	* addressed acknowledgement. Read the counter separately to check whether it is available.
++	* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll — Form_BitErrorRateMain.WriteIsClearAndOpenErrorBitEnable
++	*/
++	startBitErrorMeasurement(target) {
++		return this.#startMeasurement({ ...target });
++	}
++	#startMeasurement = this.queue((target) => startBitErrorMeasurement(this.session, target));
++	/**
+ 	* Probe the loaded senders and expected receiving cards, or sender 0 before discovery.
+ 	* Explicit targets work without loading a topology. Only receiverCounts: 'refresh' starts a
+ 	* measurement on the sender. Each physical address has its own outcome in the returned report.
+-	* @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId and ReadAllStatus
++	* Set bitErrors to include counters on responding receivers. The counters are never reset.
++	* @see NovaLCT 5.9.4, Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.ReadControllerModelId, ReadAllStatus and ParseBitErrorRateData
+ 	*/
+ 	diagnoseScreen(options = {}) {
+ 		return this.#diagnose(cloneConfigValue(options));
+@@ -5436,7 +5539,8 @@ var ScreenConfigurator = class {
  	/**
  	* Read the active register configuration of one zero-based physical target for RCFGX export.
  	* See observed for decoded XML fields and registers for the data returned by hardware.
@@ -344,3 +824,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf63
  	*/
  	readReceivingCardConfig = (target) => this.#readCard({ ...target });
  	#readCard = this.queue((target) => readReceivingCardConfig(this.session, target));
+@@ -6442,2 +6546,2 @@ const sendNcpCabinetConfig = async (session, cabinet, target, options = {}) => {
+-export { AudioControlModeEnum, DviSelectModeEnum, HDEnableModeEnum, HWStatus, ReceivingCardConfig, ScanBoardConnectTypeEnum, ScreenConfigurator, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, VedioSelectModeEnum, ZoomTypeEnum, applyReceivingCardConfig, compileReceivingCardConfig, decodeNcpConfig, decodeOscfg, decodeReceivingCardConfig, decodeReceivingCardFirmware, decodeScreenConfig, decodeSystemConfig, diagnoseScreen, encodeOscfg, encodeReceivingCardConfig, encodeScreenConfig, encodeSystemConfig, exportOscfg, getCabinetPosition, getNcpDataGroupMapping, getReceivingCardParameters, getScreenLocation, hasProps, inspectNcpConfig, inspectReceivingCardCalibration, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull, loadNcpConfig, loadNcpConfigInfo, loadOscfg, loadReceivingCardConfig, loadScanBoardConfig, loadScreenConfig, loadSystemConfig, persistReceivingCardConfig, preflightOscfgRestore, readCalibrationSource, readReceivingCardConfig, readReceivingCardRegisters, reorderNcpDataGroupBlocks, restoreOscfg, restoreReceivingCardCalibration, rewriteNcpDataGroupOrder, saveNcpDataGroupOrder, saveOscfg, saveReceivingCardConfig, saveScreenConfig, saveSystemConfig, sendNcpCabinetConfig, setMapping, verifyReceivingCardConfig };
++export { AudioControlModeEnum, DviSelectModeEnum, HDEnableModeEnum, HWStatus, ReceivingCardConfig, ScanBoardConnectTypeEnum, ScreenConfigurator, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, VedioSelectModeEnum, ZoomTypeEnum, applyReceivingCardConfig, compileReceivingCardConfig, decodeNcpConfig, decodeOscfg, decodeReceivingCardConfig, decodeReceivingCardFirmware, decodeScreenConfig, decodeSystemConfig, diagnoseReceivingCard, diagnoseScreen, encodeOscfg, encodeReceivingCardConfig, encodeScreenConfig, encodeSystemConfig, exportOscfg, getCabinetPosition, getNcpDataGroupMapping, getReceivingCardParameters, getScreenLocation, hasProps, inspectNcpConfig, inspectReceivingCardCalibration, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull, loadNcpConfig, loadNcpConfigInfo, loadOscfg, loadReceivingCardConfig, loadScanBoardConfig, loadScreenConfig, loadSystemConfig, persistReceivingCardConfig, preflightOscfgRestore, readCalibrationSource, readReceivingCardConfig, readReceivingCardRegisters, reorderNcpDataGroupBlocks, restoreOscfg, restoreReceivingCardCalibration, rewriteNcpDataGroupOrder, saveNcpDataGroupOrder, saveOscfg, saveReceivingCardConfig, saveScreenConfig, saveSystemConfig, sendNcpCabinetConfig, setMapping, startBitErrorMeasurement, verifyReceivingCardConfig };
+ //# sourceMappingURL=index.mjs.map

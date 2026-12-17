@@ -24,6 +24,12 @@ import {
   type ClassicConfigurationExport,
   MAX_CLASSIC_FILE_BYTES,
 } from '/@common/classicConfiguration';
+import {
+  canStartMeasurement,
+  type ClassicEthernetCard,
+  type ClassicEthernetReport,
+} from '/@common/classicEthernet';
+import { classicCardKey as targetKey } from '/@common/classicReceivingCard';
 import type {
   ClassicCardApplyResult,
   ClassicCardFlashOperation,
@@ -218,9 +224,6 @@ export async function inspectClassicReceivingCard(
   return { format: file.format, cabinets };
 }
 
-const targetKey = ({ sender, port, receivingCard }: ClassicCardTarget): string =>
-  `${sender}/${port}/${receivingCard}`;
-
 const targetLabel = ({ sender, port, receivingCard }: ClassicCardTarget): string =>
   `${sender + 1}/${port + 1}/${receivingCard + 1}`;
 
@@ -320,6 +323,71 @@ const tableNames = new Map<number, string>([
   [AddressMapping.LowGrayCodeTableAddr, 'LowGrayCode'],
   [AddressMapping.NewOETableAddr, 'NewOE'],
 ]);
+
+async function probeEthernet(
+  controller: ScreenConfigurator,
+  target: ClassicCardTarget,
+): Promise<ClassicEthernetCard> {
+  const { status, bitErrors } = await controller.diagnoseReceivingCard(target, { bitErrors: true });
+  return { target, status: status.outcome, bitErrors };
+}
+
+export async function diagnoseClassicEthernet(
+  controller: ScreenConfigurator,
+  assertCurrent: () => void,
+  onProgress?: (progress: ClassicCardProgress) => void,
+): Promise<ClassicEthernetReport> {
+  const { current, revision } = await readClassicTopology(controller);
+  if (!current.targets.length) return { cards: [] };
+  const targets = validateTargets(current.targets);
+  const report = progressReporter(targets.length, onProgress);
+  const cards: ClassicEthernetCard[] = [];
+  for (const [index, target] of targets.entries()) {
+    assertCurrent();
+    report('read', index);
+    cards.push(await probeEthernet(controller, target));
+    report('read', index, 1);
+  }
+  assertCurrent();
+  return { revision, cards, screens: current.screens };
+}
+
+export async function startClassicEthernetMeasurement(
+  controller: ScreenConfigurator,
+  revision: string,
+  targets: ClassicCardTarget[],
+  assertCurrent: () => void,
+  onProgress?: (progress: ClassicCardProgress) => void,
+) {
+  const selected = validateTargets(targets);
+  const snapshot = await readClassicSnapshot(controller, revision);
+  const available = new Set(snapshot.targets.map(targetKey));
+  const report = progressReporter(selected.length, onProgress);
+  for (const [index, target] of selected.entries()) {
+    assertCurrent();
+    report('check', index);
+    if (!available.has(targetKey(target)))
+      throw new RangeError(`Карты ${targetLabel(target)} нет в схеме`);
+    if (!canStartMeasurement(await probeEthernet(controller, target)))
+      throw new Error(`Карта ${targetLabel(target)} недоступна для замера. Счётчики не сброшены.`);
+  }
+  let started = 0;
+  for (const target of selected) {
+    try {
+      assertCurrent();
+      report('write', started);
+      await controller.startBitErrorMeasurement(target);
+      report('write', started, 1);
+      started++;
+    } catch (error) {
+      throw new Error(
+        `Карта ${targetLabel(target)} — запуск не подтверждён. Счётчик мог сброситься. Подтверждено ${started} из ${selected.length}. Проверьте связь.`,
+        { cause: error },
+      );
+    }
+  }
+  return { started };
+}
 
 export async function exportClassicCardBackup(
   controller: ScreenConfigurator,

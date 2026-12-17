@@ -3,10 +3,13 @@ import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 
 import express from 'express';
-import { decodeScreenConfig } from '@novastar/screen';
+import { type BitErrorProbe, decodeScreenConfig } from '@novastar/screen';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ClassicCardTarget } from '/@common/classicReceivingCard';
+
 import master from '../src/MasterBrowser';
+import NovastarLoader from '../src/NovastarLoader';
 import api from '../src/novastarApi';
 
 vi.mock('../src/screen', () => ({}));
@@ -24,14 +27,17 @@ const controller = {
   mappingEnabled: null as boolean | null,
   configurationId: 'connection-1',
   configurationBusy: false,
+  telemetryBusy: false,
   get isBusy() {
-    return this.configurationBusy;
+    return this.configurationBusy || this.telemetryBusy;
   },
   devices: [] as object[],
   readTopology: vi.fn(),
   preflightOscfgRestore: vi.fn(),
   restoreOscfg: vi.fn(),
-  session: { connection: { isConnected: true } },
+  diagnoseReceivingCard: vi.fn(),
+  startBitErrorMeasurement: vi.fn(),
+  session: { connection: { isConnected: true, once: vi.fn() } },
 };
 
 describe('NovaStar screen writes over HTTP', () => {
@@ -49,6 +55,7 @@ describe('NovaStar screen writes over HTTP', () => {
   });
 
   afterAll(async () => {
+    master.telemetry.cache.delete(device);
     master['novastarControls'].delete(device);
     await new Promise<void>((resolve, reject) =>
       server.close(error => (error ? reject(error) : resolve())),
@@ -78,12 +85,220 @@ describe('NovaStar screen writes over HTTP', () => {
       body: JSON.stringify(body),
     });
 
+  const telemetry = () =>
+    fetch(new URL('/telemetry/start', url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: device, selectors: [0] }),
+    });
+
   const configuration = (operation: string, fields: object = {}) =>
     fetch(new URL(`/configuration/${operation}`, url), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: device, connectionId: 'connection-1', ...fields }),
     });
+
+  describe('Classic Ethernet diagnostics', () => {
+    const responsive = { outcome: 'ok', value: {} };
+    const timeout = { outcome: 'timeout' } as const;
+    const counter = { outcome: 'ok', value: 0 } as const;
+    const notStarted = { outcome: 'unavailable', marker: 0xff } as const;
+    const diagnose = (target: ClassicCardTarget, bitErrors: BitErrorProbe = counter) => ({
+      target,
+      status: responsive,
+      bitErrors,
+    });
+
+    beforeEach(() => {
+      controller.devices = [{ model: 20, mac: '00:12:34:56:78:9a', portCount: 4 }];
+      controller.readTopology.mockResolvedValue(
+        decodeScreenConfig(readFileSync(new URL('./fixtures/novastar-test.scr', import.meta.url))),
+      );
+      controller.diagnoseReceivingCard.mockImplementation((target: ClassicCardTarget) =>
+        diagnose(target),
+      );
+    });
+
+    async function readTopology() {
+      const response = await configuration('read');
+      expect(response.status).toBe(200);
+      const { revision, current } = (await response.json()) as {
+        revision: string;
+        current: { targets: ClassicCardTarget[] };
+      };
+      expect(revision).toMatch(/^[a-f0-9]{64}$/);
+      expect(current.targets.length).toBeGreaterThanOrEqual(3);
+      return { revision, targets: current.targets };
+    }
+
+    it('reads counters without resetting them and separates counter failures from card failures', async () => {
+      const { revision, targets } = await readTopology();
+      const [healthy, counterTimeout, cardTimeout] = targets;
+      controller.diagnoseReceivingCard
+        .mockReturnValueOnce(diagnose(healthy))
+        .mockReturnValueOnce(diagnose(counterTimeout, timeout))
+        .mockReturnValueOnce({ target: cardTimeout, status: timeout });
+
+      const response = await configuration('diagnose-ethernet');
+      expect(response.status).toBe(200);
+      const report = await response.json();
+      expect(report.revision).toBe(revision);
+      expect(report.cards).toEqual([
+        { target: healthy, status: 'ok', bitErrors: counter },
+        { target: counterTimeout, status: 'ok', bitErrors: timeout },
+        { target: cardTimeout, status: 'timeout' },
+        ...targets.slice(3).map(target => ({ target, status: 'ok', bitErrors: counter })),
+      ]);
+      expect(controller.diagnoseReceivingCard.mock.calls).toEqual(
+        targets.map(target => [target, { bitErrors: true }]),
+      );
+      expect(controller.startBitErrorMeasurement).not.toHaveBeenCalled();
+    });
+
+    it('requires explicit confirmation and a current revision before probing selected cards', async () => {
+      const {
+        revision,
+        targets: [target],
+      } = await readTopology();
+      for (const confirmReset of [undefined, false, 'true']) {
+        const response = await configuration('start-ethernet', {
+          targets: [target],
+          confirmReset,
+          expectedRevision: revision,
+        });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+          message: expect.stringContaining('Подтвердите'),
+        });
+      }
+      const request = { targets: [target], confirmReset: true };
+      expect((await configuration('start-ethernet', request)).status).toBe(400);
+      controller.devices = [{ model: 20, mac: '00:12:34:56:78:9b', portCount: 4 }];
+      const stale = await configuration('start-ethernet', {
+        ...request,
+        expectedRevision: revision,
+      });
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ code: 'stale_topology' });
+      expect(controller.diagnoseReceivingCard).not.toHaveBeenCalled();
+      expect(controller.startBitErrorMeasurement).not.toHaveBeenCalled();
+    });
+
+    it('rejects empty, malformed and out-of-topology target selections before any reset', async () => {
+      const {
+        revision,
+        targets: [target],
+      } = await readTopology();
+      for (const targets of [
+        [],
+        [null],
+        [{ ...target, port: -1 }],
+        [target, { ...target, sender: 254 }],
+      ]) {
+        const response = await configuration('start-ethernet', {
+          targets,
+          confirmReset: true,
+          expectedRevision: revision,
+        });
+        expect(response.status).toBe(400);
+      }
+      expect(controller.startBitErrorMeasurement).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['unresponsive card', { status: timeout }],
+      ['timed-out counter', { status: responsive, bitErrors: timeout }],
+      [
+        'unknown counter marker',
+        { status: responsive, bitErrors: { outcome: 'unavailable', marker: 0xfe } },
+      ],
+    ])(
+      'refuses a reset for %s without resetting a previously checked card',
+      async (_label, failure) => {
+        const {
+          revision,
+          targets: [healthy, failed],
+        } = await readTopology();
+        controller.diagnoseReceivingCard
+          .mockReturnValueOnce(diagnose(healthy))
+          .mockReturnValueOnce({ target: failed, ...failure });
+        const response = await configuration('start-ethernet', {
+          targets: [healthy, failed],
+          confirmReset: true,
+          expectedRevision: revision,
+        });
+        expect(response.status).toBe(502);
+        expect(await response.json()).toMatchObject({
+          message: expect.stringContaining('Счётчики не сброшены'),
+        });
+        expect(controller.diagnoseReceivingCard).toHaveBeenCalledTimes(2);
+        expect(controller.startBitErrorMeasurement).not.toHaveBeenCalled();
+      },
+    );
+
+    it('preflights all unique targets and resets each once, including a card with marker 0xff', async () => {
+      const {
+        revision,
+        targets: [first, second],
+      } = await readTopology();
+      controller.diagnoseReceivingCard.mockReturnValueOnce(diagnose(first, notStarted));
+      controller.startBitErrorMeasurement.mockImplementation(() => {
+        expect(controller.diagnoseReceivingCard.mock.calls).toEqual(
+          [first, second].map(target => [target, { bitErrors: true }]),
+        );
+      });
+      const response = await configuration('start-ethernet', {
+        targets: [first, second, first],
+        confirmReset: true,
+        expectedRevision: revision,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ started: 2 });
+      expect(controller.startBitErrorMeasurement.mock.calls).toEqual([[first], [second]]);
+    });
+
+    it('reports the confirmed count after a reset failure and stops without retrying', async () => {
+      const {
+        revision,
+        targets: [first, second, third],
+      } = await readTopology();
+      controller.startBitErrorMeasurement
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('timeout'));
+      const response = await configuration('start-ethernet', {
+        targets: [first, second, third],
+        confirmReset: true,
+        expectedRevision: revision,
+      });
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({
+        message: expect.stringMatching(/Счётчик мог сброситься.*Подтверждено 1 из 3/),
+      });
+      expect(controller.startBitErrorMeasurement.mock.calls).toEqual([[first], [second]]);
+    });
+  });
+
+  it('keeps Ethernet diagnostics out of an active telemetry poll', async () => {
+    let finish!: () => void;
+    const run = vi.spyOn(NovastarLoader.prototype, 'run').mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = () => resolve([]);
+        }),
+    );
+    try {
+      expect((await telemetry()).status).toBe(200);
+      expect((await configuration('diagnose-ethernet')).status).toBe(409);
+      expect((await telemetry()).status).toBe(409);
+      expect(run).toHaveBeenCalledOnce();
+      expect(controller.readTopology).not.toHaveBeenCalled();
+    } finally {
+      finish?.();
+      run.mockRestore();
+    }
+    await vi.waitFor(() => expect(controller.isBusy).toBe(false));
+  });
 
   it('reads the classic topology over HTTP and rejects stale or overlapping configuration operations', async () => {
     const topology = decodeScreenConfig(
@@ -100,6 +315,7 @@ describe('NovaStar screen writes over HTTP', () => {
     await vi.waitFor(() => expect(controller.readTopology).toHaveBeenCalledOnce());
     try {
       expect((await configuration('apply-card')).status).toBe(409);
+      expect((await telemetry()).status).toBe(409);
       expect((await mapping({ path: device, enabled: true })).status).toBe(409);
       expect((await put('brightness', 42, -1)).status).toBe(409);
     } finally {
