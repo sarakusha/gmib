@@ -1,5 +1,13 @@
 # Repository Instructions
 
+## Evaluating User Suggestions
+
+Distinguish suggestions and exploratory questions from explicit requirements. Evaluate proposed
+approaches independently against the user's goal, the current implementation and the impact on
+existing users. When a suggestion has a significant drawback or rests on an incorrect assumption,
+explain the consequence before implementing it and recommend a concrete alternative with its
+trade-offs. Respect explicit requirements and the user's informed decision.
+
 ## Running gmib
 
 gmib checks configuration files for its activation signature during startup. Be careful when launching it from a sandbox or isolated environment: the app may not see the expected configs and
