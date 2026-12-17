@@ -1,8 +1,8 @@
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
+import LanIcon from '@mui/icons-material/Lan';
 import LinkIcon from '@mui/icons-material/Link';
 import ReloadIcon from '@mui/icons-material/Refresh';
-import LanIcon from '@mui/icons-material/SettingsInputHdmi';
 import UsbIcon from '@mui/icons-material/Usb';
 import type { Interpolation } from '@mui/material';
 import {
@@ -47,6 +47,7 @@ import DeviceIcon from './DeviceIcon';
 import Address from '@nibus/core/Address';
 
 import { reAddress } from '/@common/config';
+import type { Novastar } from '/@common/novastar';
 
 const tabName = 'devices';
 
@@ -105,13 +106,22 @@ const kindStyle: Interpolation<{ theme: Theme }> = ({ theme }) =>
 
 const StyledLinkIcon = styled(LinkIcon)(kindStyle);
 
-const StyledUsbIcon = styled(UsbIcon)`
-  ${kindStyle}
-`;
+const StyledUsbIcon = styled(UsbIcon)(kindStyle);
+const StyledLanIcon = styled(LanIcon)(kindStyle);
 
-const StyledLanIcon = styled(LanIcon)`
-  ${kindStyle}
-`;
+function ConnectionIcon({ network, path }: { network: boolean; path: string }) {
+  const Icon = network ? StyledLanIcon : StyledUsbIcon;
+  return (
+    <Tooltip title={`${network ? 'Сеть' : 'USB'} · ${path}`}>
+      <Icon />
+    </Tooltip>
+  );
+}
+
+function isNetworkController({ taurus, isSerial, path }: Novastar): boolean {
+  // Taurus uses TCP even over RNDIS. Older hosts may omit isSerial for classic controllers.
+  return Boolean(taurus) || (isSerial === undefined ? /^\d/.test(path) : !isSerial);
+}
 
 const Devices: React.FC = () => {
   const dispatch = useDispatch();
@@ -268,11 +278,7 @@ const Devices: React.FC = () => {
                         <StyledLinkIcon />
                       </Tooltip>
                     ) : (
-                      path && (
-                        <Tooltip title={path}>
-                          <StyledUsbIcon />
-                        </Tooltip>
-                      )
+                      path && <ConnectionIcon network={mib === 'charon'} path={path} />
                     )}
                   </Wrapper>
                 </ListItemIcon>
@@ -314,13 +320,10 @@ const Devices: React.FC = () => {
               <ListItemIcon>
                 <Wrapper>
                   <DeviceIcon color="inherit" />
-                  <Tooltip title={card.path}>
-                    {card.path[0] >= '0' && card.path[0] <= '9' ? (
-                      <StyledLanIcon />
-                    ) : (
-                      <StyledUsbIcon />
-                    )}
-                  </Tooltip>
+                  <ConnectionIcon
+                    network={isNetworkController(card)}
+                    path={card.taurus ? `${card.taurus.address}:${card.taurus.port}` : card.path}
+                  />
                 </Wrapper>
               </ListItemIcon>
               <ListItemText

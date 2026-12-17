@@ -11,6 +11,8 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 afterAll(() => vi.unstubAllGlobals());
 
 const state = vi.hoisted(() => ({
+  devices: vi.fn<() => unknown[]>(() => []),
+  novastars: vi.fn<() => unknown[]>(() => []),
   discover: vi.fn(),
   refetch: vi.fn(),
   reloadNibus: vi.fn(),
@@ -23,7 +25,11 @@ const state = vi.hoisted(() => ({
 vi.mock('../../common/authBaseQuery', () => ({ default: state.query }));
 vi.mock('/@common/remote', () => ({ isRemoteSession: true, version: '5.8.1' }));
 vi.mock('../api/novastar', () => ({
-  useNovastars: () => ({ novastars: [], isUninitialized: false, refetch: state.refetch }),
+  useNovastars: () => ({
+    novastars: state.novastars(),
+    isUninitialized: false,
+    refetch: state.refetch,
+  }),
   useDiscoverMutation: () => [state.discover],
 }));
 vi.mock('../api/screens', () => ({ useGetAddressesQuery: () => ({ data: [] }) }));
@@ -33,7 +39,7 @@ vi.mock('../store', () => ({
 }));
 vi.mock('../store/selectors', () => ({
   filterDevicesByAddress: () => [],
-  selectAllDevicesWithParent: () => [],
+  selectAllDevicesWithParent: state.devices,
   selectCurrentDeviceId: () => undefined,
   selectCurrentTab: () => 'devices',
   selectSessionVersion: () => state.version,
@@ -61,6 +67,39 @@ describe('Devices refresh', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    state.devices.mockReset();
+    state.novastars.mockReset();
+  });
+
+  it('distinguishes network devices, serial ports and downstream NiBUS devices', () => {
+    const charon = {
+      id: 'gateway',
+      mib: 'charon',
+      path: 'Charon 192.168.23.14:9761',
+      address: '::F3:06',
+    };
+    state.devices.mockReturnValue([
+      charon,
+      { ...charon, id: 'relay', path: charon.path + ' [GMIB]' },
+      { ...charon, id: 'child', mib: 'display', parent: charon },
+      { id: 'usb', mib: 'minihost', path: 'COM4', address: '::11:22' },
+    ]);
+    state.novastars.mockReturnValue([
+      { path: 'taurus:123', taurus: { address: '192.168.0.10', port: 16606 } },
+      { path: '192.168.0.11:5200' },
+      { path: '192.168.0.12/COM3', isSerial: true },
+      { path: '/dev/tty.usbserial-0001' },
+    ]);
+    act(() => root.render(<Devices />));
+    const icon = (id: string) => container.querySelector(`[data-id="${id}"] svg:last-child`);
+    for (const id of ['gateway', 'relay', 'taurus:123', '192.168.0.11:5200']) {
+      expect(icon(id)?.getAttribute('data-testid')).toBe('LanIcon');
+    }
+    expect(icon('taurus:123')?.getAttribute('aria-label')).toContain('192.168.0.10:16606');
+    expect(icon('child')?.getAttribute('data-testid')).toBe('LinkIcon');
+    for (const id of ['usb', '192.168.0.12/COM3', '/dev/tty.usbserial-0001']) {
+      expect(icon(id)?.getAttribute('data-testid')).toBe('UsbIcon');
+    }
   });
 
   const refresh = async (container: HTMLElement) => {
