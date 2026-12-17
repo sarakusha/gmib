@@ -63,7 +63,14 @@ function embeddedFlashOperations(parameters: SendParam[]): ClassicCardFlashOpera
 }
 
 type ParsedCardFile =
-  | { format: 'rcfgx'; config: ReceivingCardConfig }
+  | {
+      format: 'rcfgx' | 'oscfg';
+      profiles: readonly {
+        config: ReceivingCardConfig;
+        filename: string;
+        targets?: ClassicCardTarget[];
+      }[];
+    }
   | { format: 'ncp'; cabinets: NcpCabinetConfig[] };
 
 type ClassicCardController = ScreenConfigurator & {
@@ -81,14 +88,33 @@ async function parseCardFile(bytes: Buffer, filename: string): Promise<ParsedCar
     );
   switch (path.extname(filename).toLowerCase()) {
     case '.rcfgx':
-      return { format: 'rcfgx', config: decodeReceivingCardConfig(bytes) };
+      return {
+        format: 'rcfgx',
+        profiles: [{ filename: path.basename(filename), config: decodeReceivingCardConfig(bytes) }],
+      };
+    case '.oscfg': {
+      const { receivingCards, readFailures } = decodeOscfg(bytes);
+      if (readFailures.length)
+        throw new TypeError(
+          'Неполная копия OSCFG. При создании архива не удалось прочитать все карты.',
+        );
+      if (!receivingCards.length) throw new TypeError('В OSCFG нет параметров приёмных карт');
+      return {
+        format: 'oscfg',
+        profiles: receivingCards.map(({ filename, config, targets }) => ({
+          filename,
+          config,
+          targets: validateTargets([...targets]),
+        })),
+      };
+    }
     case '.ncp': {
       const { cabinets } = await decodeNcpConfig(bytes);
       if (!cabinets.length) throw new TypeError('NCP не содержит конфигураций кабинетов');
       return { format: 'ncp', cabinets };
     }
     default:
-      throw new TypeError('Выберите файл .rcfgx или .ncp');
+      throw new TypeError('Выберите файл .rcfgx, .ncp или .oscfg');
   }
 }
 
@@ -137,22 +163,26 @@ export async function inspectClassicReceivingCard(
   filename: string,
 ): Promise<ClassicCardInspection> {
   const file = await parseCardFile(bytes, filename);
-  if (file.format === 'rcfgx') {
-    const parameters = rcfgxParameters(file.config);
-    const { Width: width, Height: height, StandardLedModuleProp: module } = file.config.property;
-    const chip = module?.DriverChipType;
-    const chipName =
-      chip === undefined || chip === ChipTypeEnum.Unknown
-        ? undefined
-        : ChipTypeEnum[chip]?.replace(/^Chip_/, '');
-    const size = width > 0 && height > 0 ? `${width} × ${height} px` : undefined;
-    const model = [chipName, size].filter(Boolean).join(', ') || undefined;
-    return {
-      format: file.format,
-      cabinets: [
-        { index: 0, name: path.basename(filename), model, parameterCount: parameters.length },
-      ],
-    };
+  if (file.format !== 'ncp') {
+    const cabinets = file.profiles.map(({ config, filename: name, targets }, index) => {
+      const parameters = rcfgxParameters(config);
+      const { Width: width, Height: height, StandardLedModuleProp: module } = config.property;
+      const chip = module?.DriverChipType;
+      const chipName =
+        chip === undefined || chip === ChipTypeEnum.Unknown
+          ? undefined
+          : ChipTypeEnum[chip]?.replace(/^Chip_/, '');
+      const size = width > 0 && height > 0 ? `${width} × ${height} px` : undefined;
+      const model = [chipName, size].filter(Boolean).join(', ') || undefined;
+      return {
+        index,
+        name,
+        model,
+        parameterCount: parameters.length,
+        ...(targets ? { targets } : {}),
+      };
+    });
+    return { format: file.format, cabinets };
   }
   const cabinets: ClassicCardInspection['cabinets'] = [];
   let firstError: unknown;
@@ -456,10 +486,17 @@ export async function applyClassicReceivingCard(
   if (!Number.isInteger(cabinetIndex) || cabinetIndex < 0)
     throw new RangeError('Недопустимый индекс конфигурации кабинета');
   let configuration: { config: ReceivingCardConfig } | { cabinet: NcpCabinetConfig };
-  if (file.format === 'rcfgx') {
-    if (cabinetIndex !== 0) throw new RangeError('Конфигурация кабинета не найдена');
-    rcfgxParameters(file.config);
-    configuration = { config: file.config };
+  if (file.format !== 'ncp') {
+    const profile = file.profiles[cabinetIndex];
+    if (!profile) throw new RangeError('Конфигурация кабинета не найдена');
+    if (file.format === 'oscfg') {
+      // Only restore the embedded RCFGX. The SCR and sender configuration must stay untouched.
+      const mapped = new Set(profile.targets?.map(targetKey));
+      if (selected.some(target => !mapped.has(targetKey(target))))
+        throw new RangeError('В OSCFG выбранный профиль не назначен этой карте');
+    }
+    rcfgxParameters(profile.config);
+    configuration = { config: profile.config };
   } else {
     const cabinet = file.cabinets[cabinetIndex];
     if (!cabinet) throw new RangeError('Конфигурация кабинета не найдена');
@@ -502,6 +539,11 @@ export async function applyClassicReceivingCard(
         if (area && width > 0 && height > 0 && (width !== area.width || height !== area.height))
           differences.push(`в схеме ${area.width}×${area.height}, в файле ${width}×${height}`);
         const expected = module?.DriverChipType;
+        if (
+          file.format === 'oscfg' &&
+          (expected === undefined || expected === ChipTypeEnum.Unknown)
+        )
+          throw new Error('В OSCFG не указан драйвер карты');
         if (expected !== undefined && expected !== ChipTypeEnum.Unknown) {
           // Use the SDK decoder for extended driver IDs and chip subtypes. Ordinary
           // parameter differences are expected until this file has been applied.
@@ -509,6 +551,8 @@ export async function applyClassicReceivingCard(
             target,
             configuration.config,
           );
+          if (file.format === 'oscfg' && actual !== expected)
+            throw new Error('Не удалось подтвердить совпадение драйвера карты с копией OSCFG');
           if (actual !== undefined && actual !== ChipTypeEnum.Unknown && actual !== expected)
             differences.push(`драйвер карты ${chipName(actual)}, в файле ${chipName(expected)}`);
         }
@@ -529,7 +573,7 @@ export async function applyClassicReceivingCard(
   if (warnings.length) {
     const confirmation = createHash('sha256')
       .update(bytes)
-      .update(JSON.stringify({ selected, persist, warnings }))
+      .update(JSON.stringify({ cabinetIndex, selected, persist, warnings }))
       .digest('hex');
     if (compatibilityConfirmation !== confirmation)
       throw new RcfgxCompatibilityError(warnings, confirmation);

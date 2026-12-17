@@ -62,7 +62,7 @@ function request<Result>(operation: string) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
     }
     if (
-      operation === 'export-cards' &&
+      (operation === 'export-cards' || body.file?.filename.toLowerCase().endsWith('.oscfg')) &&
       !supportsFeature('novastarCardBackup', version, isRemoteSession)
     )
       return { error: { status: 404, data: 'Резервная копия OSCFG недоступна на этом хосте' } };

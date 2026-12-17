@@ -139,8 +139,20 @@ describe('classic configuration transport', () => {
       const { default: classic } = await import('./classicConfiguration');
       const address = { path: 'COM4', connectionId: 'current' };
       const request = { ...address, expectedRevision: 'a'.repeat(64) };
+      const backup = { ...address, file: { filename: 'file.OSCFG', content: 'AA==' } };
       transport.baseQuery.mockResolvedValue({ data: { content: 'AA==' } });
       const results = [
+        store.dispatch(classic.endpoints.inspectClassicCard.initiate(backup)).unwrap(),
+        store
+          .dispatch(
+            classic.endpoints.applyClassicCard.initiate({
+              ...backup,
+              cabinetIndex: 0,
+              targets: [{ sender: 0, port: 0, receivingCard: 0 }],
+              persist: false,
+            }),
+          )
+          .unwrap(),
         store.dispatch(classic.endpoints.exportClassicCards.initiate(request)).unwrap(),
         store.dispatch(classic.endpoints.exportClassicTopology.initiate(request)).unwrap(),
         store
@@ -152,6 +164,8 @@ describe('classic configuration transport', () => {
       if (supported) {
         await Promise.all(results);
         expect(transport.baseQuery.mock.calls.map(([args]) => args.url)).toEqual([
+          'novastar/configuration/inspect-card',
+          'novastar/configuration/apply-card',
           'novastar/configuration/export-cards',
           'novastar/configuration/export-topology',
           'novastar/configuration/save-card',

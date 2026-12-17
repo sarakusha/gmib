@@ -247,7 +247,13 @@ const ClassicConfigurationTab: React.FC<{
   const blockedRef = useRef(false);
   const lastTopology = useRef<string | undefined>(undefined);
   const titleId = useId();
-  const knownTargets = state?.current.targets ?? [];
+  const cabinet = card?.inspection.cabinets.find(item => item.index === cabinetIndex);
+  const fromBackup = card?.inspection.format === 'oscfg';
+  const originalAddresses = fromBackup ? new Set(cabinet?.targets?.map(targetKey)) : undefined;
+  const allTargets = state?.current.targets ?? [];
+  const knownTargets = originalAddresses
+    ? allTargets.filter(target => originalAddresses.has(targetKey(target)))
+    : allTargets;
   const selectedKeys = new Set(selectedTargets);
   const targets = knownTargets.filter(target => selectedKeys.has(targetKey(target)));
   const selection = targets.map(targetKey).join(',');
@@ -257,7 +263,6 @@ const ClassicConfigurationTab: React.FC<{
   const portGroups = Map.groupBy(knownTargets, target => `${target.sender}:${target.port}`);
   const selectByPort =
     portGroups.size > 1 && supportsFeature('novastarCardPortSelection', version, isRemoteSession);
-  const cabinet = card?.inspection.cabinets.find(item => item.index === cabinetIndex);
   const unsupportedNcp =
     card?.inspection.format === 'ncp' &&
     (!supportsFeature('novastarNcpPreflight', version, isRemoteSession) ||
@@ -440,12 +445,12 @@ const ClassicConfigurationTab: React.FC<{
           file: card.file,
           cabinetIndex: cabinet.index,
           targets,
-          persist: card.inspection.format === 'rcfgx' && persist,
+          persist: card.inspection.format !== 'ncp' && persist,
           ...(flashOperations.length ? { confirmEmbeddedFlash: true } : {}),
           ...(compatibility ? { compatibilityConfirmation: compatibility.confirmation } : {}),
         }).unwrap();
         if (request === generation.current) {
-          if (result.saveToken && card.inspection.format === 'rcfgx' && !persist)
+          if (result.saveToken && card.inspection.format !== 'ncp' && !persist)
             setPendingSave({ token: result.saveToken, targets: selection });
           enqueueSnackbar(result.message, { variant: 'success' });
         }
@@ -514,7 +519,7 @@ const ClassicConfigurationTab: React.FC<{
     topology: 'Топология из SCR будет записана, сохранена и проверена на контроллере.',
     restore:
       'GMIB восстановит схему, сохранённую перед первой заменой. Параметры приёмных карт из RCFGX и NCP останутся без изменений.',
-    card: `Выбрано карт: ${targets.length}. ${cardConfirmationText}`,
+    card: `Выбрано карт: ${targets.length}. ${fromBackup ? 'Схема экрана останется без изменений. ' : ''}${cardConfirmationText}`,
   };
   const toggleTarget = (key: string, checked: boolean) =>
     setSelectedTargets(previous =>
@@ -669,8 +674,8 @@ const ClassicConfigurationTab: React.FC<{
           )}
         </Stack>
         <FilePicker
-          accept=".rcfgx,.ncp"
-          label="Выбрать RCFGX или NCP"
+          accept={supportsCardBackup ? '.rcfgx,.ncp,.oscfg' : '.rcfgx,.ncp'}
+          label={supportsCardBackup ? 'Выбрать RCFGX, NCP или OSCFG' : 'Выбрать RCFGX или NCP'}
           filename={cardFilename}
           disabled={blocked || Boolean(operation || confirmation) || reading === 'topology'}
           onSelect={file => void loadFile('card', file)}
@@ -681,11 +686,12 @@ const ClassicConfigurationTab: React.FC<{
             <TextField
               select
               size="small"
-              label="Кабинет из файла"
+              label={fromBackup ? 'Профиль из резервной копии' : 'Кабинет из файла'}
               value={cabinetIndex}
               disabled={busy}
               onChange={event => {
                 setCabinetIndex(Number(event.target.value));
+                setPendingSave(undefined);
                 setConfirmation(undefined);
                 setSelectedTargets([]);
                 setPersist(false);
@@ -693,7 +699,9 @@ const ClassicConfigurationTab: React.FC<{
             >
               {card.inspection.cabinets.map(item => (
                 <MenuItem key={item.index} value={item.index}>
-                  {item.name || `Кабинет ${item.index + 1}`}
+                  {fromBackup
+                    ? `Профиль ${item.index + 1} · карт: ${item.targets?.length ?? 0}`
+                    : item.name || `Кабинет ${item.index + 1}`}
                   {item.model ? ` (${item.model})` : ''}
                 </MenuItem>
               ))}
@@ -714,6 +722,14 @@ const ClassicConfigurationTab: React.FC<{
               </Alert>
             ) : null}
             {flashWarning && <Alert severity="warning">{flashWarning}</Alert>}
+            {fromBackup && (
+              <Typography variant="body2" color="text.secondary">
+                Из OSCFG можно применить только параметры карт по исходным адресам. Схема экрана
+                останется без изменений.
+                {cabinet &&
+                  ` Доступно карт в текущей схеме: ${knownTargets.length} из ${originalAddresses?.size}.`}
+              </Typography>
+            )}
             <Typography variant="subtitle1">Карты для записи</Typography>
             {knownTargets.length > 1 && (
               <FormControlLabel
@@ -784,9 +800,13 @@ const ClassicConfigurationTab: React.FC<{
                 })}
               </Stack>
             ) : (
-              <Typography color="text.secondary">Нет адресов приёмных карт для записи.</Typography>
+              <Typography color="text.secondary">
+                {fromBackup && !cabinet
+                  ? 'Сначала выберите профиль.'
+                  : 'Нет адресов приёмных карт для записи.'}
+              </Typography>
             )}
-            {card.inspection.format === 'rcfgx' && (
+            {card.inspection.format !== 'ncp' && (
               <FormControlLabel
                 control={
                   <Checkbox

@@ -173,6 +173,66 @@ describe('classic receiving card configuration', () => {
     expect(mocks.encodeOscfg).not.toHaveBeenCalled();
   });
 
+  it('restores only the mapped RCFGX profile from OSCFG after driver checks', async () => {
+    const config = { ...rccb, binary: bytes };
+    mocks.decodeOscfg.mockReturnValue({
+      receivingCards: [
+        { filename: 'one.rcfgx', targets: [first], config: rccb },
+        { filename: 'two.rcfgx', targets: [second], config },
+      ],
+      readFailures: [],
+    });
+    const controller = fixture();
+    const preview = await inspectClassicReceivingCard(bytes, 'backup.OSCFG');
+    expect(preview.format).toBe('oscfg');
+    expect(preview.cabinets[1]).toMatchObject({
+      name: 'two.rcfgx',
+      index: 1,
+      targets: [second],
+      model: 'ICN2053, 320 × 120 px',
+    });
+    await expect(controller.apply('backup.oscfg', 1, [first, second])).rejects.toThrow(
+      'не назначен',
+    );
+    expect(controller.session.connection.send).not.toHaveBeenCalled();
+    await expect(controller.apply('backup.oscfg', 1, [second])).rejects.toThrow(
+      'совпадение драйвера',
+    );
+    controller.verifyReceivingCardConfig.mockResolvedValueOnce({
+      ...matched,
+      observedDriverChipType: ChipTypeEnum.Chip_MBI5153,
+    });
+    await expect(controller.apply('backup.oscfg', 1, [second])).rejects.toThrow(
+      'совпадение драйвера',
+    );
+    expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
+    controller.verifyReceivingCardConfig.mockResolvedValue({
+      ...matched,
+      observedDriverChipType: ChipTypeEnum.Chip_ICN2053,
+    });
+    const result = await controller.apply('backup.oscfg', 1, [second]);
+    expect(controller.applyReceivingCardConfig).toHaveBeenCalledExactlyOnceWith(second, config);
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+    expect(result.saveToken).toBeTruthy();
+  });
+
+  it('rejects partial, empty and flash-writing OSCFG profiles before talking to the hardware', async () => {
+    const receivingCards = [{ filename: 'card.rcfgx', config: rccb, targets: [first] }];
+    mocks.decodeOscfg
+      .mockReturnValueOnce({ receivingCards, readFailures: [second] })
+      .mockReturnValueOnce({ receivingCards: [], readFailures: [] })
+      .mockReturnValue({ receivingCards, readFailures: [] });
+    const controller = fixture();
+    await expect(controller.apply('backup.oscfg', 0, [first])).rejects.toThrow('Неполная');
+    await expect(controller.apply('backup.oscfg', 0, [first])).rejects.toThrow('нет параметров');
+    mocks.getParameters.mockReturnValue([
+      { ...parameter, address: AddressMapping.ParameterStore2SpiFlashAddr },
+    ]);
+    await expect(controller.apply('backup.oscfg', 0, [first])).rejects.toThrow('флеш-памяти');
+    expect(controller.session.connection.send).not.toHaveBeenCalled();
+    expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
   it('inspects file type, cabinet model and writable records', async () => {
     await expect(inspectClassicReceivingCard(bytes, 'test.NCP')).resolves.toEqual({
       format: 'ncp',

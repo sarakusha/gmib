@@ -16,11 +16,13 @@ export interface ClassicCardFlashOperation {
 }
 
 export interface ClassicCardInspection {
-  format: 'rcfgx' | 'ncp';
+  format: 'rcfgx' | 'ncp' | 'oscfg';
   cabinets: {
     index: number;
     name: string;
     model?: string;
+    /** OSCFG profiles can only be restored to addresses recorded in the archive. */
+    targets?: ClassicCardTarget[];
     /** Numeric receiver model for NCP, or null if the package does not identify it. */
     modelId?: number | null;
     parameterCount: number;

@@ -97,7 +97,7 @@ describe('NovaStar Classic configuration', () => {
     });
   };
   const choose = async (accept: string, name: string) => {
-    const input = container.querySelector<HTMLInputElement>(`input[accept="${accept}"]`);
+    const input = container.querySelector<HTMLInputElement>(`input[accept^="${accept}"]`);
     if (!input) throw new Error(`Missing file input: ${accept}`);
     Object.defineProperty(input, 'files', {
       configurable: true,
@@ -303,12 +303,56 @@ describe('NovaStar Classic configuration', () => {
     render();
     await click('Конфигурация');
     expect(buttons('Сохранить все карты в OSCFG')).toHaveLength(0);
+    expect(container.querySelector('input[accept*=".oscfg"]')).toBeNull();
     mock.version = '5.8.1';
     render();
     await click('Сохранить все карты в OSCFG');
     expect(mock.exportCards).toHaveBeenCalledWith({ ...address, expectedRevision: state.revision });
     expect(saveClassicConfiguration).toHaveBeenCalledWith('YWJj', 'oscfg');
     expect(mock.applyCard).not.toHaveBeenCalled();
+  });
+
+  it('only offers matching OSCFG addresses and leaves the SCR untouched', async () => {
+    const another = { ...target, port: 2 };
+    mock.query.mockReturnValue({
+      currentData: { ...state, current: { ...state.current, targets: [target, another] } },
+    });
+    mock.inspectCard.mockReturnValue(
+      unwrap({
+        format: 'oscfg',
+        cabinets: [
+          {
+            index: 0,
+            name: '0_1_2.rcfgx',
+            targets: [target, { ...target, port: 3 }],
+            parameterCount: 12,
+          },
+        ],
+      }),
+    );
+    render();
+    await click('Конфигурация');
+    await choose('.rcfgx,.ncp,.oscfg', 'copy.oscfg');
+    expect(container.textContent).toContain('Доступно карт в текущей схеме: 1 из 2');
+    expect(container.textContent).not.toContain('Контроллер 1, порт 3');
+    expect(button('Применить к картам').disabled).toBe(true);
+    const [card, persist] = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(persist.checked).toBe(false);
+    act(() => card.click());
+    await click('Применить к картам');
+    expect(button('Подтвердить').closest('[role="dialog"]')?.textContent).toContain(
+      'Схема экрана останется без изменений',
+    );
+    await click('Подтвердить');
+    expect(mock.applyCard).toHaveBeenCalledWith({
+      ...address,
+      file: { filename: 'copy.oscfg', content: 'dGVzdA==' },
+      cabinetIndex: 0,
+      targets: [target],
+      persist: false,
+    });
+    expect(mock.restore).not.toHaveBeenCalled();
+    expect(mock.applyTopology).not.toHaveBeenCalled();
   });
 
   it('saves the inspected current revision locally and previews the original before restore', async () => {
