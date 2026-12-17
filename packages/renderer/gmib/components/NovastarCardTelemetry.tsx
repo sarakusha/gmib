@@ -14,6 +14,7 @@ type Props = {
   loading?: boolean;
   failed?: boolean;
   ready: boolean;
+  taurus: boolean;
 };
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
@@ -39,7 +40,10 @@ function CardGrid({
   selectors: Set<NovastarSelector>;
 }) {
   // Some devices omit grid coordinates. Keep every address visible in that case.
-  const positioned = new Set(cards.map(c => `${c.column}:${c.row}`)).size === cards.length;
+  const multipleSenders = new Set(cards.map(c => c.sender)).size > 1;
+  const positioned =
+    cards.every(c => c.column >= 0 && c.row >= 0) &&
+    new Set(cards.map(c => `${c.column}:${c.row}`)).size === cards.length;
   const columns = positioned ? Math.max(...cards.map(c => c.column)) + 1 : 0;
   return (
     <Box sx={{ overflowX: 'auto' }}>
@@ -55,7 +59,7 @@ function CardGrid({
         {cards.map(c => {
           const values = readings(c, selectors);
           const offline = c.working === false;
-          const address = `Порт ${c.port + 1} · Карта ${c.card + 1}`;
+          const address = `${multipleSenders ? `К${c.sender + 1} · ` : ''}Порт ${c.port + 1} · Карта ${c.card + 1}`;
           return (
             <Box
               key={`${c.sender}:${c.port}:${c.card}`}
@@ -97,7 +101,28 @@ function CardGrid({
   );
 }
 
-export default function TaurusTelemetry({ screens, selectors, loading, failed, ready }: Props) {
+function classicReadings(c: CabinetInfo): CabinetInfo {
+  const temperature = c.status?.tempInfoInScanCard;
+  const voltage = c.status?.voltageInfoInScanCard;
+  return {
+    ...c,
+    working: Boolean(c.status || c.mcuVersion != null || c.fpgaVersion != null),
+    temperature: temperature?.IsValid ? temperature.Value : null,
+    voltage: voltage?.IsValid ? voltage.Value : null,
+  };
+}
+
+export default function NovastarCardTelemetry({
+  screens: input,
+  selectors,
+  loading,
+  failed,
+  ready,
+  taurus,
+}: Props) {
+  const screens = taurus
+    ? input
+    : input.map(([id, items]): [string, CabinetInfo[]] => [id, items.map(classicReadings)]);
   const cards = screens.flatMap(([, items]) => items);
   const known = cards.length > 0 && cards.every(c => c.working != null);
   return (

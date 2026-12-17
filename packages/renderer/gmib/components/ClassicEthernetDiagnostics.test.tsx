@@ -36,11 +36,6 @@ vi.mock('/@common/remote', () => ({
   },
   version: undefined,
 }));
-vi.mock('@novastar/screen/getScreenLocation', () => ({
-  getScreenLocation: () => ({ cols: 1, rows: 1 }),
-}));
-vi.mock('./ModuleInfo', () => ({ default: () => null }));
-
 function Toolbar() {
   const [toolbar] = useToolbar();
   return <div role="toolbar">{toolbar}</div>;

@@ -2,9 +2,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { NovastarSelector } from '/@common/helpers';
+import { type CabinetInfo, NovastarSelector } from '/@common/helpers';
 
-import TaurusTelemetry from './TaurusTelemetry';
+import NovastarCardTelemetry from './NovastarCardTelemetry';
 
 const card = {
   screen: 0,
@@ -44,7 +44,14 @@ it('shows one-based addresses, readings and availability from the last Taurus po
     voltage: null,
   };
   act(() =>
-    root.render(<TaurusTelemetry screens={[['0', [offline, card]]]} ready selectors={selectors} />),
+    root.render(
+      <NovastarCardTelemetry
+        taurus
+        screens={[['0', [offline, card]]]}
+        ready
+        selectors={selectors}
+      />,
+    ),
   );
   const active = container.querySelector('[aria-label="Порт 1 · Карта 1"]');
   expect(container.textContent).toContain('На связи 1 из 2');
@@ -60,7 +67,8 @@ it('does not count missing status as a failed probe on older hosts', () => {
   const legacy = { ...card, working: undefined };
   act(() =>
     root.render(
-      <TaurusTelemetry
+      <NovastarCardTelemetry
+        taurus
         screens={[['0', [legacy, { ...legacy, card: 1 }]]]}
         ready
         selectors={new Set([NovastarSelector.FPGA_Version])}
@@ -76,7 +84,8 @@ it('distinguishes login, initial, pending and failed states', () => {
   const render = (ready: boolean, loading = false, failed = false) =>
     act(() =>
       root.render(
-        <TaurusTelemetry
+        <NovastarCardTelemetry
+          taurus
           screens={[]}
           selectors={selectors}
           ready={ready}
@@ -93,4 +102,44 @@ it('distinguishes login, initial, pending and failed states', () => {
   expect(container.querySelector('[role=progressbar]')).not.toBeNull();
   render(true, false, true);
   expect(container.textContent).toContain('Не удалось');
+});
+
+it('renders Classic status, version-only responses and timeouts with port addresses', () => {
+  const status = {
+    tempInfoInScanCard: { IsValid: 1, Value: 27 },
+    voltageInfoInScanCard: { IsValid: 0, Value: 50 },
+  } as CabinetInfo['status'];
+  const classic = {
+    ...card,
+    working: undefined,
+    temperature: undefined,
+    voltage: undefined,
+    fpgaVersion: undefined,
+  };
+  act(() =>
+    root.render(
+      <NovastarCardTelemetry
+        taurus={false}
+        ready
+        screens={[
+          [
+            '0',
+            [
+              { ...classic, status },
+              { ...classic, port: 1, fpgaVersion: 'V1' },
+              { ...classic, port: 1, card: 1 },
+            ],
+          ],
+        ]}
+        selectors={new Set([...selectors, NovastarSelector.FPGA_Version])}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain('На связи 2 из 3');
+  expect(container.textContent).toContain('27 °C');
+  expect(container.textContent).not.toContain('50 В');
+  expect(container.textContent).toContain('FPGA V1');
+  expect(container.querySelector('[aria-label="Порт 2 · Карта 2"]')?.textContent).toContain(
+    'Нет ответа',
+  );
 });
