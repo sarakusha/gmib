@@ -7,6 +7,7 @@ export type FeatureName =
   | 'novastarNcpPreflight'
   | 'novastarTopologyRevision'
   | 'novastarCabinetLayout'
+  | 'novastarRcfgxCompatibility'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
   | 'playerEngine'
@@ -42,6 +43,7 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarNcpPreflight: '5.8.1',
   novastarTopologyRevision: '5.8.1',
   novastarCabinetLayout: '5.8.1',
+  novastarRcfgxCompatibility: '5.8.1',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
   playerEngine: '4.11.0',

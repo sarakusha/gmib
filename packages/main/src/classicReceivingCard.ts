@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import AddressMapping from '@novastar/native/AddressMapping';
@@ -247,6 +248,17 @@ async function checkNcpTarget(
 const describeError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+export class RcfgxCompatibilityError extends Error {
+  constructor(
+    readonly warnings: string[],
+    readonly confirmation: string,
+  ) {
+    super(`Проверьте совместимость RCFGX. ${warnings[0]}`);
+  }
+}
+
+const chipName = (type: ChipTypeEnum) => ChipTypeEnum[type]?.replace(/^Chip_/, '') ?? type;
+
 export async function applyClassicReceivingCard(
   controller: ClassicCardController,
   bytes: Buffer,
@@ -256,6 +268,7 @@ export async function applyClassicReceivingCard(
   persist: boolean,
   assertCurrent: () => void = () => {},
   confirmEmbeddedFlash = false,
+  compatibilityConfirmation?: string,
 ): Promise<ClassicCardApplyResult> {
   const selected = validateTargets(targets);
   const file = await parseCardFile(bytes, filename);
@@ -287,11 +300,39 @@ export async function applyClassicReceivingCard(
 
   // NCP can persist settings on the very first card. Probe every address before any write.
   const expectedModel = 'cabinet' in configuration ? ncpModelId(configuration.cabinet) : undefined;
+  const warnings: string[] = [];
+  const areas = new Map(
+    current.screens.flatMap(screen => (screen.cabinets ?? []).map(c => [targetKey(c), c] as const)),
+  );
   for (const target of selected) {
     try {
       assertCurrent();
-      if ('config' in configuration) await checkRcfgxSupport(controller, target);
-      else await checkNcpTarget(controller, target, expectedModel);
+      if ('config' in configuration) {
+        await checkRcfgxSupport(controller, target);
+        assertCurrent();
+        const area = areas.get(targetKey(target));
+        const {
+          Width: width,
+          Height: height,
+          StandardLedModuleProp: module,
+        } = configuration.config.property;
+        const differences = [];
+        if (area && width > 0 && height > 0 && (width !== area.width || height !== area.height))
+          differences.push(`в схеме ${area.width}×${area.height}, в файле ${width}×${height}`);
+        const expected = module?.DriverChipType;
+        if (expected !== undefined && expected !== ChipTypeEnum.Unknown) {
+          // Use the SDK decoder for extended driver IDs and chip subtypes. Ordinary
+          // parameter differences are expected until this file has been applied.
+          const { observedDriverChipType: actual } = await controller.verifyReceivingCardConfig(
+            target,
+            configuration.config,
+          );
+          if (actual !== undefined && actual !== ChipTypeEnum.Unknown && actual !== expected)
+            differences.push(`драйвер карты ${chipName(actual)}, в файле ${chipName(expected)}`);
+        }
+        if (differences.length)
+          warnings.push(`Карта ${targetLabel(target)} — ${differences.join(', ')}.`);
+      } else await checkNcpTarget(controller, target, expectedModel);
       assertCurrent();
     } catch (error) {
       throw new Error(
@@ -301,6 +342,15 @@ export async function applyClassicReceivingCard(
         },
       );
     }
+  }
+
+  if (warnings.length) {
+    const confirmation = createHash('sha256')
+      .update(bytes)
+      .update(JSON.stringify({ selected, persist, warnings }))
+      .digest('hex');
+    if (compatibilityConfirmation !== confirmation)
+      throw new RcfgxCompatibilityError(warnings, confirmation);
   }
 
   let completed = 0;

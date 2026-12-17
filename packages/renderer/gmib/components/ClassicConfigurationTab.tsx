@@ -214,6 +214,10 @@ const ClassicConfigurationTab: React.FC<{
   const [operation, setOperation] = useState<keyof typeof operationTitles>();
   const [error, setError] = useState<string>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [compatibility, setCompatibility] = useState<{
+    warnings: string[];
+    confirmation: string;
+  }>();
   const generation = useRef(0);
   const locked = useRef(false);
   const blockedRef = useRef(false);
@@ -348,6 +352,7 @@ const ClassicConfigurationTab: React.FC<{
     const request = ++generation.current;
     locked.current = true;
     setConfirmation(undefined);
+    setCompatibility(undefined);
     setError(undefined);
     setOperation(confirmation);
     try {
@@ -359,6 +364,7 @@ const ClassicConfigurationTab: React.FC<{
           targets,
           persist: card.inspection.format === 'rcfgx' && persist,
           ...(flashOperations.length ? { confirmEmbeddedFlash: true } : {}),
+          ...(compatibility ? { compatibilityConfirmation: compatibility.confirmation } : {}),
         }).unwrap();
         if (request === generation.current) {
           enqueueSnackbar(result.message, { variant: 'success' });
@@ -386,11 +392,20 @@ const ClassicConfigurationTab: React.FC<{
       }
     } catch (reason) {
       if (request === generation.current) {
+        const detail = (
+          reason as
+            { data?: { code?: string; warnings?: string[]; confirmation?: string } } | undefined
+        )?.data;
         if (
-          confirmation === 'topology' &&
-          topology &&
-          (reason as { data?: { code?: string } } | undefined)?.data?.code === 'stale_topology'
+          confirmation === 'card' &&
+          detail?.code === 'rcfgx_compatibility' &&
+          detail.confirmation &&
+          Array.isArray(detail.warnings) &&
+          supportsFeature('novastarRcfgxCompatibility', version, isRemoteSession)
         ) {
+          setCompatibility({ warnings: detail.warnings, confirmation: detail.confirmation });
+          setConfirmation('card');
+        } else if (confirmation === 'topology' && topology && detail?.code === 'stale_topology') {
           setTopology({ ...topology, stale: true });
         } else setError(errorMessage(reason));
       }
@@ -635,7 +650,10 @@ const ClassicConfigurationTab: React.FC<{
                 <Button
                   variant="contained"
                   disabled={busy || !canConfirm.card}
-                  onClick={() => setConfirmation('card')}
+                  onClick={() => {
+                    setCompatibility(undefined);
+                    setConfirmation('card');
+                  }}
                 >
                   Применить к картам
                 </Button>
@@ -654,6 +672,15 @@ const ClassicConfigurationTab: React.FC<{
           <>
             <DialogTitle id={titleId}>{confirmationTitles[confirmation]}</DialogTitle>
             <DialogContent>
+              {confirmation === 'card' && compatibility && (
+                <Alert severity="warning" sx={{ mb: 2 }}>
+                  RCFGX отличается от текущей конфигурации. Продолжайте, только если хотите изменить
+                  эти параметры.
+                  {compatibility.warnings.map(warning => (
+                    <div key={warning}>{warning}</div>
+                  ))}
+                </Alert>
+              )}
               <DialogContentText>{confirmationText[confirmation]}</DialogContentText>
             </DialogContent>
             <DialogActions>
@@ -663,7 +690,7 @@ const ClassicConfigurationTab: React.FC<{
                 disabled={busy || !canConfirm[confirmation]}
                 onClick={() => void confirmOperation()}
               >
-                Подтвердить
+                {confirmation === 'card' && compatibility ? 'Всё равно применить' : 'Подтвердить'}
               </Button>
             </DialogActions>
           </>

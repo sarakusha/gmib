@@ -3,7 +3,11 @@ import express from 'express';
 import { MAX_CLASSIC_BASE64_LENGTH, MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
 
 import master, { ScreenWriteTargetError } from './MasterBrowser';
-import { applyClassicReceivingCard, inspectClassicReceivingCard } from './classicReceivingCard';
+import {
+  applyClassicReceivingCard,
+  inspectClassicReceivingCard,
+  RcfgxCompatibilityError,
+} from './classicReceivingCard';
 import {
   applyClassicTopology,
   ClassicTopologyChangedError,
@@ -59,6 +63,7 @@ api.post('/:operation', async (req, res) => {
     persist,
     confirmEmbeddedFlash,
     expectedRevision,
+    compatibilityConfirmation,
   } = req.body ?? {};
   const { operation } = req.params;
   if (typeof path !== 'string' || !path || typeof connectionId !== 'string' || !connectionId) {
@@ -116,6 +121,7 @@ api.post('/:operation', async (req, res) => {
               persist,
               assertCurrent,
               confirmEmbeddedFlash === true,
+              typeof compatibilityConfirmation === 'string' ? compatibilityConfirmation : undefined,
             );
           }
           default:
@@ -127,6 +133,17 @@ api.post('/:operation', async (req, res) => {
     res.json(result);
   } catch (error) {
     let status = 502;
+    if (error instanceof RcfgxCompatibilityError) {
+      res
+        .status(409)
+        .json({
+          code: 'rcfgx_compatibility',
+          message: error.message,
+          warnings: error.warnings,
+          confirmation: error.confirmation,
+        });
+      return;
+    }
     if (error instanceof ClassicTopologyChangedError) {
       res.status(409).json({ code: 'stale_topology', message: error.message });
       return;

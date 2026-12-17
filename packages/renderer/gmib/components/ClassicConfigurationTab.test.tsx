@@ -516,6 +516,37 @@ describe('NovaStar Classic configuration', () => {
     },
   );
 
+  it('asks before overriding mismatched RCFGX settings and clears the override after use', async () => {
+    mock.applyCard.mockReturnValueOnce({
+      unwrap: () =>
+        Promise.reject(
+          Object.assign(new Error('Conflict'), {
+            status: 409,
+            data: {
+              code: 'rcfgx_compatibility',
+              warnings: ['Карта 1/2/3 — в схеме 40×40, в файле 320×120.'],
+              confirmation: 'consent',
+            },
+          }),
+        ),
+    });
+    render();
+    await click('Конфигурация');
+    await choose('.rcfgx,.ncp', 'panel.rcfgx');
+    act(() => {
+      container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+    });
+    await click('Применить к картам');
+    await click('Подтвердить');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('в схеме 40×40');
+    expect(mock.applyCard).toHaveBeenCalledOnce();
+    await click('Всё равно применить');
+    expect(mock.applyCard.mock.calls[1][0]).toMatchObject({ compatibilityConfirmation: 'consent' });
+    await click('Применить к картам');
+    await click('Подтвердить');
+    expect(mock.applyCard.mock.calls[2][0]).not.toHaveProperty('compatibilityConfirmation');
+  });
+
   it('confirms embedded NCP flash commands only for the selected cabinet', async () => {
     const normalCabinet = { index: 4, name: 'Без команд флеш-памяти', parameterCount: 1 };
     mock.inspectCard

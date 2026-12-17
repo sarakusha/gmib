@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyClassicReceivingCard,
   inspectClassicReceivingCard,
+  RcfgxCompatibilityError,
 } from '../src/classicReceivingCard';
 
 const mocks = vi.hoisted(() => ({
@@ -75,6 +76,7 @@ function fixture() {
       persist = false,
       assertCurrent?: () => void,
       confirmEmbeddedFlash?: boolean,
+      confirmation?: string,
     ) =>
       applyClassicReceivingCard(
         hardware as unknown as Parameters<typeof applyClassicReceivingCard>[0],
@@ -85,6 +87,7 @@ function fixture() {
         persist,
         assertCurrent,
         confirmEmbeddedFlash,
+        confirmation,
       ),
   };
 }
@@ -94,7 +97,7 @@ beforeEach(() => {
   mocks.decodeNcp.mockResolvedValue({ cabinets: [cabinet] });
   mocks.decodeRcfgx.mockReturnValue(rccb);
   mocks.getParameters.mockReturnValue([parameter]);
-  mocks.readTopology.mockResolvedValue({ current: { targets: [first, second] } });
+  mocks.readTopology.mockResolvedValue({ current: { targets: [first, second], screens: [] } });
 });
 
 describe('classic receiving card configuration', () => {
@@ -353,17 +356,23 @@ describe('classic receiving card configuration', () => {
       controller.apply('test.rcfgx', 0, [first, second], true, assertCurrent),
     ).rejects.toThrow('Подключение изменилось');
     expect(controller.applyReceivingCardConfig.mock.calls).toEqual([[first, rccb]]);
-    expect(controller.verifyReceivingCardConfig).not.toHaveBeenCalled();
+    expect(controller.verifyReceivingCardConfig).toHaveBeenCalledTimes(2);
+    expect(controller.verifyReceivingCardConfig.mock.invocationCallOrder[1]).toBeLessThan(
+      controller.applyReceivingCardConfig.mock.invocationCallOrder[0],
+    );
     expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
   });
 
   it('writes and verifies each explicit card before any flash save', async () => {
     const controller = fixture();
-    controller.verifyReceivingCardConfig.mockResolvedValueOnce({
-      ...matched,
-      status: 'incomplete',
-      skipped: [{ reason: 'command' }],
-    });
+    controller.verifyReceivingCardConfig
+      .mockResolvedValueOnce(matched)
+      .mockResolvedValueOnce(matched)
+      .mockResolvedValueOnce({
+        ...matched,
+        status: 'incomplete',
+        skipped: [{ reason: 'command' }],
+      });
     await expect(
       controller.apply('test.rcfgx', 0, [first, first, second], true),
     ).resolves.toMatchObject({
@@ -374,18 +383,22 @@ describe('classic receiving card configuration', () => {
       [second, rccb],
     ]);
     expect(controller.persistReceivingCardConfig.mock.calls).toEqual([[first], [second]]);
-    expect(controller.verifyReceivingCardConfig.mock.invocationCallOrder[1]).toBeLessThan(
+    expect(controller.verifyReceivingCardConfig.mock.invocationCallOrder[3]).toBeLessThan(
       controller.persistReceivingCardConfig.mock.invocationCallOrder[0],
     );
   });
 
   it('reports the failing address with partial progress and does not save on mismatch', async () => {
     const controller = fixture();
-    controller.verifyReceivingCardConfig.mockResolvedValueOnce(matched).mockResolvedValueOnce({
-      status: 'mismatch',
-      comparisons: [{ status: 'mismatch', field: 'GlobalBrightness' }],
-      skipped: [],
-    });
+    controller.verifyReceivingCardConfig
+      .mockResolvedValueOnce(matched)
+      .mockResolvedValueOnce(matched)
+      .mockResolvedValueOnce(matched)
+      .mockResolvedValueOnce({
+        status: 'mismatch',
+        comparisons: [{ status: 'mismatch', field: 'GlobalBrightness' }],
+        skipped: [],
+      });
     await expect(controller.apply('test.rcfgx', 0, [first, second], true)).rejects.toThrow(
       /2\/2\/3.*GlobalBrightness.*Завершено карт: 1 из 2/,
     );
@@ -394,7 +407,7 @@ describe('classic receiving card configuration', () => {
 
   it('does not save when a comparable RCFGX range could not be read', async () => {
     const controller = fixture();
-    controller.verifyReceivingCardConfig.mockResolvedValueOnce({
+    controller.verifyReceivingCardConfig.mockResolvedValueOnce(matched).mockResolvedValueOnce({
       ...matched,
       status: 'incomplete',
       skipped: [{ reason: 'read-failed' }],
@@ -402,6 +415,40 @@ describe('classic receiving card configuration', () => {
     await expect(controller.apply('test.rcfgx', 0, [first], true)).rejects.toThrow(
       /не удалось прочитать параметры для проверки/,
     );
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit consent for changed RCFGX dimensions and driver, bound to the exact operation', async () => {
+    const controller = fixture();
+    mocks.readTopology.mockResolvedValue({
+      current: {
+        targets: [first, second],
+        screens: [{ cabinets: [{ ...first, width: 40, height: 40 }] }],
+      },
+    });
+    controller.verifyReceivingCardConfig.mockResolvedValue({
+      ...matched,
+      observedDriverChipType: ChipTypeEnum.Chip_MBI5153,
+    });
+    const conflict = await controller.apply('test.rcfgx', 0, [first]).catch(error => error);
+    expect(conflict).toBeInstanceOf(RcfgxCompatibilityError);
+    expect(conflict.warnings).toEqual([
+      expect.stringMatching(/1\/1\/1.*40×40.*320×120.*MBI5153.*ICN2053/),
+    ]);
+    await expect(
+      controller.apply('test.rcfgx', 0, [first], true, undefined, false, conflict.confirmation),
+    ).rejects.toThrow(RcfgxCompatibilityError);
+    expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
+    await controller.apply(
+      'test.rcfgx',
+      0,
+      [first],
+      false,
+      undefined,
+      false,
+      conflict.confirmation,
+    );
+    expect(controller.applyReceivingCardConfig).toHaveBeenCalledOnce();
     expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
   });
 

@@ -23,6 +23,7 @@ type ApplyCard = WithFile & {
   targets: ClassicCardTarget[];
   persist: boolean;
   confirmEmbeddedFlash?: boolean;
+  compatibilityConfirmation?: string;
 };
 
 export async function readClassicConfigurationFile(file: File): Promise<ClassicConfigurationFile> {
@@ -49,7 +50,10 @@ export async function readClassicConfigurationFile(file: File): Promise<ClassicC
 
 function request<Result>(operation: string) {
   return async (
-    body: ClassicConfigurationDevice & { file?: ClassicConfigurationFile },
+    body: ClassicConfigurationDevice & {
+      file?: ClassicConfigurationFile;
+      compatibilityConfirmation?: string;
+    },
     api: Parameters<typeof baseQuery>[1],
     extra: Parameters<typeof baseQuery>[2],
   ) => {
@@ -77,6 +81,11 @@ function request<Result>(operation: string) {
         error: { status: 409, data: 'Для записи NCP обновите удалённый GMIB до 5.8.1 или новее.' },
       };
     }
+    if (
+      body.compatibilityConfirmation &&
+      !supportsFeature('novastarRcfgxCompatibility', version, isRemoteSession)
+    )
+      return { error: { status: 409, data: 'Проверка RCFGX требует GMIB 5.8.1 или новее.' } };
     const result = await baseQuery(
       {
         url: `novastar/configuration/${operation}`,
