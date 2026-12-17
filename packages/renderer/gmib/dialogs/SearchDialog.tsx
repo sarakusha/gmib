@@ -36,6 +36,8 @@ import useDefaultKeys from '../util/useDefaultKeys';
 
 import type { FinderOptions } from '/@common/helpers';
 
+export const nibusSearchTitle = 'Поиск устройств NiBUS';
+
 type Props = {
   open: boolean;
   close: () => void;
@@ -107,7 +109,7 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
   });
   return (
     <Dialog open={open} aria-labelledby="search-title" onClose={close}>
-      <DialogTitle id="search-title">Поиск устройств</DialogTitle>
+      <DialogTitle id="search-title">{nibusSearchTitle}</DialogTitle>
       <DialogContent sx={{ position: 'relative', px: 0 }}>
         <Paper square sx={{ bgcolor: 'primary.main', color: 'primary.contrastText' }}>
           <Tabs

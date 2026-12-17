@@ -25,7 +25,7 @@ import nata from '../../assets/nata.svg';
 import novastarApi from '../api/novastar';
 import ActivateDialog from '../dialogs/ActivateDialog';
 import RemoteHostsDialog from '../dialogs/RemoteHostsDialog';
-import SearchDialog from '../dialogs/SearchDialog';
+import SearchDialog, { nibusSearchTitle } from '../dialogs/SearchDialog';
 import WindowsFirewallDialog from '../dialogs/WindowsFirewallDialog';
 import WindowsTaurusRoutesDialog from '../dialogs/WindowsTaurusRoutesDialog';
 import TaurusRoutesProvider from '../providers/TaurusRoutesProvider';
@@ -275,9 +275,11 @@ const App: React.FC = () => {
               </Typography>
             </Box>
             {toolbar}
-            <Tooltip title="Поиск новых устройств" enterDelay={500}>
+            <Tooltip title={nibusSearchTitle} enterDelay={500}>
               <div>
                 <IconButton
+                  aria-label={nibusSearchTitle}
+                  aria-haspopup="dialog"
                   color="inherit"
                   onClick={searchOpen}
                   disabled={!hasLink}
