@@ -430,6 +430,75 @@ describe('NovaStar Classic configuration', () => {
     expect(mock.restore).toHaveBeenCalledWith({ ...address, expectedRevision: state.revision });
   });
 
+  it('hides routine SCR notices from older hosts without suppressing compatibility failures', async () => {
+    mock.remote = true;
+    mock.version = '5.8.0';
+    const reason = 'В SCR указан порт 3 контроллера 1. Доступно портов: 2.';
+    mock.inspectTopology.mockReturnValue(
+      unwrap({
+        target: incoming,
+        canApply: false,
+        warnings: [
+          'Сохранённая топология экрана будет заменена.',
+          'Меняются адреса карт. При загрузке и восстановлении в картах за пределами выбранной схемы могут остаться прежние параметры.',
+          reason,
+        ],
+      }),
+    );
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+    expect(container.textContent).not.toContain('будет заменена');
+    expect(container.textContent).not.toContain('Меняются адреса карт');
+    expect(container.textContent).toContain(reason);
+  });
+
+  const extra = { ...target, receivingCard: target.receivingCard + 1 };
+  const excludedNotice = 'Карты, не вошедшие в схему, могут сохранить прежние настройки.';
+  it.each([
+    ['resize', [target], [target], false],
+    ['add', [target], [target, extra], false],
+    ['reorder', [target, extra], [extra, target], false],
+    ['remove', [target, extra], [target], true],
+    ['change port', [target], [{ ...target, port: 0 }], true],
+  ] as const)(
+    'explains excluded addresses only at SCR confirmation (%s)',
+    async (_, before, after, excluded) => {
+      mock.query.mockReturnValue({
+        currentData: { ...state, current: { ...state.current, targets: before } },
+      });
+      mock.inspectTopology.mockReturnValue(
+        unwrap({
+          target: { ...incoming, targets: after },
+          warnings: [],
+          sourceRevision: state.revision,
+        }),
+      );
+      render();
+      await click('Конфигурация');
+      await choose('.scr', 'display.scr');
+      expect(document.body.textContent).not.toContain(excludedNotice);
+      await click('Применить SCR');
+      const dialog = button('Подтвердить').closest('[role="dialog"]');
+      expect(dialog?.textContent?.includes(excludedNotice)).toBe(excluded);
+      expect(dialog?.querySelector('[role="alert"]')).toBeNull();
+      await click('Отмена');
+      expect(mock.applyTopology).not.toHaveBeenCalled();
+    },
+  );
+
+  it('compares the backup, not the selected SCR, when confirming a restore', async () => {
+    mock.query.mockReturnValue({
+      currentData: { ...state, backup: { layout: { ...incoming, targets: [extra] } } },
+    });
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+    await click('Восстановить исходную схему');
+    expect(button('Подтвердить').closest('[role="dialog"]')?.textContent).toContain(excludedNotice);
+    expect(mock.restore).not.toHaveBeenCalled();
+  });
+
   it('requires a fresh preview and a second confirmation after a conflict on the master', async () => {
     mock.applyTopology.mockReturnValueOnce({
       unwrap: () =>
@@ -447,14 +516,14 @@ describe('NovaStar Classic configuration', () => {
     const updated = 'b'.repeat(64);
     mock.query.mockReturnValue({ currentData: { ...state, revision: updated } });
     mock.inspectTopology.mockReturnValue(
-      unwrap({ target: incoming, warnings: ['Меняются адреса карт'], sourceRevision: updated }),
+      unwrap({ target: incoming, warnings: [], sourceRevision: updated }),
     );
     render();
     await click('Проверить заново');
     expect(mock.read).toHaveBeenCalledOnce();
     expect(mock.inspectTopology).toHaveBeenCalledTimes(2);
     expect(mock.applyTopology).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain('Меняются адреса карт');
+    expect(container.textContent).not.toContain('Повторите проверку SCR');
     await click('Применить SCR');
     await click('Подтвердить');
     expect(mock.applyTopology).toHaveBeenLastCalledWith({

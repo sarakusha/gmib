@@ -360,7 +360,7 @@ async function prepare(
   target: ScrConfig,
   targetSummary: ClassicTopologySummary,
 ) {
-  const { config: current, storedOnly, warning } = read;
+  const { config: current, storedOnly } = read;
   const key = hardwareKey(controller);
   if (!key) throw new Error('Не удалось определить аппаратный идентификатор контроллера');
   const backup = getBackups()[key] ?? encodeBackup(current, storedOnly);
@@ -385,16 +385,7 @@ async function prepare(
   const currentSummary = summarize(current.screens);
   assertSameSenders(baselineSummary, targetSummary);
   assertSameSenders(currentSummary, targetSummary);
-  const warnings: string[] = warning ? [warning] : [];
-  if (!isDeepStrictEqual(describeTopology(current.screens), describeTopology(target.screens))) {
-    warnings.push('Сохранённая топология экрана будет заменена.');
-  }
-  if (!isDeepStrictEqual(currentSummary.targets, targetSummary.targets)) {
-    warnings.push(
-      'Меняются адреса карт. При загрузке и восстановлении в картах за пределами выбранной схемы могут остаться прежние параметры.',
-    );
-  }
-  return { key, backup, warnings };
+  return { key, backup };
 }
 
 async function writeAndVerify(
@@ -493,14 +484,14 @@ export async function inspectClassicTopology(
     };
   }
   try {
-    const { key, warnings } = await prepare(
+    const { key } = await prepare(
       controller,
       { ...read, config: read.config },
       target,
       targetSummary,
     );
     const sourceRevision = topologyRevision(key, read.config, getBackups()[key]);
-    return { target: targetSummary, warnings, sourceRevision };
+    return { target: targetSummary, warnings: read.warning ? [read.warning] : [], sourceRevision };
   } catch (error) {
     return {
       target: targetSummary,

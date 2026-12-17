@@ -191,6 +191,18 @@ const phaseTitles = {
 const legacyRgbNotice =
   'Доступна обычная RGB-схема MCTRL300. Расширенный виртуальный режим недоступен.';
 
+// Older hosts embed routine layout changes in the SCR warning list.
+const legacyPreviewNotices = new Set([
+  legacyRgbNotice,
+  'Сохранённая топология экрана будет заменена.',
+  'Меняются адреса карт. При загрузке и восстановлении в картах за пределами выбранной схемы могут остаться прежние параметры.',
+]);
+
+function excludesCards(current: ClassicTopologyTarget[], next: ClassicTopologyTarget[]) {
+  const addresses = new Set(next.map(targetKey));
+  return current.some(card => !addresses.has(targetKey(card)));
+}
+
 const ClassicConfigurationTab: React.FC<{
   path: string;
   connectionId: string;
@@ -525,6 +537,12 @@ const ClassicConfigurationTab: React.FC<{
   } else if (persist) {
     cardConfirmationText = 'Параметры будут сохранены во флеш-память выбранных карт.';
   }
+  const nextLayout =
+    confirmation === 'topology'
+      ? topology?.inspection.target
+      : confirmation === 'restore'
+        ? state?.backup?.layout
+        : undefined;
   const confirmationText = {
     save: `GMIB повторно сверит параметры всех выбранных карт (${targets.length}) с применённым RCFGX, затем сохранит их без повторной передачи файла.`,
     topology: 'Топология из SCR будет записана, сохранена и проверена на контроллере.',
@@ -616,7 +634,7 @@ const ClassicConfigurationTab: React.FC<{
               topology.inspection.warnings
                 .filter(
                   warning =>
-                    warning !== legacyRgbNotice &&
+                    !legacyPreviewNotices.has(warning) &&
                     (isFetching || queryError || warning !== readWarning),
                 )
                 .map(warning => (
@@ -896,6 +914,11 @@ const ClassicConfigurationTab: React.FC<{
                 </Alert>
               )}
               <DialogContentText>{confirmationText[confirmation]}</DialogContentText>
+              {nextLayout && excludesCards(allTargets, nextLayout.targets) && (
+                <DialogContentText sx={{ mt: 1 }}>
+                  Карты, не вошедшие в схему, могут сохранить прежние настройки.
+                </DialogContentText>
+              )}
               {confirmation === 'restore' && supportsBackup && state?.backup && (
                 <Stack spacing={2} sx={{ mt: 2 }}>
                   <TopologyTable

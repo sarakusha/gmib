@@ -258,7 +258,7 @@ describe('classic SCR topology', () => {
       { width: 200, height: 120, cards: 15, ports: [0, 1, 3] },
     ]);
     expect(result.target.targets.at(-1)).toEqual({ sender: 0, port: 3, receivingCard: 4 });
-    expect(result.warnings).toContainEqual(expect.stringContaining('Меняются адреса'));
+    expect(result.warnings).toEqual([]);
     expect(device.preflightOscfgRestore).toHaveBeenCalledTimes(2);
     expect(device.restoreOscfg).not.toHaveBeenCalled();
     expect(store.set).not.toHaveBeenCalled();
@@ -282,7 +282,7 @@ describe('classic SCR topology', () => {
       { ...original.current.screens[0], offset: { x: screen.X, y: screen.Y } },
     ]);
     expect(preview.target.targets).toEqual(original.current.targets);
-    expect(preview.warnings).toContain('Сохранённая топология экрана будет заменена.');
+    expect(preview.warnings).toEqual([]);
   });
 
   it('enumerates a simple grid with nonzero sender, port and screen origin', async () => {
@@ -350,7 +350,8 @@ describe('classic SCR topology', () => {
     expect(device.restoreOscfg).toHaveBeenCalledOnce();
     expect(store.set).toHaveBeenCalledOnce();
     const refreshed = await inspectClassicTopology(controller, fixture, 'first.scr');
-    expect(refreshed.warnings).toContainEqual(expect.stringContaining('Меняются адреса'));
+    expect(refreshed.warnings).toEqual([]);
+    expect(refreshed.sourceRevision).toBe(result.revision);
     await applyClassicTopology(controller, fixture, 'first.scr', refreshed.sourceRevision!);
     expect(device.restoreOscfg).toHaveBeenCalledTimes(2);
   });
