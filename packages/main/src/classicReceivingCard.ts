@@ -231,10 +231,10 @@ export async function inspectClassicReceivingCard(
   return { format: file.format, cabinets };
 }
 
-const targetLabel = ({ sender, port, receivingCard }: ClassicCardTarget): string =>
+export const targetLabel = ({ sender, port, receivingCard }: ClassicCardTarget): string =>
   `${sender + 1}/${port + 1}/${receivingCard + 1}`;
 
-function validateTargets(targets: ClassicCardTarget[]): ClassicCardTarget[] {
+export function validateTargets(targets: ClassicCardTarget[]): ClassicCardTarget[] {
   if (!Array.isArray(targets) || !targets.length)
     throw new RangeError('Выберите принимающие карты');
   const limit: ClassicCardTarget = {
@@ -291,7 +291,7 @@ async function checkNcpTarget(
     );
 }
 
-const describeError = (error: unknown): string =>
+export const describeError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 export class RcfgxCompatibilityError extends Error {
@@ -315,7 +315,10 @@ const pendingSaves = new WeakMap<
   }
 >();
 
-function progressReporter(total: number, onProgress?: (progress: ClassicCardProgress) => void) {
+export function progressReporter(
+  total: number,
+  onProgress?: (progress: ClassicCardProgress) => void,
+) {
   return (phase: ClassicCardProgress['phase'], index: number, fraction = 0) => {
     onProgress?.({
       phase,

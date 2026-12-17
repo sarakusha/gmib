@@ -1,10 +1,16 @@
 import express from 'express';
 
+import type { CardCalibrationRequest } from '/@common/cardCalibration';
 import type { ClassicCardProgress } from '/@common/classicReceivingCard';
 import type { TaurusLayout } from './taurusLayout';
 
 import { MAX_CLASSIC_BASE64_LENGTH, MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
 
+import {
+  CalibrationChangedError,
+  invalidateCalibration,
+  runCardCalibration,
+} from './cardCalibration';
 import master, { ScreenWriteTargetError } from './MasterBrowser';
 import {
   applyClassicReceivingCard,
@@ -126,6 +132,20 @@ api.post(['/:operation', '/taurus/:operation'], async (req, res) => {
       taurus?: TaurusLayout,
     ) => {
       switch (operation) {
+        case 'calibration': {
+          requireRevision(expectedRevision);
+          const request = req.body as CardCalibrationRequest;
+          return runCardCalibration(
+            controller,
+            request,
+            () => {
+              assertCurrent();
+              if (res.destroyed) throw new Error('Операция прервана');
+            },
+            onProgress,
+            taurus,
+          );
+        }
         case 'export-cards':
           return exportClassicCardBackup(
             controller,
@@ -187,10 +207,12 @@ api.post(['/:operation', '/taurus/:operation'], async (req, res) => {
             case 'export-topology':
               return layout.exportTopology(requireRevision(expectedRevision));
             case 'restore-topology':
+              invalidateCalibration(layout.owner);
               return layout.restore(requireRevision(expectedRevision));
             case 'inspect-topology':
             case 'apply-topology': {
               const { bytes, filename } = decodeFile(file);
+              if (operation === 'apply-topology') invalidateCalibration(layout.owner);
               return operation === 'inspect-topology'
                 ? layout.preview(bytes, filename)
                 : layout.apply(bytes, filename, requireRevision(expectedRevision));
@@ -201,10 +223,13 @@ api.post(['/:operation', '/taurus/:operation'], async (req, res) => {
                 throw new TypeError('Выберите RCFGX или OSCFG');
               return inspectClassicReceivingCard(bytes, filename);
             }
+            case 'calibration':
             case 'apply-card':
             case 'export-cards':
             case 'save-card':
-              if (operation === 'apply-card') layout.check(requireRevision(expectedRevision));
+              if (operation === 'calibration' || operation === 'apply-card')
+                layout.check(requireRevision(expectedRevision));
+              if (operation === 'apply-card') invalidateCalibration(layout.owner);
               return withCards((controller, assertCurrent, report) =>
                 cards(controller, assertCurrent, report, layout),
               );
@@ -260,6 +285,10 @@ api.post(['/:operation', '/taurus/:operation'], async (req, res) => {
         warnings: error.warnings,
         confirmation: error.confirmation,
       });
+      return;
+    }
+    if (error instanceof CalibrationChangedError) {
+      res.status(409).json({ code: 'stale_calibration', message: error.message });
       return;
     }
     if (error instanceof ClassicTopologyChangedError) {

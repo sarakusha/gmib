@@ -45,8 +45,41 @@ const controller = {
   restoreOscfg: vi.fn(),
   diagnoseReceivingCard: vi.fn(),
   startBitErrorMeasurement: vi.fn(),
+  inspectReceivingCardCalibration: vi.fn(),
+  restoreReceivingCardCalibration: vi.fn(),
+  persistReceivingCardCalibration: vi.fn(),
   session: { connection: { isConnected: true, once: vi.fn() } },
 };
+
+const inspectCard = (target: ClassicCardTarget, checksum = 1) => ({
+  target,
+  source: { source: 'receiving-card-flash', raw: 0 },
+  flash: {
+    status: 'ready',
+    verification: 'coefficients',
+    rows: 1,
+    columns: 1,
+    modules: [{ row: 0, column: 0, status: 'present', expectedFlash: true, checksum }],
+  },
+});
+
+function enableCalibration() {
+  controller.inspectReceivingCardCalibration.mockImplementation((target: ClassicCardTarget) =>
+    inspectCard(target),
+  );
+  controller.restoreReceivingCardCalibration.mockImplementation((target: ClassicCardTarget) => ({
+    ...inspectCard(target),
+    persisted: false,
+  }));
+  controller.persistReceivingCardCalibration.mockResolvedValue(undefined);
+}
+
+async function nextToken(response: Response) {
+  expect(response.status).toBe(200);
+  const { token } = (await response.json()) as { token: string };
+  expect(token).toBeTruthy();
+  return token;
+}
 
 describe('NovaStar screen writes over HTTP', () => {
   const app = express().use(express.json()).use(api);
@@ -164,6 +197,75 @@ describe('NovaStar screen writes over HTTP', () => {
     afterEach(() => {
       master.telemetry.cache.delete(path);
       master['taurusControls'].delete(path);
+    });
+
+    it('saves the preview across short Taurus sessions, only after confirmation and without reloading modules', async () => {
+      enableCalibration();
+      const session = { path, connectionId: 'login' };
+      const state = (await (
+        await configuration('taurus/read', session)
+      ).json()) as ClassicTopologyState;
+      const run = (stage: string, extra: object = {}) =>
+        configuration('taurus/calibration', {
+          ...session,
+          expectedRevision: state.revision,
+          targets: [first, second],
+          stage,
+          ...extra,
+        });
+      const token = await nextToken(await run('check'));
+      expect(controller.restoreReceivingCardCalibration).not.toHaveBeenCalled();
+      expect((await run('save', { token, confirmSave: true })).status).toBe(409);
+      const preview = await nextToken(await run('load', { token }));
+      expect(controller.restoreReceivingCardCalibration.mock.calls).toEqual([
+        [first, { persist: false }],
+        [second, { persist: false }],
+      ]);
+      expect((await run('save', { token: preview })).status).toBe(400);
+      expect(
+        (await run('save', { token: preview, confirmSave: true, targets: [second] })).status,
+      ).toBe(409);
+      expect(controller.persistReceivingCardCalibration).not.toHaveBeenCalled();
+      const save = () => run('save', { token: preview, confirmSave: true });
+      expect((await save()).status).toBe(200);
+      expect((await save()).status).toBe(409);
+      expect(controller.persistReceivingCardCalibration.mock.calls).toEqual([[first], [second]]);
+      expect(controller.restoreReceivingCardCalibration).toHaveBeenCalledTimes(2);
+      expect(withTaurusController).toHaveBeenCalled();
+      expect(controller.readTopology).not.toHaveBeenCalled();
+    });
+
+    it('stops a Taurus preview after the layout changes during the module check', async () => {
+      enableCalibration();
+      const session = { path, connectionId: 'login' };
+      const state = (await (
+        await configuration('taurus/read', session)
+      ).json()) as ClassicTopologyState;
+      const run = (fields: object) =>
+        configuration('taurus/calibration', {
+          ...session,
+          expectedRevision: state.revision,
+          targets: [first],
+          ...fields,
+        });
+      const token = await nextToken(await run({ stage: 'check' }));
+      client.getLedScreenConfiguration
+        .mockResolvedValueOnce({ screens: [screen] })
+        .mockResolvedValueOnce({ screens: [{ ...screen, id: 2 }] });
+      expect((await run({ stage: 'load', token })).status).toBe(409);
+      expect(controller.restoreReceivingCardCalibration).not.toHaveBeenCalled();
+      expect(controller.persistReceivingCardCalibration).not.toHaveBeenCalled();
+    });
+
+    it('rejects the legacy combined Taurus write and does not touch the cards', async () => {
+      const result = await fetch(new URL('/taurus/calibration/apply', url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, targets: [first] }),
+      });
+      expect(result.status).toBe(409);
+      expect(await result.text()).toContain('отдельно');
+      expect(withTaurusController).not.toHaveBeenCalled();
     });
 
     it('re-reads and validates the player layout for SCR export, apply and rollback without TCP/5200', async () => {
@@ -314,7 +416,7 @@ describe('NovaStar screen writes over HTTP', () => {
       try {
         expect((await read()).status).toBe(409);
         expect(() => master.telemetry(path)?.start({ selectors: new Set() })).toThrow(/занят/);
-        await expect(master.runTaurusCalibration(path, [], false)).rejects.toMatchObject({
+        await expect(master.inspectTaurusCalibration(path, [])).rejects.toMatchObject({
           status: 409,
         });
       } finally {
@@ -385,6 +487,83 @@ describe('NovaStar screen writes over HTTP', () => {
       expect(current.targets.length).toBeGreaterThanOrEqual(3);
       return { revision, targets: current.targets };
     }
+
+    it('validates Classic addresses and does not authorize an incomplete module check', async () => {
+      enableCalibration();
+      const {
+        revision: expectedRevision,
+        targets: [first, second],
+      } = await readTopology();
+      const check = (targets: ClassicCardTarget[]) =>
+        configuration('calibration', { stage: 'check', expectedRevision, targets });
+      expect((await check([])).status).toBe(400);
+      expect((await check([{ ...first, port: 255 }])).status).toBe(400);
+      expect((await check([{ ...first, sender: 9 }])).status).toBe(400);
+      expect(controller.inspectReceivingCardCalibration).not.toHaveBeenCalled();
+      controller.inspectReceivingCardCalibration
+        .mockResolvedValueOnce(inspectCard(first))
+        .mockResolvedValueOnce({ target: second, flash: { status: 'module-fault', modules: [] } });
+      const result = await check([first, first, second]);
+      expect(result.status).toBe(200);
+      expect(await result.json()).not.toHaveProperty('token');
+      expect(controller.inspectReceivingCardCalibration.mock.calls).toEqual([[first], [second]]);
+      expect(
+        (
+          await configuration('calibration', {
+            stage: 'load',
+            expectedRevision,
+            targets: [first, second],
+          })
+        ).status,
+      ).toBe(409);
+      expect(controller.restoreReceivingCardCalibration).not.toHaveBeenCalled();
+    });
+
+    it('rechecks all Classic cards and refuses a changed checksum before the first flash write', async () => {
+      enableCalibration();
+      const {
+        revision: expectedRevision,
+        targets: [first, second],
+      } = await readTopology();
+      const run = (fields: object) =>
+        configuration('calibration', { expectedRevision, targets: [first, second], ...fields });
+      const token = await nextToken(await run({ stage: 'check' }));
+      const preview = await nextToken(await run({ stage: 'load', token }));
+      controller.inspectReceivingCardCalibration
+        .mockResolvedValueOnce(inspectCard(first))
+        .mockResolvedValueOnce(inspectCard(second, 2));
+      const save = () => run({ stage: 'save', token: preview, confirmSave: true });
+      expect((await save()).status).toBe(409);
+      expect((await save()).status).toBe(409);
+      expect(controller.persistReceivingCardCalibration).not.toHaveBeenCalled();
+    });
+
+    it('stops a Classic flash save on timeout, reports completed cards and blocks replay', async () => {
+      enableCalibration();
+      const {
+        revision: expectedRevision,
+        targets: [first, second, third],
+      } = await readTopology();
+      const run = (fields: object) =>
+        configuration('calibration', {
+          expectedRevision,
+          targets: [first, second, third],
+          ...fields,
+        });
+      const token = await nextToken(await run({ stage: 'check' }));
+      const preview = await nextToken(await run({ stage: 'load', token }));
+      controller.persistReceivingCardCalibration
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('timeout'));
+      const save = () => run({ stage: 'save', token: preview, confirmSave: true });
+      const result = await save();
+      expect(result.status).toBe(502);
+      expect(await result.text()).toContain('1 из 3');
+      expect((await save()).status).toBe(409);
+      expect(controller.persistReceivingCardCalibration.mock.calls).toEqual([[first], [second]]);
+      expect(controller.restoreReceivingCardCalibration).toHaveBeenCalledTimes(3);
+      expect(controller.configurationBusy).toBe(false);
+    });
 
     it('reads counters without resetting them and separates counter failures from card failures', async () => {
       const { revision, targets } = await readTopology();

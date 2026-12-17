@@ -1,3 +1,4 @@
+import type { CardCalibrationRequest, CardCalibrationResult } from '/@common/cardCalibration';
 import { supportsFeature } from '/@common/capabilities';
 import { isTaurusPath } from '/@common/novastar';
 import {
@@ -66,6 +67,11 @@ function request<Result>(operation: string) {
       isTaurusPath(body.path) &&
       operation !== 'diagnose-ethernet' &&
       operation !== 'start-ethernet';
+    if (
+      operation === 'calibration' &&
+      !supportsFeature('novastarCardCalibration', version, isRemoteSession)
+    )
+      return { error: { status: 404, data: 'Для коррекции с плат нужен GMIB 5.8.1' } };
     if (
       !supportsFeature(
         taurus ? 'taurusConfiguration' : 'novastarConfiguration',
@@ -144,6 +150,11 @@ const classicApi = novastarApi
   .enhanceEndpoints({ addTagTypes: ['ClassicTopology'] })
   .injectEndpoints({
     endpoints: build => ({
+      runCardCalibration: build.mutation<CardCalibrationResult, CardCalibrationRequest>({
+        queryFn: request<CardCalibrationResult>('calibration'),
+        invalidatesTags: (result, error, device) =>
+          error?.status === 409 ? topologyTag(result, error, device) : [],
+      }),
       diagnoseClassicEthernet: build.mutation<ClassicEthernetReport, ClassicConfigurationDevice>({
         queryFn: request<ClassicEthernetReport>('diagnose-ethernet'),
       }),
@@ -190,6 +201,7 @@ const classicApi = novastarApi
   });
 
 export const {
+  useRunCardCalibrationMutation,
   useDiagnoseClassicEthernetMutation,
   useStartClassicEthernetMutation,
   useGetClassicConfigurationQuery,

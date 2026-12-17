@@ -44,7 +44,7 @@ import ReceivingCardSelection, {
   receivingCardSelectionKey as targetKey,
 } from './ReceivingCardSelection';
 import TaurusConfigurationTab from './TaurusConfigurationTab';
-import TaurusCalibration from './TaurusCalibration';
+import ReceivingCardCalibration, { type CalibrationViewState } from './ReceivingCardCalibration';
 import TaurusNcpConfiguration from './TaurusNcpConfiguration';
 import type { Novastar } from '/@common/novastar';
 import TopologyPreview, { TopologyTable, TopologyWarning } from './TopologyPreview';
@@ -171,6 +171,10 @@ const ClassicConfigurationTab: React.FC<{
   selected: boolean;
 }> = ({ path, connectionId, deviceBusy, selected, progress, taurus }) => {
   const address = { path, connectionId };
+  const [calibration, setCalibration] = useState<CalibrationViewState>(() => ({
+    selected: new Set(),
+  }));
+  const clearCalibration = () => setCalibration({ selected: new Set() });
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const { enqueueSnackbar } = useSnackbar();
   const {
@@ -301,6 +305,7 @@ const ClassicConfigurationTab: React.FC<{
     if (!state?.current || isFetching) return;
     const currentTopology = state.revision ?? JSON.stringify(state.current);
     if (lastTopology.current && lastTopology.current !== currentTopology) {
+      clearCalibration();
       setPendingSave(undefined);
       setOmittedTables(undefined);
       setSelectedTargets([]);
@@ -420,6 +425,7 @@ const ClassicConfigurationTab: React.FC<{
     setCompatibility(undefined);
     setError(undefined);
     setOperation(confirmation);
+    if (confirmation !== 'save') clearCalibration();
     try {
       if (confirmation === 'card' && card && cabinet && targets.length) {
         setPendingSave(undefined);
@@ -706,6 +712,7 @@ const ClassicConfigurationTab: React.FC<{
             disabled={busy || !hasTopology || Boolean(confirmation)}
             firmwareProgress={taurus.firmwareProgress}
             ncpProgress={taurus.ncpProgress}
+            onBeforeWrite={clearCalibration}
             cardFilename={cardFilename}
             onCardFile={file => {
               if (file) void loadFile('card', file);
@@ -838,15 +845,20 @@ const ClassicConfigurationTab: React.FC<{
         )}
       </ConfigurationSection>
 
-      {taurus && allTargets.length > 0 && (
-        <TaurusCalibration
-          key={state?.revision}
-          path={path}
-          addresses={allTargets}
-          progress={taurus.calibrationProgress}
-          disabled={busy || !hasTopology || Boolean(confirmation)}
-        />
-      )}
+      {supportsFeature('novastarCardCalibration', version, isRemoteSession) &&
+        state?.revision &&
+        allTargets.length > 0 && (
+          <ReceivingCardCalibration
+            key={state.revision}
+            {...address}
+            revision={state.revision}
+            addresses={allTargets}
+            progress={progress}
+            state={calibration}
+            onChange={setCalibration}
+            disabled={busy || !hasTopology || Boolean(confirmation)}
+          />
+        )}
       <Dialog
         open={Boolean(confirmation)}
         maxWidth={confirmation === 'restore' ? 'md' : 'sm'}

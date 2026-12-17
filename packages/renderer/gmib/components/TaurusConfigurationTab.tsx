@@ -22,7 +22,6 @@ import {
 } from './ConfigurationSection';
 import TopologyPreview, { TopologyTable, TopologyWarning } from './TopologyPreview';
 import TaurusNcpConfiguration from './TaurusNcpConfiguration';
-import TaurusCalibration from './TaurusCalibration';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
 const errorMessage = (error: unknown): string | undefined => {
@@ -259,15 +258,6 @@ const TaurusConfigurationTab: React.FC<{
           ncpProgress={device?.taurus?.ncpProgress}
         />
       </ConfigurationSection>
-      {hasCards && current && (
-        <TaurusCalibration
-          key={`${path}:${topologyKey}`}
-          path={path}
-          addresses={current.screens.flatMap(screen => screen.cabinets)}
-          disabled={cardsDisabled}
-          progress={device?.taurus?.calibrationProgress}
-        />
-      )}
     </Stack>
   );
 };

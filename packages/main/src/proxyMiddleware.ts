@@ -455,24 +455,24 @@ ipcMain.on('setRemoteSecret', (_, identifier: string, secret: bigint | null) => 
   if (masterProxy && masterProxy.identifier === identifier && secret) masterProxy.secret(secret);
 });
 
+function novastarFeature(method: string, path: string) {
+  if (path === '/configuration/calibration' || path === '/configuration/taurus/calibration')
+    return 'novastarCardCalibration';
+  if (path === '/configuration/diagnose-ethernet' || path === '/configuration/start-ethernet')
+    return 'novastarEthernetDiagnostics';
+  if (path.startsWith('/configuration/taurus/')) return 'taurusConfiguration';
+  if (path.startsWith('/configuration/')) return 'novastarConfiguration';
+  if (method === 'PUT' && path === '/taurus/mapping') return 'taurusMapping';
+  if (method === 'PUT' && path === '/mapping') return 'novastarMapping';
+  return undefined;
+}
+
 const middleware = express.Router();
 
 middleware.use('/novastar', async (req, res, next) => {
   await ready.promise;
   if (masterProxy) {
-    const feature = ['/configuration/diagnose-ethernet', '/configuration/start-ethernet'].includes(
-      req.path,
-    )
-      ? 'novastarEthernetDiagnostics'
-      : req.path.startsWith('/configuration/taurus/')
-        ? 'taurusConfiguration'
-        : req.path.startsWith('/configuration/')
-          ? 'novastarConfiguration'
-          : req.method === 'PUT' && req.path === '/taurus/mapping'
-            ? 'taurusMapping'
-            : req.method === 'PUT' && req.path === '/mapping'
-              ? 'novastarMapping'
-              : undefined;
+    const feature = novastarFeature(req.method, req.path);
     if (feature && !supportsFeature(feature, masterProxy.version, true)) {
       res.sendStatus(404);
       return;

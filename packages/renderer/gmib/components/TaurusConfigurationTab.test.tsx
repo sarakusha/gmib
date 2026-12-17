@@ -10,8 +10,6 @@ const api = vi.hoisted(() => ({
   current: vi.fn(),
   inspect: vi.fn(),
   apply: vi.fn(),
-  check: vi.fn(),
-  save: vi.fn(),
 }));
 
 vi.mock('./TaurusNcpConfiguration', () => ({ default: () => null }));
@@ -33,8 +31,6 @@ vi.mock('../api/novastar', async () => {
     useInspectTaurusScreenConfigurationMutation: mutation(api.inspect),
     useApplyTaurusScreenConfigurationMutation: mutation(api.apply),
     useRestoreTaurusScreenConfigurationMutation: mutation(vi.fn()),
-    useInspectTaurusCalibrationMutation: mutation(api.check),
-    useApplyTaurusCalibrationMutation: mutation(api.save),
   };
 });
 
@@ -123,93 +119,16 @@ it('shows the current layout on demand and compares it with SCR before a confirm
   expect(button('Применить SCR')).toBeUndefined();
 });
 
-it('clears layout, SCR and calibration selections when switching players', async () => {
+it('clears layout and SCR when switching players without offering the legacy flash command', async () => {
   render();
   await click(button('Схема'));
   await click(byLabel('Выбрать SCR'));
   await click(checkbox('Размеры, карты'));
-  await click(byLabel('Порт 1, карта 1'));
+  expect(container.textContent).not.toContain('Коррекция с плат');
   render(undefined, 'taurus:456');
   expect(byLabel('Текущая схема')).toBeNull();
   expect(byLabel('Из SCR')).toBeNull();
   expect(button('Применить SCR')).toBeUndefined();
-  expect(byLabel('Порт 1, карта 1')?.checked).toBe(false);
-  expect(api.apply).not.toHaveBeenCalled();
-});
-
-it('sorts calibration cards by port and address and checks each address only once', async () => {
-  const row = Array.from({ length: 8 }, (_, i) => card(0, i));
-  render([card(1, 0), ...row.reverse(), card(0, 3)]);
-  const groups = [...container.querySelectorAll('[role="group"]')];
-  expect(groups.map(group => group.getAttribute('aria-label'))).toEqual(['Порт 1', 'Порт 2']);
-  expect(
-    [...groups[0].querySelectorAll('input')].map(input => input.getAttribute('aria-label')),
-  ).toEqual(Array.from({ length: 8 }, (_, i) => `Порт 1, карта ${i + 1}`));
-  expect(groups[1].textContent).toContain('Карта 1');
-  await click(checkbox('Все карты'));
-  await click(button('Проверить платы'));
-  const { targets } = api.check.mock.calls[0][0];
-  expect(targets).toHaveLength(9);
-  expect(targets).toEqual(
-    expect.arrayContaining(
-      [...row, card(1, 0)].map(({ port, connection }) => ({ port, receivingCard: connection })),
-    ),
-  );
-  render();
-  expect(checkbox('Все карты')).toBeUndefined();
-  expect(button('Проверить платы')?.disabled).toBe(true);
-});
-
-it('requires partial coverage approval and confirmation before saving calibration', async () => {
-  const target = { port: 0, receivingCard: 0 };
-  api.check.mockReturnValue({
-    cards: [
-      {
-        ...target,
-        modules: [
-          { index: 0, present: true, ...card(0, 0) },
-          { index: 1, present: false },
-        ],
-      },
-    ],
-  });
-  api.save.mockReturnValue({ cards: [], completed: 1, total: 1 });
-  render();
-  expect(checkbox('Все карты')).toBeUndefined();
-  await click(byLabel('Порт 1, карта 1'));
-  await click(button('Проверить платы'));
-  expect(api.check).toHaveBeenCalledWith({ path, targets: [target] });
-  expect(container.querySelector('summary')?.textContent).toContain('найдено плат 1 из 2');
-  const save = 'Загрузить с плат и сохранить';
-  expect(button(save)?.disabled).toBe(true);
-  await click(checkbox('Загрузить с неполного'));
-  await click(button(save));
-  expect(window.confirm).toHaveBeenCalledOnce();
-  expect(api.save).not.toHaveBeenCalled();
-  await click(byLabel('Порт 1, карта 1'));
-  expect(button(save)).toBeUndefined();
-  await click(byLabel('Порт 1, карта 1'));
-  await click(button('Проверить платы'));
-  expect(button(save)?.disabled).toBe(true);
-  await click(checkbox('Загрузить с неполного'));
-  vi.mocked(window.confirm).mockReturnValue(true);
-  await click(button(save));
-  expect(api.save).toHaveBeenCalledWith({ path, targets: [target], allowPartial: true });
-});
-
-it('prevents a partial save when a selected card has no readable module', async () => {
-  api.check.mockReturnValue({
-    cards: [true, false].map((present, receivingCard) => ({
-      port: 0,
-      receivingCard,
-      modules: [{ index: 0, present, ...card(0, 0) }],
-    })),
-  });
-  render([card(0, 0), card(0, 1)]);
-  await click(checkbox('Все карты'));
-  await click(button('Проверить платы'));
-  expect(container.textContent).toContain('Не у всех выбранных карт');
-  expect(checkbox('Загрузить с неполного')).toBeUndefined();
   expect(button('Загрузить с плат и сохранить')).toBeUndefined();
-  expect(api.save).not.toHaveBeenCalled();
+  expect(api.apply).not.toHaveBeenCalled();
 });

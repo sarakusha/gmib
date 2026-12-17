@@ -12,10 +12,10 @@ import {
 import { asyncSerial, delay, notEmpty, reIPv4 } from '/@common/helpers';
 import type { CabinetInfo, NovastarTelemetry } from '/@common/helpers';
 import type { ClassicTopologyState } from '/@common/classicTopology';
+import { invalidateCalibration } from './cardCalibration';
 import { readTaurusLayout, summarizeTaurus, type TaurusLayout } from './taurusLayout';
 import type { ClassicCardProgress } from '/@common/classicReceivingCard';
 import type {
-  TaurusCalibrationProgress,
   TaurusCalibrationTarget,
   TaurusFirmwareApplyResult,
   TaurusFirmwareProgress,
@@ -208,7 +208,6 @@ type TaurusControl = {
   currentVideoSource?: TaurusVideoSourceName;
   firmwareProgress?: TaurusFirmwareProgress;
   ncpProgress?: TaurusNcpProgress;
-  calibrationProgress?: TaurusCalibrationProgress;
   timeout?: NodeJS.Timeout;
 };
 
@@ -734,6 +733,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     if (controller.isBusy || controller.mappingRequest) {
       throw new ScreenWriteTargetError(409, 'Контроллер занят');
     }
+    if (refreshProperties) invalidateCalibration(controller);
     controller.configurationBusy = true;
     this.emit('change', address, { isBusy: true });
     let last: ClassicCardProgress | undefined;
@@ -892,7 +892,6 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       currentVideoSource: control.currentVideoSource,
       firmwareProgress: control.firmwareProgress,
       ncpProgress: control.ncpProgress,
-      calibrationProgress: control.calibrationProgress,
     };
   }
 
@@ -1160,33 +1159,18 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     };
   }
 
-  async runTaurusCalibration(
-    path: string,
-    requestedTargets: TaurusCalibrationTarget[],
-    apply: boolean,
-    allowPartial = false,
-  ) {
+  // Clients before 5.8.1 can still inspect modules, but their combined load/save
+  // request must never silently persist the preview.
+  async inspectTaurusCalibration(path: string, requestedTargets: TaurusCalibrationTarget[]) {
     const { control, client } = await this.getTaurusClient(path);
     assertTaurusIdle(control);
     control.configurationBusy = true;
-    this.emit('change', path, { isBusy: true, error: undefined });
+    this.emit('change', path, { isBusy: true });
     try {
-      return apply
-        ? await client.loadReceivingCardCalibration(requestedTargets, {
-            allowPartial,
-            onProgress: progress => {
-              control.calibrationProgress = progress;
-              this.emit('change', path, { taurus: this.getTaurusState(control) });
-            },
-          })
-        : await client.inspectReceivingCardCalibration(requestedTargets);
-    } catch (error) {
-      this.emit('change', path, { error: (error as Error).message });
-      throw error;
+      return await client.inspectReceivingCardCalibration(requestedTargets);
     } finally {
-      control.calibrationProgress = undefined;
       control.configurationBusy = false;
-      this.emit('change', path, { isBusy: false, taurus: this.getTaurusState(control) });
+      this.emit('change', path, { isBusy: false });
     }
   }
 
@@ -1217,6 +1201,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   async applyTaurusScreenConfiguration(path: string, filename: string) {
     const { control, client } = await this.getTaurusClient(path);
     assertTaurusIdle(control);
+    invalidateCalibration(client);
     control.configurationBusy = true;
     try {
       const current = await client.getLedScreenConfiguration();
@@ -1263,6 +1248,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     assertTaurusIdle(control);
     const backup = this.getTaurusConfigurationBackup(control);
     if (!backup) throw new Error('No Taurus screen configuration backup is available');
+    invalidateCalibration(client);
     control.configurationBusy = true;
     this.emit('change', path, { isBusy: true, error: undefined });
     try {
@@ -1307,6 +1293,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
     validateTaurusNcpFilename(filename);
     if (!requestedTargets.length) throw new RangeError('Select at least one receiving card');
+    invalidateCalibration(client);
     control.configurationBusy = true;
     control.ncpProgress = undefined;
     this.emit('change', path, { isBusy: true, error: undefined });
@@ -1412,6 +1399,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
     validateTaurusNcpFilename(filename);
     if (!requestedTargets.length) throw new RangeError('Select at least one receiving card');
+    invalidateCalibration(client);
     control.configurationBusy = true;
     this.emit('change', path, { isBusy: true, error: undefined });
     try {

@@ -91,6 +91,7 @@ const TaurusNcpConfiguration: React.FC<{
   path: string;
   topologyKey?: string;
   disabled?: boolean;
+  onBeforeWrite?: () => void;
   onCardFile?: (file: ClassicConfigurationFile | undefined) => void;
   cardFilename?: string;
   firmwareProgress?: TaurusFirmwareProgress;
@@ -99,6 +100,7 @@ const TaurusNcpConfiguration: React.FC<{
   path,
   topologyKey,
   disabled = false,
+  onBeforeWrite,
   onCardFile,
   cardFilename,
   firmwareProgress,
@@ -237,6 +239,7 @@ const TaurusNcpConfiguration: React.FC<{
     ) {
       return;
     }
+    onBeforeWrite?.();
     void apply({
       path,
       filename,
@@ -257,6 +260,7 @@ const TaurusNcpConfiguration: React.FC<{
       })
       .catch(() => undefined);
   }, [
+    onBeforeWrite,
     apply,
     cabinet,
     cabinetIndex,
@@ -341,6 +345,7 @@ const TaurusNcpConfiguration: React.FC<{
     ) {
       return;
     }
+    onBeforeWrite?.();
     void applyFirmware({
       path,
       filename,
@@ -366,6 +371,7 @@ const TaurusNcpConfiguration: React.FC<{
       })
       .catch(() => undefined);
   }, [
+    onBeforeWrite,
     applyFirmware,
     cabinetIndex,
     enqueueSnackbar,

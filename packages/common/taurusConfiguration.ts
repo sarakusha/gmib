@@ -184,16 +184,9 @@ export type TaurusFirmwareApplyResult = {
   versions: Array<Pick<TaurusNcpTarget, 'port' | 'receivingCard'> & TaurusReceivingCardVersionInfo>;
 };
 
-export type {
-  TaurusCalibrationTarget,
-  TaurusCalibrationModule,
-  TaurusCalibrationInspection,
-  TaurusCalibrationProgress,
-  TaurusCalibrationResult,
-} from '@novastar/taurus';
+export type { TaurusCalibrationTarget } from '@novastar/taurus';
 
 export type TaurusCalibrationRequest = {
   path: string;
   targets: TaurusCalibrationTarget[];
-  allowPartial?: boolean;
 };

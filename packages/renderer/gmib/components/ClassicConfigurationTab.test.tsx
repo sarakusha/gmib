@@ -21,6 +21,7 @@ const mock = vi.hoisted(() => ({
   inspectCard: vi.fn(),
   applyCard: vi.fn(),
   saveCard: vi.fn(),
+  calibration: vi.fn(),
   enqueueSnackbar: vi.fn(),
 }));
 
@@ -31,8 +32,6 @@ vi.mock('../api/novastar', () => {
     useApplyTaurusNcpConfigurationMutation: mutation,
     useInspectTaurusNcpConfigurationMutation: mutation,
     useSaveTaurusNcpConfigurationMutation: mutation,
-    useApplyTaurusCalibrationMutation: mutation,
-    useInspectTaurusCalibrationMutation: mutation,
   };
 });
 
@@ -47,6 +46,7 @@ vi.mock('../api/classicConfiguration', () => ({
   useInspectClassicCardMutation: () => [mock.inspectCard],
   useApplyClassicCardMutation: () => [mock.applyCard],
   useSaveClassicCardMutation: () => [mock.saveCard],
+  useRunCardCalibrationMutation: () => [mock.calibration],
 }));
 
 vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector() }));
@@ -110,6 +110,7 @@ describe('NovaStar Classic configuration', () => {
       return Promise.resolve();
     });
   };
+  const cardSection = () => container.querySelector('input[accept*=".rcfgx"]')!.closest('section')!;
   const choose = async (accept: string, name: string) => {
     const input = container.querySelector<HTMLInputElement>(`input[accept^="${accept}"]`);
     if (!input) throw new Error(`Missing file input: ${accept}`);
@@ -422,6 +423,7 @@ describe('NovaStar Classic configuration', () => {
     render();
     await click('Конфигурация');
     expect(buttons('Сохранить все карты в OSCFG')).toHaveLength(0);
+    expect(buttons('Проверить платы')).toHaveLength(0);
     expect(container.querySelector('input[accept*=".oscfg"]')).toBeNull();
     mock.version = '5.8.1';
     render();
@@ -484,7 +486,7 @@ describe('NovaStar Classic configuration', () => {
     await click('Конфигурация');
     await choose('.rcfgx,.ncp,.oscfg', 'copy.oscfg');
     expect(container.textContent).toContain('Доступно карт в текущей схеме: 1 из 2');
-    expect(container.querySelector('input[aria-label^="Порт 3,"]')).toBeNull();
+    expect(cardSection().querySelector('input[aria-label^="Порт 3,"]')).toBeNull();
     expect(button('Применить к картам').disabled).toBe(true);
     const [card, persist] = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(persist.checked).toBe(false);
@@ -775,7 +777,7 @@ describe('NovaStar Classic configuration', () => {
       await choose('.rcfgx,.ncp', `cabinet.${format}`);
       expect(button('Применить к картам').disabled).toBe(true);
       const [card, persistCheckbox] =
-        container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+        cardSection().querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
       expect(card.getAttribute('aria-label')).toBe('Порт 2, карта 3');
       if (format === 'ncp') expect(persistCheckbox).toBeUndefined();
       else expect(persistCheckbox.checked).toBe(false);
@@ -1025,6 +1027,45 @@ describe('NovaStar Classic configuration', () => {
     await click('Применить к картам');
     await click('Подтвердить');
     expect(mock.applyCard.mock.calls[0][0]).toMatchObject({ targets: [another, otherSender] });
+  });
+
+  it('keeps the preview authorization across tabs but resets on a revision change', async () => {
+    const second = { sender: 1, port: 8, receivingCard: 9 };
+    const current = { ...state.current, targets: [target, second] };
+    mock.query.mockReturnValue({ currentData: { ...state, current } });
+    render();
+    await click('Конфигурация');
+    expect(mock.calibration).not.toHaveBeenCalled();
+    const check = () => button('Проверить платы');
+    const selectAll = check()
+      .closest('section')!
+      .querySelector<HTMLInputElement>('input[aria-label="Все карты"]')!;
+    act(() => selectAll.click());
+    const cards = current.targets.map(card => ({
+      target: card,
+      source: { source: 'module-flash' },
+      flash: { status: 'ready', verification: 'coefficients', modules: [] },
+    }));
+    mock.calibration
+      .mockReturnValueOnce(unwrap({ stage: 'check', token: 'checked', cards }))
+      .mockReturnValueOnce(unwrap({ stage: 'load', token: 'loaded', cards }));
+    await click('Проверить платы');
+    await click('Загрузить с плат');
+    expect(mock.calibration).toHaveBeenLastCalledWith({
+      ...address,
+      expectedRevision: state.revision,
+      targets: current.targets,
+      stage: 'load',
+      token: 'checked',
+    });
+    await click('Свойства');
+    await click('Конфигурация');
+    expect(button('Сохранить во флеш-память').disabled).toBe(false);
+    mock.query.mockReturnValue({ currentData: { ...state, current, revision: 'b'.repeat(64) } });
+    render({ ...device });
+    expect(check().disabled).toBe(true);
+    expect(buttons('Сохранить во флеш-память')).toHaveLength(0);
+    expect(mock.calibration).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the file preview and explicit card selection while switching tabs', async () => {

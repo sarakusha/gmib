@@ -149,6 +149,52 @@ describe('classic configuration transport', () => {
     ['?host=remote', '5.8.1', true],
     ['?host=remote&version=5.9.0', undefined, true],
   ])(
+    'gates all calibration stages for both connections at %s (%s)',
+    async (search, version, supported) => {
+      const { api, store } = await load(true, search, version);
+      const { default: shared } = await import('./classicConfiguration');
+      transport.baseQuery.mockResolvedValue({ data: { cards: [] } });
+      for (const path of ['classic', 'taurus:123456']) {
+        const session = {
+          path,
+          connectionId: 'session',
+          expectedRevision: 'a'.repeat(64),
+          targets: [{ sender: 0, port: 0, receivingCard: 0 }],
+        };
+        for (const stage of [
+          { stage: 'check' },
+          { stage: 'load', token: 'check' },
+          { stage: 'save', token: 'load', confirmSave: true },
+        ] as const) {
+          const body = { ...session, ...stage };
+          const result = store
+            .dispatch(shared.endpoints.runCardCalibration.initiate(body))
+            .unwrap();
+          if (supported) {
+            await result;
+            expect(transport.baseQuery.mock.calls.at(-1)?.[0]).toMatchObject({
+              url:
+                path === 'classic'
+                  ? 'novastar/configuration/calibration'
+                  : 'novastar/configuration/taurus/calibration',
+              body,
+            });
+          } else {
+            await expect(result).rejects.toMatchObject({ status: 404 });
+            expect(transport.baseQuery).not.toHaveBeenCalled();
+          }
+        }
+      }
+      store.dispatch(api.util.resetApiState());
+    },
+  );
+
+  it.each([
+    ['', '5.8.0', true],
+    ['?host=remote&version=5.8.1', '5.8.0', false],
+    ['?host=remote', '5.8.1', true],
+    ['?host=remote&version=5.9.0', undefined, true],
+  ])(
     'gates shared Taurus configuration using the actual host %s (%s)',
     async (search, version, supported) => {
       const { api, store } = await load(true, search, version);

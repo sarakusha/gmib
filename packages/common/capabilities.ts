@@ -5,6 +5,7 @@ export type FeatureName =
   | 'novastarMapping'
   | 'taurusMapping'
   | 'taurusConfiguration'
+  | 'novastarCardCalibration'
   | 'novastarConfiguration'
   | 'novastarNcpPreflight'
   | 'novastarTopologyRevision'
@@ -49,6 +50,7 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarMapping: '5.8.0',
   taurusMapping: '5.8.1',
   taurusConfiguration: '5.8.1',
+  novastarCardCalibration: '5.8.1',
   novastarConfiguration: '5.8.0',
   novastarNcpPreflight: '5.8.1',
   novastarTopologyRevision: '5.8.1',

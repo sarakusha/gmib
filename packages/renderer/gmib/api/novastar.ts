@@ -6,8 +6,6 @@ import debugFactory from 'debug';
 import { isTaurusPath } from '/@common/novastar';
 import type { Novastar, Screen, ScreenId, TaurusDisplayMode } from '/@common/novastar';
 import type {
-  TaurusCalibrationRequest,
-  TaurusCalibrationResult,
   TaurusConfigurationState,
   TaurusFirmwareApplyRequest,
   TaurusFirmwareApplyResult,
@@ -255,12 +253,6 @@ const novastarApi = createApi({
         body,
       }),
     }),
-    inspectTaurusCalibration: build.mutation<TaurusCalibrationResult, TaurusCalibrationRequest>({
-      query: body => ({ url: 'novastar/taurus/calibration/inspect', method: 'POST', body }),
-    }),
-    applyTaurusCalibration: build.mutation<TaurusCalibrationResult, TaurusCalibrationRequest>({
-      query: body => ({ url: 'novastar/taurus/calibration/apply', method: 'POST', body }),
-    }),
     applyTaurusFirmware: build.mutation<TaurusFirmwareApplyResult, TaurusFirmwareApplyRequest>({
       query: body => ({
         url: 'novastar/taurus/ncp/firmware/apply',
@@ -391,8 +383,6 @@ export const useNovastar = (path?: string) => {
 export const {
   useDiscoverMutation,
   useApplyTaurusFirmwareMutation,
-  useInspectTaurusCalibrationMutation,
-  useApplyTaurusCalibrationMutation,
   useApplyTaurusNcpConfigurationMutation,
   useApplyTaurusScreenConfigurationMutation,
   useReloadMutation,

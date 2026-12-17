@@ -194,27 +194,24 @@ api.post('/taurus/configuration/restore', async (req, res) => {
   }
 });
 
-for (const operation of ['inspect', 'apply'] as const) {
-  api.post(`/taurus/calibration/${operation}`, async (req, res) => {
-    const { path, targets, allowPartial } = req.body as Partial<TaurusCalibrationRequest>;
-    if (
-      typeof path !== 'string' ||
-      !Array.isArray(targets) ||
-      !targets.length ||
-      (allowPartial !== undefined && typeof allowPartial !== 'boolean')
-    ) {
-      res.status(400).send('Taurus path and receiving-card targets are required');
-      return;
-    }
-    try {
-      res.json(
-        await master.runTaurusCalibration(path, targets, operation === 'apply', allowPartial),
-      );
-    } catch (error) {
-      res.status(400).send((error as Error).message);
-    }
-  });
-}
+api.post('/taurus/calibration/inspect', async (req, res) => {
+  const { path, targets } = req.body as Partial<TaurusCalibrationRequest>;
+  if (typeof path !== 'string' || !Array.isArray(targets) || !targets.length) {
+    res.status(400).send('Taurus path and receiving-card targets are required');
+    return;
+  }
+  try {
+    res.json(await master.inspectTaurusCalibration(path, targets));
+  } catch (error) {
+    res.status(400).send((error as Error).message);
+  }
+});
+
+api.post('/taurus/calibration/apply', (_req, res) => {
+  res
+    .status(409)
+    .send('Сохранение коррекции выполняется отдельно. Обновите GMIB до 5.8.1 или новее.');
+});
 
 api.post('/taurus/ncp/inspect', async (req, res) => {
   const { path, filename } = req.body as { path?: string; filename?: string };

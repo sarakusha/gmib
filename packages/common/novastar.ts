@@ -3,11 +3,7 @@ import type { TestModeEnum } from '@novastar/native/TestMode';
 import type { BrightnessRGBV, DeviceInfo, LEDDisplayInfo } from '@novastar/screen';
 import type { ClassicCardProgress } from './classicReceivingCard';
 
-import type {
-  TaurusCalibrationProgress,
-  TaurusFirmwareProgress,
-  TaurusNcpProgress,
-} from './taurusConfiguration';
+import type { TaurusFirmwareProgress, TaurusNcpProgress } from './taurusConfiguration';
 
 export type ScreenId = {
   path: string;
@@ -87,6 +83,5 @@ export type Novastar = {
     currentVideoSource?: TaurusVideoSourceName;
     firmwareProgress?: TaurusFirmwareProgress;
     ncpProgress?: TaurusNcpProgress;
-    calibrationProgress?: TaurusCalibrationProgress;
   };
 };

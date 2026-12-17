@@ -196,6 +196,8 @@ it.each([
       const paths = [
         '/configuration/taurus/read',
         '/configuration/taurus/apply-card',
+        '/configuration/taurus/calibration',
+        '/configuration/calibration',
         '/taurus/mapping',
       ];
       for (const path of paths) {
