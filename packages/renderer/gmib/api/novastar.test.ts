@@ -62,6 +62,22 @@ afterEach(() => {
 });
 
 describe('NovaStar event snapshot recovery', () => {
+  it.each(['', '?host=remote&version=5.8.0'])('bounds both refresh requests (%s)', async search => {
+    const { api, store } = await load(true, search);
+    transport.baseQuery.mockResolvedValueOnce({ data: null }).mockResolvedValueOnce({ data: [] });
+    await store.dispatch(api.endpoints.discover.initiate()).unwrap();
+    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+    expect(transport.baseQuery.mock.calls[0][0]).toMatchObject({
+      url: 'novastar/discover',
+      timeout: 20_000,
+    });
+    expect(transport.baseQuery.mock.calls[1][0]).toMatchObject({
+      url: 'novastar',
+      timeout: 20_000,
+    });
+    store.dispatch(api.util.resetApiState());
+  });
+
   it.each([
     '',
     '?host=10.20.0.123&version=5.6.7',

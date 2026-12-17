@@ -108,6 +108,9 @@ export const {
 export const selectSerials = (state: EntityState<Novastar, string>): Novastar[] =>
   selectNovastars(state).filter(item => item.isSerial);
 
+// Allow for a master election, but bound both steps of a refresh even on older hosts.
+const discoveryTimeoutMs = 20_000;
+
 const novastarApi = createApi({
   baseQuery,
   reducerPath: 'novastarApi',
@@ -116,6 +119,7 @@ const novastarApi = createApi({
     getNovastars: build.query<EntityState<Novastar, string>, void>({
       query: () => ({
         url: 'novastar',
+        timeout: discoveryTimeoutMs,
         responseHandler: async response => {
           const result: Novastar[] = response.ok ? ((await response.json()) as Novastar[]) : [];
           // if (response.status === 401) {
@@ -170,6 +174,7 @@ const novastarApi = createApi({
       query: () => ({
         url: 'novastar/discover',
         method: 'POST',
+        timeout: discoveryTimeoutMs,
       }),
     }),
     loginTaurus: build.mutation<void, { path: string; password: string }>({
