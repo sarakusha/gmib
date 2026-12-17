@@ -1,5 +1,6 @@
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
+import HelpIcon from '@mui/icons-material/Help';
 import {
   Alert,
   Box,
@@ -11,6 +12,7 @@ import {
   DialogContentText,
   DialogTitle,
   IconButton,
+  Popover,
   TextField,
   Typography,
 } from '@mui/material';
@@ -50,6 +52,48 @@ const grid = {
 };
 
 const list = charonApi.endpoints.getCharon;
+
+function ManualLegend() {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const label = 'Как подключить Charon по IP';
+  return (
+    <>
+      Пользовательские
+      <IconButton
+        type="button"
+        size="small"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={!!anchor}
+        aria-controls={anchor ? 'charon-help' : undefined}
+        onClick={event => setAnchor(event.currentTarget)}
+        sx={{ ml: 0.5 }}
+      >
+        <HelpIcon fontSize="small" />
+      </IconButton>
+      <Popover
+        open={!!anchor}
+        anchorEl={anchor}
+        onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        slotProps={{
+          paper: {
+            id: 'charon-help',
+            role: 'dialog',
+            'aria-label': label,
+            'aria-describedby': 'charon-help-text',
+          },
+        }}
+      >
+        <Typography id="charon-help-text" variant="body2" sx={{ p: 2, maxWidth: 320 }}>
+          Нажмите «Сохранить», чтобы подключиться. Без отметки «Запомнить адрес» шлюз останется в
+          этом списке до перезапуска GMIB.
+        </Typography>
+      </Popover>
+    </>
+  );
+}
 
 const CharonDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { data, error } = list.useQueryState(undefined);
@@ -147,11 +191,7 @@ const CharonDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     ))}
                   </Box>
                 </FormFieldSet>
-                <FormFieldSet legend="Пользовательские" sx={{ mt: 2 }} fullWidth>
-                  <DialogContentText variant="body2" sx={{ px: 1, mb: 1 }}>
-                    Нажмите «Сохранить», чтобы подключиться. Без отметки «Запомнить адрес» шлюз
-                    останется в этом списке до перезапуска GMIB.
-                  </DialogContentText>
+                <FormFieldSet legend={<ManualLegend />} sx={{ mt: 2 }} fullWidth>
                   <Box sx={grid}>
                     <Box sx={{ display: 'contents', color: 'primary.main' }}>
                       <span>Адрес</span>

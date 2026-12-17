@@ -3,7 +3,7 @@ import { FormControl, FormHelperText, FormLabel } from '@mui/material';
 import React from 'react';
 
 export interface FormFieldSetProps extends FormControlProps {
-  legend?: string;
+  legend?: React.ReactNode;
   // form?: string;
   // title?: string;
   helper?: string;

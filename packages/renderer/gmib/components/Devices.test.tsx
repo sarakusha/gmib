@@ -178,6 +178,29 @@ describe('Devices manual Charon list', () => {
     expect(state.query).not.toHaveBeenCalled();
   });
 
+  it('shows connection help on demand and dismisses it without submitting or losing edits', async () => {
+    render();
+    await click(trigger()!);
+    await click(button('Добавить'));
+    enterAddress(ip);
+    const help = byLabel('Как подключить Charon по IP')!;
+    const text = 'Нажмите «Сохранить», чтобы подключиться';
+    expect(document.body.textContent).not.toContain(text);
+    await click(help);
+    expect(help.getAttribute('aria-expanded')).toBe('true');
+    const popup = document.getElementById('charon-help')!;
+    expect(popup.textContent).toContain(text);
+    act(() => {
+      popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(document.body.textContent).not.toContain(text);
+    expect(help.getAttribute('aria-expanded')).toBe('false');
+    expect((byLabel('IPv4-адрес') as HTMLInputElement).value).toBe(ip);
+    expect(button('Сохранить').disabled).toBe(false);
+    expect(state.query).toHaveBeenCalledOnce();
+  });
+
   it('opens by keyboard without toggling the accordion and cancels unsaved edits', async () => {
     render();
     expect(state.query).not.toHaveBeenCalled();
