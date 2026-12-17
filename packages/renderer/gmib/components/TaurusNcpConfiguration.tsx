@@ -1,6 +1,5 @@
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
-import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import MemoryIcon from '@mui/icons-material/Memory';
 import SaveAsIcon from '@mui/icons-material/SaveAs';
 import SystemUpdateAltIcon from '@mui/icons-material/SystemUpdateAlt';
@@ -33,13 +32,15 @@ import {
   useSaveTaurusNcpConfigurationMutation,
 } from '../api/novastar';
 
-import FilenameEllipsis from './FilenameEllipsis';
+import { ConfigurationFile } from './ConfigurationSection';
+import { portStripe } from './novastarPort';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
 import type {
   TaurusFirmwareProgress,
   TaurusNcpInspection,
   TaurusNcpProgress,
+  TaurusNcpTarget,
 } from '/@common/taurusConfiguration';
 
 const errorMessage = (error: unknown): string | undefined => {
@@ -52,15 +53,34 @@ const errorMessage = (error: unknown): string | undefined => {
   return error instanceof Error ? error.message : 'Неизвестная ошибка';
 };
 
+const isAvailable = (target: TaurusNcpTarget) =>
+  target.version?.modelId !== undefined && target.version.error === undefined;
+
+const detailsSx = {
+  '& summary': { cursor: 'pointer', typography: 'subtitle1' },
+  '&[open] summary': { mb: 1 },
+  overflowWrap: 'anywhere',
+} as const;
+
+const actionSx = {
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  flexWrap: 'wrap',
+  gap: 1,
+} as const;
+
+const tableSx = {
+  '& .MuiTableCell-root:not(.MuiTableCell-paddingCheckbox)': { px: 1 },
+  '& tbody tr:last-child td': { borderBottom: 0 },
+} as const;
+
 const targetKey = (port: number, receivingCard: number): string => `${port}:${receivingCard}`;
 
 type TaurusNcpSession = {
   filename: string;
-  inspection?: TaurusNcpInspection;
+  preview?: { topologyKey?: string; inspection: TaurusNcpInspection } | 'stale';
   cabinetIndex: number;
   selectedTargets: string[];
-  confirmed: boolean;
-  firmwareConfirmed: boolean;
   dataGroupOrder: number[];
 };
 
@@ -68,24 +88,25 @@ const ncpSessions = new Map<string, TaurusNcpSession>();
 
 const TaurusNcpConfiguration: React.FC<{
   path: string;
+  topologyKey?: string;
   disabled?: boolean;
   firmwareProgress?: TaurusFirmwareProgress;
   ncpProgress?: TaurusNcpProgress;
-}> = ({ path, disabled = false, firmwareProgress, ncpProgress }) => {
+}> = ({ path, topologyKey, disabled = false, firmwareProgress, ncpProgress }) => {
   const savedSession = ncpSessions.get(path);
   const { enqueueSnackbar } = useSnackbar();
   const [filename, setFilename] = useState(savedSession?.filename ?? '');
-  const [inspection, setInspection] = useState<TaurusNcpInspection | undefined>(
-    savedSession?.inspection,
-  );
+  const [preview, setPreview] = useState(savedSession?.preview);
+  const stale =
+    preview === 'stale' ||
+    Boolean(preview && topologyKey !== undefined && preview.topologyKey !== topologyKey);
+  const inspection = preview && preview !== 'stale' && !stale ? preview.inspection : undefined;
   const [cabinetIndex, setCabinetIndex] = useState(savedSession?.cabinetIndex ?? 0);
   const [selectedTargets, setSelectedTargets] = useState<Set<string>>(
     new Set(savedSession?.selectedTargets),
   );
-  const [confirmed, setConfirmed] = useState(savedSession?.confirmed ?? false);
-  const [firmwareConfirmed, setFirmwareConfirmed] = useState(
-    savedSession?.firmwareConfirmed ?? false,
-  );
+  const [confirmed, setConfirmed] = useState(false);
+  const [firmwareConfirmed, setFirmwareConfirmed] = useState(false);
   const [dataGroupOrder, setDataGroupOrder] = useState<number[]>(
     savedSession?.dataGroupOrder ?? [],
   );
@@ -110,67 +131,80 @@ const TaurusNcpConfiguration: React.FC<{
     (ncpProgress?.total ? (ncpProgress.completed / ncpProgress.total) * 100 : undefined);
 
   useEffect(() => {
+    // Keep an invalidated preview disabled even if the previous SCR is restored.
+    if (stale) setPreview('stale');
+  }, [stale]);
+
+  useEffect(() => {
     ncpSessions.set(path, {
       filename,
-      inspection,
+      preview,
       cabinetIndex,
       selectedTargets: [...selectedTargets],
-      confirmed,
-      firmwareConfirmed,
       dataGroupOrder,
     });
-  }, [
-    cabinetIndex,
-    confirmed,
-    dataGroupOrder,
-    filename,
-    firmwareConfirmed,
-    inspection,
-    path,
-    selectedTargets,
-  ]);
+  }, [cabinetIndex, dataGroupOrder, filename, preview, path, selectedTargets]);
 
   const dataGroupsReordered = dataGroupOrder.some((sourceIndex, index) => sourceIndex !== index);
 
+  const rows = useMemo(
+    () =>
+      [...(inspection?.targets ?? [])].sort(
+        (a, b) => a.port - b.port || a.receivingCard - b.receivingCard,
+      ),
+    [inspection],
+  );
+  const availableTargets = useMemo(
+    () => inspection?.targets.filter(isAvailable) ?? [],
+    [inspection],
+  );
   const selected = useMemo(
     () =>
-      inspection?.targets.filter(target =>
+      availableTargets.filter(target =>
         selectedTargets.has(targetKey(target.port, target.receivingCard)),
-      ) ?? [],
-    [inspection, selectedTargets],
+      ),
+    [availableTargets, selectedTargets],
   );
+  const changeSelection = (targets: Set<string>) => {
+    setSelectedTargets(targets);
+    setConfirmed(false);
+    setFirmwareConfirmed(false);
+  };
 
-  const selectFile = useCallback(() => {
+  const inspectFile = (selectedFile: string) => {
+    setFilename(selectedFile);
+    setCabinetIndex(0);
+    setConfirmed(false);
+    setFirmwareConfirmed(false);
+    setPreview(undefined);
+    setSelectedTargets(new Set());
+    setDataGroupOrder([]);
+    void inspect({ path, filename: selectedFile })
+      .unwrap()
+      .then(result => {
+        setPreview({ topologyKey, inspection: result });
+        setDataGroupOrder(
+          result.cabinets[0]?.dataGroupMapping?.blocks.map(block => block.index) ?? [],
+        );
+      })
+      .catch(() => undefined);
+  };
+
+  const selectFile = () => {
     const [selectedFile] =
       window.dialogs.showOpenDialogSync({
         title: 'Выбор конфигурации кабинета NovaLCT',
         filters: [{ name: 'NovaLCT cabinet package', extensions: ['ncp'] }],
         properties: ['openFile'],
       }) ?? [];
-    if (!selectedFile) return;
-    setFilename(selectedFile);
-    setCabinetIndex(0);
-    setConfirmed(false);
-    setFirmwareConfirmed(false);
-    setInspection(undefined);
-    setDataGroupOrder([]);
-    void inspect({ path, filename: selectedFile })
-      .unwrap()
-      .then(result => {
-        setInspection(result);
-        setDataGroupOrder(
-          result.cabinets[0]?.dataGroupMapping?.blocks.map(block => block.index) ?? [],
-        );
-        setSelectedTargets(new Set());
-      })
-      .catch(() => setSelectedTargets(new Set()));
-  }, [inspect, path]);
+    if (selectedFile) inspectFile(selectedFile);
+  };
 
   const applyConfiguration = useCallback(() => {
     if (!inspection || !filename || !cabinet || !selected.length || !confirmed) return;
     if (
       !window.confirm(
-        `Применить «${cabinet.name}» к выбранным принимающим картам (${selected.length})?`,
+        `Применить «${cabinet.name}» к выбранным приёмным картам (${selected.length})?`,
       )
     ) {
       return;
@@ -249,24 +283,8 @@ const TaurusNcpConfiguration: React.FC<{
   ]);
 
   const firmware = cabinet?.firmware;
-  const availableTargets = useMemo(
-    () =>
-      inspection?.targets.filter(
-        target => target.version?.modelId !== undefined && !target.version.error,
-      ) ?? [],
-    [inspection],
-  );
-  const incompatibleFirmwareTargets = useMemo(
-    () =>
-      firmware
-        ? selected.filter(
-            target =>
-              target.version?.modelId === undefined ||
-              target.version.error !== undefined ||
-              target.version.modelId !== firmware.modelId,
-          )
-        : [],
-    [firmware, selected],
+  const incompatibleFirmware = Boolean(
+    firmware && selected.some(target => target.version?.modelId !== firmware.modelId),
   );
 
   const applyFirmwareUpdate = useCallback(() => {
@@ -275,7 +293,7 @@ const TaurusNcpConfiguration: React.FC<{
       !filename ||
       !firmware ||
       !selected.length ||
-      incompatibleFirmwareTargets.length ||
+      incompatibleFirmware ||
       !firmwareConfirmed
     ) {
       return;
@@ -306,13 +324,16 @@ const TaurusNcpConfiguration: React.FC<{
     })
       .unwrap()
       .then(result => {
-        enqueueSnackbar(`Firmware принимающих карт обновлён: ${result.completed}/${result.total}`, {
+        enqueueSnackbar(`Прошивка карт обновлена: ${result.completed}/${result.total}`, {
           variant: 'success',
         });
         setFirmwareConfirmed(false);
+        setConfirmed(false);
+        setSelectedTargets(new Set());
+        setPreview(undefined);
         void inspect({ path, filename })
           .unwrap()
-          .then(setInspection)
+          .then(inspection => setPreview({ topologyKey, inspection }))
           .catch(() => undefined);
       })
       .catch(() => undefined);
@@ -323,36 +344,45 @@ const TaurusNcpConfiguration: React.FC<{
     filename,
     firmware,
     firmwareConfirmed,
-    incompatibleFirmwareTargets.length,
+    incompatibleFirmware,
     inspect,
     inspection,
     path,
     selected,
+    topologyKey,
   ]);
 
   return (
-    <Stack spacing={2}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <FilenameEllipsis
-          filename={filename}
-          placeholder="Выберите конфигурацию кабинета (*.ncp)"
-          sx={{ flexGrow: 1 }}
-        />
-        <IconButton aria-label="Выбрать NCP" onClick={selectFile} disabled={busy}>
-          <FolderOpenIcon />
-        </IconButton>
-      </Box>
+    <Stack spacing={1.5}>
+      <ConfigurationFile
+        filename={filename}
+        label="Выбрать NCP"
+        onClick={selectFile}
+        disabled={busy}
+      />
 
+      {stale && (
+        <Alert
+          severity="warning"
+          action={
+            <Button color="inherit" disabled={busy} onClick={() => inspectFile(filename)}>
+              Проверить заново
+            </Button>
+          }
+        >
+          Топология изменилась. Повторите проверку NCP.
+        </Alert>
+      )}
       {operationError && <Alert severity="error">{operationError}</Alert>}
       <TaurusOperationDialog open={inspectionState.isLoading} title="Чтение файла NCP">
-        Проверка конфигурации кабинета и принимающих карт…
+        Проверка конфигурации кабинета и приёмных карт…
       </TaurusOperationDialog>
       <TaurusOperationDialog
         open={applyState.isLoading}
         title={
           ncpProgress?.stage === 'uploading'
             ? 'Загрузка NCP в Taurus'
-            : 'Запись NCP в принимающие карты'
+            : 'Запись NCP в приёмные карты'
         }
         progress={ncpPercent}
       >
@@ -364,22 +394,23 @@ const TaurusNcpConfiguration: React.FC<{
       </TaurusOperationDialog>
       <TaurusOperationDialog
         open={firmwareState.isLoading}
-        title="Прошивка принимающих карт"
+        title="Прошивка приёмных карт"
         progress={firmwareProgress?.overallProgress}
       >
         {firmwareProgress
           ? `Порт ${firmwareProgress.port + 1}, карта ${firmwareProgress.receivingCard + 1}: ${firmwareProgress.fileLabel || 'подготовка'}, файл ${Math.min(firmwareProgress.fileIndex + 1, firmwareProgress.totalFiles || 1)}/${firmwareProgress.totalFiles || '—'}, ${firmwareProgress.fileProgress}% (всего ${Math.round(firmwareProgress.overallProgress)}%)`
-          : 'Подготовка firmware…'}
+          : 'Подготовка прошивки…'}
       </TaurusOperationDialog>
 
       {inspection && cabinet && (
         <>
           {inspection.cabinets.length > 1 && (
             <FormControl fullWidth size="small">
-              <InputLabel id="ncp-cabinet-label">Конфигурация</InputLabel>
+              <InputLabel id="ncp-cabinet-label">Кабинет из файла</InputLabel>
               <Select
                 labelId="ncp-cabinet-label"
-                label="Конфигурация"
+                label="Кабинет из файла"
+                disabled={busy}
                 value={cabinetIndex}
                 onChange={event => {
                   const nextCabinetIndex = Number(event.target.value);
@@ -401,234 +432,258 @@ const TaurusNcpConfiguration: React.FC<{
               </Select>
             </FormControl>
           )}
-          <Typography>
-            {inspection.packageName ?? cabinet.name}:{' '}
+          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+            {inspection.packageName ?? cabinet.name} ·{' '}
             {cabinet.cardModel ?? 'модель карты не указана'}
             {cabinet.icType ? `, ${cabinet.icType}` : ''}
             {cabinet.refreshRate ? `, ${cabinet.refreshRate} Гц` : ''}
           </Typography>
-          {cabinet.dataGroupMapping ? (
-            <Box>
-              <Typography variant="subtitle2" gutterBottom>
-                Порядок DATA-групп ({cabinet.dataGroupMapping.blocks.length} блоков, ёмкость{' '}
-                {cabinet.dataGroupMapping.capacity})
+          {cabinet.dataGroupMapping && cabinet.dataGroupMapping.blocks.length > 0 && (
+            <Box component="details" key={cabinetIndex} sx={detailsSx}>
+              <summary>Порядок DATA-групп ({cabinet.dataGroupMapping.blocks.length})</summary>
+              <Typography variant="body2" color="text.secondary">
+                Ёмкость — {cabinet.dataGroupMapping.capacity}
               </Typography>
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>Позиция на экране</TableCell>
-                    <TableCell>Источник DATA</TableCell>
-                    <TableCell>Логические группы</TableCell>
-                    <TableCell align="right">Порядок</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {cabinet.dataGroupMapping.blocks.map((targetBlock, targetIndex) => {
-                    const sourceBlock =
-                      cabinet.dataGroupMapping?.blocks[dataGroupOrder[targetIndex] ?? targetIndex];
-                    return (
-                      <TableRow key={targetBlock.index}>
-                        <TableCell>{targetIndex + 1}</TableCell>
-                        <TableCell>
-                          {sourceBlock
-                            ? `DATA${sourceBlock.physicalStart + 1}–DATA${sourceBlock.physicalEnd + 1}`
-                            : '—'}
-                        </TableCell>
-                        <TableCell>
-                          {targetBlock.logicalGroups.map(group => group + 1).join(', ')}
-                        </TableCell>
-                        <TableCell align="right">
-                          <IconButton
+              <Box sx={{ overflowX: 'auto' }}>
+                <Table size="small" aria-label="Порядок DATA-групп" sx={tableSx}>
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Позиция</TableCell>
+                      <TableCell>Источник</TableCell>
+                      <TableCell>Логические группы</TableCell>
+                      <TableCell align="right">Порядок</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {cabinet.dataGroupMapping.blocks.map((targetBlock, targetIndex) => {
+                      const sourceBlock =
+                        cabinet.dataGroupMapping?.blocks[
+                          dataGroupOrder[targetIndex] ?? targetIndex
+                        ];
+                      return (
+                        <TableRow key={targetBlock.index}>
+                          <TableCell>{targetIndex + 1}</TableCell>
+                          <TableCell>
+                            {sourceBlock
+                              ? `DATA${sourceBlock.physicalStart + 1}–DATA${sourceBlock.physicalEnd + 1}`
+                              : '—'}
+                          </TableCell>
+                          <TableCell>
+                            {targetBlock.logicalGroups.map(group => group + 1).join(', ')}
+                          </TableCell>
+                          <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                            <IconButton
+                              size="small"
+                              aria-label={`Переместить блок ${targetIndex + 1} вверх`}
+                              disabled={busy || targetIndex === 0}
+                              onClick={() => moveDataGroupBlock(targetIndex, -1)}
+                            >
+                              <ArrowUpwardIcon fontSize="small" />
+                            </IconButton>
+                            <IconButton
+                              size="small"
+                              aria-label={`Переместить блок ${targetIndex + 1} вниз`}
+                              disabled={busy || targetIndex === dataGroupOrder.length - 1}
+                              onClick={() => moveDataGroupBlock(targetIndex, 1)}
+                            >
+                              <ArrowDownwardIcon fontSize="small" />
+                            </IconButton>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Box>
+            </Box>
+          )}
+          {dataGroupsReordered && (
+            <Stack direction="row" sx={actionSx}>
+              <Typography variant="body2">При записи изменится порядок DATA.</Typography>
+              <Button startIcon={<SaveAsIcon />} disabled={busy} onClick={saveReorderedNcp}>
+                Сохранить новый NCP
+              </Button>
+            </Stack>
+          )}
+          {inspection.targets.length ? (
+            <Box>
+              <Typography component="h3" variant="subtitle1">
+                Карты для записи
+                {availableTargets.length > 1 &&
+                  ` · выбрано ${selected.length} из ${availableTargets.length}`}
+              </Typography>
+              <Box sx={{ maxHeight: 320, overflow: 'auto' }}>
+                <Table stickyHeader size="small" aria-label="Карты для записи" sx={tableSx}>
+                  <TableHead>
+                    <TableRow>
+                      <TableCell padding="checkbox">
+                        {availableTargets.length > 1 && (
+                          <Checkbox
                             size="small"
-                            aria-label={`Переместить блок ${targetIndex + 1} вверх`}
-                            disabled={busy || targetIndex === 0}
-                            onClick={() => moveDataGroupBlock(targetIndex, -1)}
-                          >
-                            <ArrowUpwardIcon fontSize="small" />
-                          </IconButton>
-                          <IconButton
-                            size="small"
-                            aria-label={`Переместить блок ${targetIndex + 1} вниз`}
-                            disabled={busy || targetIndex === dataGroupOrder.length - 1}
-                            onClick={() => moveDataGroupBlock(targetIndex, 1)}
-                          >
-                            <ArrowDownwardIcon fontSize="small" />
-                          </IconButton>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-              {dataGroupsReordered && (
-                <Alert severity="warning" sx={{ mt: 1 }}>
-                  Порядок DATA изменён. Он будет применён при записи NCP или сохранён в новый файл.
-                </Alert>
-              )}
+                            slotProps={{ input: { 'aria-label': 'Выбрать все доступные карты' } }}
+                            checked={selected.length === availableTargets.length}
+                            indeterminate={
+                              selected.length > 0 && selected.length < availableTargets.length
+                            }
+                            disabled={busy}
+                            onChange={event =>
+                              changeSelection(
+                                new Set(
+                                  event.target.checked
+                                    ? availableTargets.map(target =>
+                                        targetKey(target.port, target.receivingCard),
+                                      )
+                                    : [],
+                                ),
+                              )
+                            }
+                          />
+                        )}
+                      </TableCell>
+                      <TableCell>Порт</TableCell>
+                      <TableCell>Карта</TableCell>
+                      <TableCell>Область</TableCell>
+                      <TableCell>ID модели</TableCell>
+                      <TableCell>FPGA</TableCell>
+                      <TableCell>MCU</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {rows.map(target => {
+                      const key = targetKey(target.port, target.receivingCard);
+                      const available = isAvailable(target);
+                      return (
+                        <TableRow key={key} hover selected={available && selectedTargets.has(key)}>
+                          <TableCell padding="checkbox">
+                            <Checkbox
+                              size="small"
+                              slotProps={{
+                                input: {
+                                  'aria-label': `Порт ${target.port + 1}, карта ${target.receivingCard + 1}`,
+                                },
+                              }}
+                              disabled={busy || !available}
+                              checked={available && selectedTargets.has(key)}
+                              onChange={event => {
+                                const next = new Set(selectedTargets);
+                                if (event.target.checked) next.add(key);
+                                else next.delete(key);
+                                changeSelection(next);
+                              }}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <Box component="span" sx={{ ...portStripe(target.port), pl: 1 }}>
+                              {target.port + 1}
+                            </Box>
+                          </TableCell>
+                          <TableCell>{target.receivingCard + 1}</TableCell>
+                          <TableCell>
+                            {target.width}×{target.height}{' '}
+                            <Box
+                              component="span"
+                              sx={{ whiteSpace: 'nowrap', color: 'text.secondary' }}
+                            >
+                              ({target.x}, {target.y})
+                            </Box>
+                          </TableCell>
+                          {available ? (
+                            <>
+                              <TableCell>{target.version?.modelId}</TableCell>
+                              <TableCell>{target.version?.fpgaVersion ?? '—'}</TableCell>
+                              <TableCell>{target.version?.mcuVersion ?? '—'}</TableCell>
+                            </>
+                          ) : (
+                            <TableCell colSpan={3} sx={{ color: 'text.secondary' }}>
+                              Недоступна
+                            </TableCell>
+                          )}
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </Box>
             </Box>
           ) : (
-            <Alert severity="info">В этой конфигурации таблица порядка DATA не найдена.</Alert>
+            <Typography variant="body2" color="text.secondary">
+              В топологии нет приёмных карт.
+            </Typography>
           )}
-          {firmware && (
-            <Alert severity="info">
-              Firmware: {firmware.filename}
-              {firmware.version ? `; версия манифеста пакета ${firmware.version}` : ''}; модель{' '}
-              {firmware.model ?? 'не указана'}, ID {firmware.modelId ?? 'не указан'}.
-              {firmware.files.length > 0 && (
-                <Box component="span" sx={{ display: 'block', mt: 0.5 }}>
-                  {firmware.files.map(file => (
-                    <Typography
-                      component="span"
-                      variant="body2"
-                      key={file.filename}
-                      sx={{ display: 'block' }}
-                    >
-                      {file.label}: {file.filename}
-                      {file.version ? `; версия в манифесте: ${file.version}` : ''}
-                    </Typography>
-                  ))}
-                </Box>
-              )}
-            </Alert>
-          )}
-
-          <Box>
-            <FormControlLabel
-              control={
-                <Checkbox
-                  checked={selected.length === availableTargets.length && selected.length > 0}
-                  indeterminate={selected.length > 0 && selected.length < availableTargets.length}
-                  onChange={event => {
-                    setSelectedTargets(
-                      new Set(
-                        event.target.checked
-                          ? availableTargets.map(target =>
-                              targetKey(target.port, target.receivingCard),
-                            )
-                          : [],
-                      ),
-                    );
-                    setConfirmed(false);
-                    setFirmwareConfirmed(false);
-                  }}
-                />
-              }
-              label="Выбрать все принимающие карты"
-            />
-            <Table size="small">
-              <TableHead>
-                <TableRow>
-                  <TableCell padding="checkbox" />
-                  <TableCell>Порт</TableCell>
-                  <TableCell>Карта</TableCell>
-                  <TableCell>Область</TableCell>
-                  <TableCell>Модель ID</TableCell>
-                  <TableCell>FPGA</TableCell>
-                  <TableCell>MCU</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {inspection.targets.map(target => {
-                  const key = targetKey(target.port, target.receivingCard);
-                  return (
-                    <TableRow key={key}>
-                      <TableCell padding="checkbox">
-                        <Checkbox
-                          disabled={
-                            target.version?.modelId === undefined || Boolean(target.version.error)
-                          }
-                          checked={selectedTargets.has(key)}
-                          onChange={event =>
-                            setSelectedTargets(previous => {
-                              const next = new Set(previous);
-                              if (event.target.checked) next.add(key);
-                              else next.delete(key);
-                              setConfirmed(false);
-                              setFirmwareConfirmed(false);
-                              return next;
-                            })
-                          }
-                        />
-                      </TableCell>
-                      <TableCell>{target.port + 1}</TableCell>
-                      <TableCell>{target.receivingCard + 1}</TableCell>
-                      <TableCell>
-                        {target.width}×{target.height} @ {target.x}, {target.y}
-                      </TableCell>
-                      <TableCell>
-                        {target.version?.error ? 'недоступна' : (target.version?.modelId ?? '—')}
-                      </TableCell>
-                      <TableCell>{target.version?.fpgaVersion ?? '—'}</TableCell>
-                      <TableCell>{target.version?.mcuVersion ?? '—'}</TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </Box>
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={confirmed}
-                onChange={event => setConfirmed(event.target.checked)}
-              />
-            }
-            label="Я проверил модель кабинета и выбранные принимающие карты"
-          />
-          {firmware && (
-            <>
-              {incompatibleFirmwareTargets.length > 0 && (
-                <Alert severity="warning">
-                  Прошивка заблокирована: модель одной или нескольких выбранных карт не совпадает с
-                  firmware.
-                </Alert>
-              )}
+          {availableTargets.length > 0 && (
+            <Stack direction="row" sx={actionSx}>
               <FormControlLabel
+                sx={{ mx: 0 }}
                 control={
                   <Checkbox
-                    checked={firmwareConfirmed}
-                    onChange={event => setFirmwareConfirmed(event.target.checked)}
+                    checked={confirmed}
+                    disabled={busy || !selected.length}
+                    onChange={event => setConfirmed(event.target.checked)}
                   />
                 }
-                label="Я проверил модель карт и обеспечил стабильное питание на время прошивки"
+                label="Модель кабинета и выбор карт проверены"
               />
-            </>
-          )}
-          <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-            <Button
-              variant="outlined"
-              startIcon={<SaveAsIcon />}
-              disabled={busy || !dataGroupsReordered}
-              onClick={saveReorderedNcp}
-            >
-              Сохранить новый NCP
-            </Button>
-            <Button
-              variant="contained"
-              color="warning"
-              startIcon={<MemoryIcon />}
-              disabled={busy || !selected.length || !confirmed}
-              onClick={applyConfiguration}
-            >
-              Применить NCP
-            </Button>
-            {firmware && (
               <Button
                 variant="contained"
-                color="error"
-                startIcon={<SystemUpdateAltIcon />}
-                disabled={
-                  busy ||
-                  !selected.length ||
-                  incompatibleFirmwareTargets.length > 0 ||
-                  !firmwareConfirmed
-                }
-                onClick={applyFirmwareUpdate}
+                startIcon={<MemoryIcon />}
+                disabled={busy || !selected.length || !confirmed}
+                onClick={applyConfiguration}
               >
-                Прошить firmware
+                Применить NCP
               </Button>
-            )}
-          </Box>
+            </Stack>
+          )}
+          {firmware && (
+            <Box component="details" key={firmware.filename} sx={detailsSx}>
+              <summary>Прошивка карт{firmware.model && ` · ${firmware.model}`}</summary>
+              <Stack spacing={1}>
+                <Typography variant="body2">
+                  {firmware.filename} · ID модели {firmware.modelId ?? 'не указан'}
+                  {firmware.version && ` · версия манифеста ${firmware.version}`}
+                </Typography>
+                {firmware.files.length > 0 && (
+                  <Box component="ul" sx={{ pl: 2.5, typography: 'body2' }}>
+                    {firmware.files.map(file => (
+                      <li key={file.filename}>
+                        {file.label} · {file.filename}
+                        {file.version && ` · версия в манифесте ${file.version}`}
+                      </li>
+                    ))}
+                  </Box>
+                )}
+                {incompatibleFirmware ? (
+                  <Alert severity="warning">
+                    Прошивка не подходит для выбранных карт. Проверьте ID модели.
+                  </Alert>
+                ) : (
+                  availableTargets.length > 0 && (
+                    <Stack direction="row" sx={actionSx}>
+                      <FormControlLabel
+                        sx={{ mx: 0 }}
+                        control={
+                          <Checkbox
+                            checked={firmwareConfirmed}
+                            disabled={busy || !selected.length}
+                            onChange={event => setFirmwareConfirmed(event.target.checked)}
+                          />
+                        }
+                        label="Модель карт проверена, питание стабильно"
+                      />
+                      <Button
+                        variant="contained"
+                        color="error"
+                        startIcon={<SystemUpdateAltIcon />}
+                        disabled={busy || !selected.length || !firmwareConfirmed}
+                        onClick={applyFirmwareUpdate}
+                      >
+                        Прошить карты
+                      </Button>
+                    </Stack>
+                  )
+                )}
+              </Stack>
+            </Box>
+          )}
         </>
       )}
     </Stack>

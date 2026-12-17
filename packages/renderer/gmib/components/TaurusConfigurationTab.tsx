@@ -1,23 +1,7 @@
-import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import GridIcon from '@mui/icons-material/GridView';
 import RestoreIcon from '@mui/icons-material/Restore';
 import SaveAltIcon from '@mui/icons-material/SaveAlt';
-import {
-  Alert,
-  Box,
-  Button,
-  Checkbox,
-  Divider,
-  FormControlLabel,
-  IconButton,
-  Paper,
-  Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
-  Typography,
-} from '@mui/material';
+import { Alert, Box, Button, Checkbox, FormControlLabel, Stack } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 
@@ -31,7 +15,8 @@ import {
 import type { Novastar } from '/@common/novastar';
 import type { TaurusScreenConfiguration } from '/@common/taurusConfiguration';
 
-import FilenameEllipsis from './FilenameEllipsis';
+import { ConfigurationFile, ConfigurationSection } from './ConfigurationSection';
+import TopologyPreview, { TopologyTable, type TopologyView } from './TopologyPreview';
 import TaurusNcpConfiguration from './TaurusNcpConfiguration';
 import TaurusCalibration from './TaurusCalibration';
 import TaurusOperationDialog from './TaurusOperationDialog';
@@ -57,45 +42,24 @@ const totalSize = (configuration?: TaurusScreenConfiguration): string => {
   return `${width}×${height}`;
 };
 
-const cardCount = (configuration?: TaurusScreenConfiguration): number =>
-  configuration?.screens.reduce((count, screen) => count + screen.receivingCards.length, 0) ?? 0;
-
-const usedPorts = (screen: TaurusScreenConfiguration['screens'][number]): string =>
-  [...new Set(screen.receivingCards.map(card => card.port))]
-    .sort((left, right) => left - right)
-    .map(port => port + 1)
-    .join(', ');
-
-const TopologyTable: React.FC<{ configuration: TaurusScreenConfiguration }> = ({
-  configuration,
-}) => (
-  <Table size="small">
-    <TableHead>
-      <TableRow>
-        <TableCell>Экран</TableCell>
-        <TableCell>Холст</TableCell>
-        <TableCell>Смещение</TableCell>
-        <TableCell>Порты</TableCell>
-        <TableCell>Карты</TableCell>
-      </TableRow>
-    </TableHead>
-    <TableBody>
-      {configuration.screens.map(screen => (
-        <TableRow key={screen.id}>
-          <TableCell>{screen.id + 1}</TableCell>
-          <TableCell>
-            {screen.size.width}×{screen.size.height}
-          </TableCell>
-          <TableCell>
-            {screen.offset.x}, {screen.offset.y}
-          </TableCell>
-          <TableCell>{usedPorts(screen)}</TableCell>
-          <TableCell>{screen.receivingCards.length}</TableCell>
-        </TableRow>
-      ))}
-    </TableBody>
-  </Table>
-);
+const topologyView = ({ screens }: TaurusScreenConfiguration): TopologyView => ({
+  screens: screens.map(({ id, offset, size, receivingCards }) => ({
+    ...size,
+    id,
+    offset,
+    cards: receivingCards.length,
+    ports: [...new Set(receivingCards.map(card => card.port))].sort((a, b) => a - b),
+    cabinets: receivingCards.map(({ connection, port, x, y, width, height }) => ({
+      sender: 0,
+      port,
+      receivingCard: connection,
+      x,
+      y,
+      width,
+      height,
+    })),
+  })),
+});
 
 const TaurusConfigurationTab: React.FC<{
   device: Novastar | undefined;
@@ -105,6 +69,7 @@ const TaurusConfigurationTab: React.FC<{
   const authenticated = Boolean(device?.taurus?.authenticated);
   const passwordRequired = Boolean(device?.taurus?.passwordRequired);
   const { enqueueSnackbar } = useSnackbar();
+  const [showLayout, setShowLayout] = useState(false);
   const [filename, setFilename] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const {
@@ -130,6 +95,7 @@ const TaurusConfigurationTab: React.FC<{
   useEffect(() => {
     if (previousPath.current === path) return;
     previousPath.current = path;
+    setShowLayout(false);
     setFilename('');
     setConfirmed(false);
     resetInspection();
@@ -160,6 +126,7 @@ const TaurusConfigurationTab: React.FC<{
           variant: 'success',
         });
         resetInspection();
+        setFilename('');
         setConfirmed(false);
       })
       .catch(() => undefined);
@@ -171,38 +138,50 @@ const TaurusConfigurationTab: React.FC<{
     }
     void restore(path)
       .unwrap()
-      .then(() =>
-        enqueueSnackbar('Предыдущая топология Taurus восстановлена', { variant: 'success' }),
-      )
+      .then(() => {
+        resetInspection();
+        setFilename('');
+        setConfirmed(false);
+        enqueueSnackbar('Предыдущая топология Taurus восстановлена', { variant: 'success' });
+      })
       .catch(() => undefined);
-  }, [enqueueSnackbar, path, restore]);
+  }, [enqueueSnackbar, path, restore, resetInspection]);
 
   if (selected && !authenticated && passwordRequired) {
     return <Alert severity="info">Сначала войдите в Taurus на вкладке «Свойства».</Alert>;
   }
 
+  const topologyKey = JSON.stringify(state?.current);
+  const current = state?.current && topologyView(state.current);
+  const hasCards = current?.screens.some(screen => screen.cards > 0);
+  const target = inspection && topologyView(inspection.target);
   const operationError =
     errorMessage(stateError) ??
     errorMessage(inspectionState.error) ??
     errorMessage(applyState.error) ??
     errorMessage(restoreState.error);
+  const cardsDisabled = busy || !state || Boolean(stateError || device?.isBusy);
   const warningsConfirmed = !inspection?.warnings.length || confirmed;
 
   return (
-    <Paper sx={{ p: 2, display: selected ? 'block' : 'none' }}>
-      <Stack spacing={2}>
-        {!authenticated && <Alert severity="info">Переподключение к Taurus…</Alert>}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <FilenameEllipsis
-            filename={filename}
-            placeholder="Выберите файл топологии (*.scr)"
-            sx={{ flexGrow: 1 }}
-          />
-          <IconButton aria-label="Выбрать SCR" onClick={selectFile} disabled={busy}>
-            <FolderOpenIcon />
-          </IconButton>
-        </Box>
-
+    <Stack spacing={2.5} sx={{ pb: 2, display: selected ? 'flex' : 'none' }}>
+      {!authenticated && <Alert severity="info">Переподключение к Taurus…</Alert>}
+      <ConfigurationSection
+        title="Топология"
+        action={
+          hasCards &&
+          !target && (
+            <Button
+              size="small"
+              startIcon={<GridIcon />}
+              aria-expanded={showLayout}
+              onClick={() => setShowLayout(!showLayout)}
+            >
+              {showLayout ? 'Скрыть схему' : 'Схема'}
+            </Button>
+          )
+        }
+      >
         {operationError && <Alert severity="error">{operationError}</Alert>}
         <TaurusOperationDialog open={isFetching} title="Чтение конфигурации Taurus">
           Получение текущей топологии экрана…
@@ -217,78 +196,127 @@ const TaurusConfigurationTab: React.FC<{
           Не отключайте питание до завершения операции.
         </TaurusOperationDialog>
 
-        {state?.current && (
-          <Box>
-            <Typography variant="subtitle1">
-              Текущая топология: {totalSize(state.current)}, карт: {cardCount(state.current)}
-            </Typography>
-            <TopologyTable configuration={state.current} />
-          </Box>
+        {current && (
+          <TopologyTable
+            title="Текущая топология"
+            heading={target ? 'Текущая' : null}
+            topology={current}
+          />
         )}
-
-        {inspection && (
-          <Box>
-            <Typography variant="subtitle1">
-              SCR версии {inspection.scrVersion}: {totalSize(inspection.target)}, карт:{' '}
-              {cardCount(inspection.target)}
-            </Typography>
-            <TopologyTable configuration={inspection.target} />
-          </Box>
-        )}
-
-        {inspection?.warnings.map(warning => (
-          <Alert severity="warning" key={warning}>
-            {warning}
-          </Alert>
-        ))}
-
+        {current && showLayout && !target && <TopologyPreview current={current} />}
+        <ConfigurationFile
+          heading={inspection && `Из SCR · v${inspection.scrVersion}`}
+          label="Выбрать SCR"
+          filename={filename}
+          disabled={busy}
+          onClick={selectFile}
+        />
+        {target && <TopologyTable title="Топология из SCR" heading={null} topology={target} />}
+        {target && current && <TopologyPreview current={current} target={target} />}
+        {inspection?.warnings.map(warning => {
+          const prefix = 'Текущая топология будет заменена. Отличия: ';
+          if (!warning.startsWith(prefix))
+            return (
+              <Alert severity="warning" key={warning}>
+                {warning}
+              </Alert>
+            );
+          return (
+            <Box
+              component="details"
+              key={warning}
+              sx={{ typography: 'body2', '& summary': { cursor: 'pointer' } }}
+            >
+              <summary>Отличия параметров SCR</summary>
+              <Box
+                component="ul"
+                sx={{ maxHeight: 160, overflow: 'auto', overflowWrap: 'anywhere', pl: 3, my: 1 }}
+              >
+                {warning
+                  .slice(prefix.length)
+                  .split('; ')
+                  .map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+              </Box>
+            </Box>
+          );
+        })}
         {Boolean(inspection?.warnings.length) && (
           <FormControlLabel
             control={
               <Checkbox
                 checked={confirmed}
+                disabled={busy}
                 onChange={event => setConfirmed(event.target.checked)}
               />
             }
-            label="Я проверил размеры, количество карт и порядок подключения"
+            label="Размеры, карты и порядок подключения проверены"
           />
         )}
-
-        <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
-          <Button
-            startIcon={<RestoreIcon />}
-            disabled={busy || !state?.backupAvailable}
-            onClick={restoreConfiguration}
+        {(state?.backupAvailable || inspection) && (
+          <Stack
+            direction="row"
+            spacing={1}
+            useFlexGap
+            sx={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}
           >
-            Восстановить
-          </Button>
-          <Button
-            variant="contained"
-            startIcon={<SaveAltIcon />}
-            disabled={busy || !inspection || !warningsConfirmed || device?.isBusy}
-            onClick={applyConfiguration}
-          >
-            Применить SCR
-          </Button>
-        </Box>
-
-        <Divider />
+            {state?.backupAvailable && (
+              <Button
+                startIcon={<RestoreIcon />}
+                disabled={busy || device?.isBusy}
+                onClick={restoreConfiguration}
+              >
+                Восстановить предыдущую схему
+              </Button>
+            )}
+            {inspection && (
+              <Button
+                variant="contained"
+                startIcon={<SaveAltIcon />}
+                disabled={busy || !warningsConfirmed || device?.isBusy}
+                onClick={applyConfiguration}
+              >
+                Применить SCR
+              </Button>
+            )}
+          </Stack>
+        )}
+      </ConfigurationSection>
+      <ConfigurationSection
+        title="Приёмные карты"
+        help={
+          <>
+            <p>
+              Выберите NCP с параметрами кабинета, затем отметьте карты. Сверьте модель и версию
+              перед записью.
+            </p>
+            <p>
+              Прошивка из NCP устанавливается отдельно. Восстановление схемы не отменяет запись в
+              карты.
+            </p>
+          </>
+        }
+      >
         <TaurusNcpConfiguration
+          key={path}
+          topologyKey={topologyKey}
           path={path}
-          disabled={!authenticated || device?.isBusy}
+          disabled={cardsDisabled}
           firmwareProgress={device?.taurus?.firmwareProgress}
           ncpProgress={device?.taurus?.ncpProgress}
         />
-        <Divider />
+      </ConfigurationSection>
+      {hasCards && (
         <TaurusCalibration
-          key={`${path}:${JSON.stringify(state?.current)}`}
+          key={`${path}:${topologyKey}`}
           path={path}
           configuration={state?.current}
-          disabled={!authenticated || Boolean(device?.isBusy)}
+          disabled={cardsDisabled}
           progress={device?.taurus?.calibrationProgress}
         />
-      </Stack>
-    </Paper>
+      )}
+    </Stack>
   );
 };
 
