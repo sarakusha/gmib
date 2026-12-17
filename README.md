@@ -1686,11 +1686,8 @@ USB-транспорт `@nibus/service` использует совместим�
 При обновлении зависимости проверьте поддержку `prepareCharon` в ESM и CommonJS,
 а также обработку `BUSY` в тестах `charonGreeting` и `charonMaster`.
 
-Патч `patches/@novastar__screen@3.0.0.patch` переносит из репозитория `novastar` проверку
-повторных ответов при экспорте OSCFG (`55464cc`), диагностику Ethernet (`2af6cd9`) и отдельное
-сохранение активной коррекции из оперативной памяти карты (`7c1a5d1`). После обновления пакета
-до версии со всеми тремя изменениями удалите патч и проверьте поле `echoedRegisters`, методы
-`diagnoseReceivingCard`, `startBitErrorMeasurement` и `persistReceivingCardCalibration`.
+С версии `@novastar/screen` 3.1.0 диагностика Ethernet, отбрасывание повторных ответов при экспорте
+OSCFG и сохранение активной коррекции доступны в опубликованном пакете.
 Команде сохранения в NovaLCT 5.9.4 соответствует `CoefficientOperateController.SendCoefficientStore2SpiFlashCmd`
 из `Nova.LCT.GigabitSystem.CorrectionController.dll`. Источники остальных изменений —
 `ScanBoardFormatPainter.dll` (`FormatPainter.ReadFormatPainterData`),

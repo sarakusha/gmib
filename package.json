@@ -172,7 +172,7 @@
     "@novastar/codec": "3.0.0",
     "@novastar/native": "3.0.0",
     "@novastar/net": "3.0.0",
-    "@novastar/screen": "3.0.0",
+    "@novastar/screen": "3.1.0",
     "@novastar/serial": "3.0.0",
     "@novastar/taurus": "0.4.2",
     "@reduxjs/toolkit": "^2.13.0",
