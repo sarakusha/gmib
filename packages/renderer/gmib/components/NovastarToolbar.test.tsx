@@ -113,6 +113,34 @@ describe('NovaStar cabinet numbering toolbar', () => {
     expect(mappingButton()).toBeNull();
   });
 
+  it.each([
+    [false, undefined, true],
+    [true, '5.8.0', false],
+    [true, '5.8.1', true],
+    [true, '5.9.0', true],
+  ] as const)(
+    'uses the Taurus login for mapping on remote=%s version=%s',
+    async (remote, version, supported) => {
+      state.remote = remote;
+      state.version = version;
+      const player = {
+        ...device,
+        path: 'taurus:123456',
+        taurus: { authenticated: true, ethernetConnectionId: 'login' } as Novastar['taurus'],
+      };
+      render(player);
+      expect(Boolean(mappingButton())).toBe(supported);
+      if (supported) {
+        await clickMapping();
+        expect(state.setMapping).toHaveBeenCalledWith({
+          path: player.path,
+          connectionId: 'login',
+          enabled: true,
+        });
+      }
+    },
+  );
+
   it('hides the control when a remote snapshot from an older proxy omits mapping state', () => {
     state.remote = true;
     state.version = '5.8.0';

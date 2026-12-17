@@ -328,6 +328,28 @@ describe('classic configuration transport', () => {
 });
 
 describe('NovaStar cabinet mapping', () => {
+  it.each([
+    ['', true],
+    ['?host=remote&version=5.8.0', false],
+    ['?host=remote&version=5.8.1', true],
+    ['?host=remote&version=5.9.0', true],
+  ])('gates Taurus mapping for %s', async (search, supported) => {
+    const { api, store } = await load(true, search);
+    const command = { path: 'taurus:1234', enabled: true, connectionId: 'login' };
+    transport.baseQuery.mockResolvedValue({ data: undefined });
+    const result = store.dispatch(api.endpoints.setMapping.initiate(command)).unwrap();
+    if (supported) {
+      await result;
+      expect(transport.baseQuery.mock.calls[0][0]).toMatchObject({
+        url: 'novastar/taurus/mapping',
+        body: command,
+      });
+    } else {
+      await expect(result).rejects.toMatchObject({ status: 404 });
+      expect(transport.baseQuery).not.toHaveBeenCalled();
+    }
+    store.dispatch(api.util.resetApiState());
+  });
   it('updates the device on success when a change event is missed', async () => {
     const { api, store } = await load();
     const device = {

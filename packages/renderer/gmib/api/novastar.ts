@@ -3,6 +3,7 @@ import type { EntityState, Middleware, MiddlewareAPI } from '@reduxjs/toolkit';
 import { createApi } from '@reduxjs/toolkit/query/react';
 import debugFactory from 'debug';
 
+import { isTaurusPath } from '/@common/novastar';
 import type { Novastar, Screen, ScreenId, TaurusDisplayMode } from '/@common/novastar';
 import type {
   TaurusCalibrationRequest,
@@ -138,14 +139,18 @@ const novastarApi = createApi({
         body: { path },
       }),
     }),
-    setMapping: build.mutation<void, { path: string; enabled: boolean }>({
+    setMapping: build.mutation<void, { path: string; enabled: boolean; connectionId?: string }>({
       queryFn: async (body, api, _extraOptions, query) => {
         const version = (api.getState() as RootState).config?.version ?? remoteVersion;
-        if (!supportsFeature('novastarMapping', version, isRemoteSession)) {
+        const taurus = isTaurusPath(body.path);
+        if (
+          (taurus && !body.connectionId) ||
+          !supportsFeature(taurus ? 'taurusMapping' : 'novastarMapping', version, isRemoteSession)
+        ) {
           return { error: { status: 404, data: undefined } };
         }
         const { error } = await query({
-          url: 'novastar/mapping',
+          url: taurus ? 'novastar/taurus/mapping' : 'novastar/mapping',
           method: 'PUT',
           body,
           responseHandler: 'text',

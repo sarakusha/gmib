@@ -92,14 +92,20 @@ api.post('/reload', async (req, res) => {
   // else res.json(device);
 });
 
-api.put('/mapping', async (req, res) => {
-  const { path, enabled } = req.body ?? {};
+api.put(['/mapping', '/taurus/mapping'], async (req, res) => {
+  const { path, enabled, connectionId } = req.body ?? {};
   if (typeof path !== 'string' || !path.trim() || typeof enabled !== 'boolean') {
     res.status(400).send('Требуются путь контроллера и логическое значение enabled');
     return;
   }
   try {
-    await master.setMapping(path, enabled);
+    if (req.path === '/taurus/mapping') {
+      if (typeof connectionId !== 'string' || !connectionId) {
+        res.status(400).send('Укажите подключённый Taurus');
+        return;
+      }
+      await master.setTaurusMapping(path, connectionId, enabled);
+    } else await master.setMapping(path, enabled);
     res.sendStatus(204);
   } catch (error) {
     res

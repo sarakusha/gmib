@@ -199,6 +199,7 @@ type TaurusControl = {
   configurationBusy?: boolean;
   telemetryBusy?: boolean;
   ethernet?: { id: string; host: string };
+  mappingEnabled?: boolean | null;
   cardProgress?: ClassicCardProgress;
   loginFailed?: boolean;
   brightness?: number;
@@ -587,6 +588,50 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   ): Promise<T> {
     if (!isTaurusPath(path)) return this.withClassicConfiguration(path, connectionId, operation);
 
+    return this.withTaurusSession(
+      path,
+      connectionId,
+      async ({ client, host, assertCurrent, report }) => {
+        const configuration = await client.getLedScreenConfiguration();
+        assertCurrent();
+        const { screens } = taurusTopologyView(configuration);
+        const targets = screens.flatMap(screen => screen.cabinets);
+        const revision = createHash('sha256').update(JSON.stringify(configuration)).digest('hex');
+        return withTaurusController(host, client, async controller => {
+          assertCurrent();
+          return operation(controller, assertCurrent, report, {
+            current: { screens, targets },
+            revision,
+          });
+        });
+      },
+    );
+  }
+
+  async setTaurusMapping(path: string, connectionId: string, enabled: boolean) {
+    return this.withTaurusSession(path, connectionId, async session => {
+      const { client, host, assertCurrent, control } = session;
+      await withTaurusController(host, client, async controller => {
+        assertCurrent();
+        await controller.setMapping(enabled);
+      });
+      assertCurrent();
+      control.mappingEnabled = enabled;
+      this.emit('change', path, { mappingEnabled: enabled });
+    });
+  }
+
+  private async withTaurusSession<T>(
+    path: string,
+    connectionId: string,
+    operation: (session: {
+      control: TaurusControl;
+      client: TaurusClient;
+      host: string;
+      assertCurrent: () => void;
+      report: (value: ClassicCardProgress) => void;
+    }) => Promise<T>,
+  ): Promise<T> {
     requireLicenseCapability('taurus');
     const control = this.taurusControls.get(path);
     if (!control) throw new ScreenWriteTargetError(404, 'Taurus не найден');
@@ -613,21 +658,15 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       this.emit('change', path, { cardProgress });
     };
     try {
-      // Taurus owns the layout. Never read or replace it via the Classic SCR protocol.
-      const configuration = await client.getLedScreenConfiguration();
-      assertCurrent();
-      const { screens } = taurusTopologyView(configuration);
-      const targets = screens.flatMap(screen => screen.cabinets);
-      const revision = createHash('sha256').update(JSON.stringify(configuration)).digest('hex');
-      return await withTaurusController(ethernet.host, client, async controller => {
-        assertCurrent();
-        const result = await operation(controller, assertCurrent, report, {
-          current: { screens, targets },
-          revision,
-        });
-        assertCurrent();
-        return result;
+      const result = await operation({
+        control,
+        client,
+        host: ethernet.host,
+        assertCurrent,
+        report,
       });
+      assertCurrent();
+      return result;
     } finally {
       control.configurationBusy = false;
       control.cardProgress = undefined;
@@ -914,6 +953,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         const connectedClient = client;
         control.client = connectedClient;
         control.ethernet = { id: randomUUID(), host };
+        control.mappingEnabled = null;
         connectedClient.connection.stream.once('close', () => {
           this.handleTaurusDisconnect(path, connectedClient);
         });
@@ -927,6 +967,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         this.emit('change', path, {
           connected: true,
           isBusy: false,
+          mappingEnabled: null,
           error: undefined,
           taurus: this.getTaurusState(control),
         });
@@ -1590,6 +1631,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         path,
         isBusy: Boolean(control.connecting || control.configurationBusy || control.telemetryBusy),
         cardProgress: control.cardProgress,
+        mappingEnabled: control.mappingEnabled,
         connected: true,
         taurus: this.getTaurusState(control),
       })),

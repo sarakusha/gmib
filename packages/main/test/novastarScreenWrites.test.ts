@@ -164,6 +164,25 @@ describe('NovaStar screen writes over HTTP', () => {
       master['taurusControls'].delete(path);
     });
 
+    it('toggles Taurus mapping only through the current authenticated session', async () => {
+      const toggle = (enabled: boolean, connectionId = 'login') =>
+        fetch(new URL('/taurus/mapping', url), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, enabled, connectionId }),
+        });
+      expect((await toggle(true, 'previous')).status).toBe(409);
+      expect(controller.setMapping).not.toHaveBeenCalled();
+      expect((await toggle(true)).status).toBe(204);
+      expect(player).toMatchObject({ mappingEnabled: true });
+      controller.setMapping.mockRejectedValueOnce(new Error('no reply'));
+      expect((await toggle(false)).status).toBe(502);
+      expect(player).toMatchObject({ mappingEnabled: true });
+      expect((await toggle(false)).status).toBe(204);
+      expect(player).toMatchObject({ mappingEnabled: false });
+      expect(client.getLedScreenConfiguration).not.toHaveBeenCalled();
+    });
+
     it('probes only the Taurus layout, deduplicates addresses and preserves the physical map', async () => {
       client.getLedScreenConfiguration.mockResolvedValue({
         screens: [screen, { ...screen, id: 1 }],

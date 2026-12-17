@@ -28,17 +28,24 @@ const NovastarToolbar: React.FC = () => {
   });
   const { enqueueSnackbar } = useSnackbar();
   const unavailable = !novastar?.connected || novastar.isBusy;
+  const taurus = path && isTaurusPath(path);
+  const connectionId =
+    taurus && novastar?.taurus?.authenticated ? novastar.taurus.ethernetConnectionId : undefined;
   const mappingSupported =
     novastar?.mappingEnabled !== undefined &&
-    !isTaurusPath(novastar.path) &&
-    supportsFeature('novastarMapping', version, isRemoteSession);
+    (!taurus || Boolean(connectionId)) &&
+    supportsFeature(taurus ? 'taurusMapping' : 'novastarMapping', version, isRemoteSession);
   const mappingEnabled = novastar?.mappingEnabled === true;
   const mappingDisabled = unavailable || isMappingPending || isFetching;
 
   const toggleMapping = async () => {
     if (!path || !mappingSupported || mappingDisabled) return;
     try {
-      await setMapping({ path, enabled: !mappingEnabled }).unwrap();
+      await setMapping({
+        path,
+        enabled: !mappingEnabled,
+        ...(connectionId ? { connectionId } : {}),
+      }).unwrap();
     } catch (error) {
       const missingEndpoint =
         typeof error === 'object' && error !== null && 'status' in error && error.status === 404;
