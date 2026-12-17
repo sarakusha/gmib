@@ -15,6 +15,8 @@ import type { CreatePlaylist, Playlist, PlaylistItem } from '/@common/playlist';
 
 import auth from './auth';
 import { mountApiAuth } from './apiAuth';
+import { mountCharonApi } from './charonApi';
+import master from './MasterBrowser';
 import { testsDeferred } from './config';
 import { beginTransaction, commitTransaction, dbReady, rollback } from './db';
 import { createMediaUploadHandler } from './mediaUpload';
@@ -178,6 +180,10 @@ mountApiAuth(api, {
 mountManagementSettingsApi(api);
 
 mountManagementHostsApi(api);
+
+mountCharonApi(api, master.charon, localConfig.get('charonAddresses') ?? [], addresses =>
+  localConfig.set('charonAddresses', addresses),
+);
 
 mountPlayerConfigurationApi(api);
 

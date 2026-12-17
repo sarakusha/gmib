@@ -1,23 +1,34 @@
+import { configureStore } from '@reduxjs/toolkit';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Provider } from 'react-redux';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import charonApi from '../api/charon';
 import Devices from './Devices';
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+afterAll(() => vi.unstubAllGlobals());
 
 const state = vi.hoisted(() => ({
   discover: vi.fn(),
   refetch: vi.fn(),
   reloadNibus: vi.fn(),
   enqueueSnackbar: vi.fn(),
+  query: vi.fn(),
+  dispatch: vi.fn(),
+  version: '5.8.1',
 }));
 
+vi.mock('../../common/authBaseQuery', () => ({ default: state.query }));
+vi.mock('/@common/remote', () => ({ isRemoteSession: true, version: '5.8.1' }));
 vi.mock('../api/novastar', () => ({
   useNovastars: () => ({ novastars: [], isUninitialized: false, refetch: state.refetch }),
   useDiscoverMutation: () => [state.discover],
 }));
 vi.mock('../api/screens', () => ({ useGetAddressesQuery: () => ({ data: [] }) }));
 vi.mock('../store', () => ({
-  useDispatch: () => vi.fn(),
+  useDispatch: () => state.dispatch,
   useSelector: (selector: () => unknown) => selector(),
 }));
 vi.mock('../store/selectors', () => ({
@@ -25,16 +36,9 @@ vi.mock('../store/selectors', () => ({
   selectAllDevicesWithParent: () => [],
   selectCurrentDeviceId: () => undefined,
   selectCurrentTab: () => 'devices',
+  selectSessionVersion: () => state.version,
 }));
 vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: state.enqueueSnackbar }) }));
-vi.mock('./AccordionList', () => ({
-  default: ({ title, children }: { title: React.ReactNode; children: React.ReactNode }) => (
-    <div>
-      {title}
-      {children}
-    </div>
-  ),
-}));
 
 describe('Devices refresh', () => {
   let container: HTMLDivElement;
@@ -105,5 +109,163 @@ describe('Devices refresh', () => {
       await Promise.resolve();
     });
     expect(state.refetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Devices manual Charon list', () => {
+  const ip = '192.168.23.14';
+  const found = { address: ip, remember: false, status: 'relay', owner: '192.168.23.11' };
+  const entries = { discovered: [found], manual: [] };
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+  const button = (text: string) =>
+    [...document.querySelectorAll('button')].find(button => button.textContent === text)!;
+  const byLabel = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+  const trigger = () => byLabel('Добавить Charon по IP');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    state.version = '5.8.1';
+    state.query.mockResolvedValue({ data: entries });
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+  });
+  function render() {
+    const store = configureStore({
+      reducer: {
+        [charonApi.reducerPath]: charonApi.reducer,
+        config: () => ({ version: state.version }),
+      },
+      middleware: getDefault => getDefault().concat(charonApi.middleware),
+    });
+    act(() =>
+      root.render(
+        <Provider store={store}>
+          <Devices />
+        </Provider>,
+      ),
+    );
+  }
+  async function click(target: HTMLElement) {
+    await act(async () => {
+      target.click();
+      await Promise.resolve();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+  }
+  const enterAddress = (address: string) => {
+    const input = byLabel('IPv4-адрес')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        input,
+        address,
+      );
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('hides the action on older hosts and sends no requests', () => {
+    state.version = '5.8.0';
+    render();
+    expect(trigger()).toBeNull();
+    expect(state.query).not.toHaveBeenCalled();
+  });
+
+  it('opens by keyboard without toggling the accordion and cancels unsaved edits', async () => {
+    render();
+    expect(state.query).not.toHaveBeenCalled();
+    await act(async () => {
+      trigger()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await Promise.resolve();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(state.dispatch).not.toHaveBeenCalled();
+    expect(state.query).toHaveBeenCalledOnce();
+    expect(document.body.textContent).toContain('Через GMIB 192.168.23.11');
+    await click(button('Добавить'));
+    enterAddress('192.168.23.999');
+    expect(button('Сохранить').disabled).toBe(true);
+    enterAddress(ip);
+    expect(button('Сохранить').disabled).toBe(false);
+    expect(byLabel('Добавить ' + ip)).toBeNull();
+    expect((document.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(
+      false,
+    );
+    await click(button('Отмена'));
+    expect(state.query).toHaveBeenCalledOnce();
+  });
+
+  it('moves a discovered gateway to the editable list, persists it once and restores discovery on removal', async () => {
+    render();
+    await click(trigger()!);
+    await click(byLabel('Добавить ' + ip)!);
+    expect(byLabel('Добавить ' + ip)).toBeNull();
+    await click(byLabel('Запомнить адрес ' + ip)!);
+    await click(button('Сохранить'));
+    expect(state.query.mock.calls.at(-1)?.[0]).toMatchObject({
+      url: 'charon',
+      method: 'PUT',
+      body: { upsert: [{ address: ip, remember: true }], remove: [] },
+    });
+    state.query.mockResolvedValueOnce({
+      data: { manual: [{ ...found, remember: true }], discovered: [] },
+    });
+    await click(trigger()!);
+    await click(byLabel('Удалить ' + ip)!);
+    await click(button('Сохранить'));
+    expect(state.query.mock.calls.at(-1)?.[0]).toMatchObject({
+      method: 'PUT',
+      body: { upsert: [], remove: [ip] },
+    });
+    await click(trigger()!);
+    expect(byLabel('Добавить ' + ip)).toBeTruthy();
+    expect(byLabel('Удалить ' + ip)).toBeNull();
+    expect(state.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('handles a missing endpoint without polling it again', async () => {
+    state.query.mockResolvedValue({ error: { status: 404 } });
+    render();
+    await click(trigger()!);
+    expect(document.body.textContent).toContain('не поддерживает добавление Charon');
+    expect(button('Сохранить')).toBeUndefined();
+    await act(() => vi.advanceTimersByTimeAsync(9000));
+    expect(state.query).toHaveBeenCalledOnce();
+  });
+
+  it('updates live status without losing edits, rejects duplicate IPs and stops polling on close', async () => {
+    state.query.mockResolvedValue({ data: { manual: [found], discovered: [] } });
+    render();
+    await click(trigger()!);
+    await click(byLabel('Запомнить адрес ' + ip)!);
+    state.query.mockResolvedValue({
+      data: { manual: [{ ...found, status: 'direct' }], discovered: [] },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+    expect(document.body.textContent).toContain('Подключён напрямую');
+    expect((byLabel('Запомнить адрес ' + ip) as HTMLInputElement).checked).toBe(true);
+    await click(button('Добавить'));
+    const [first, second] = document.querySelectorAll<HTMLInputElement>(
+      '[aria-label="IPv4-адрес"]',
+    );
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        second,
+        first.value,
+      );
+      second.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.body.textContent).toContain('Адрес уже в списке');
+    expect(button('Сохранить').disabled).toBe(true);
+    await click(button('Отмена'));
+    await act(() => vi.advanceTimersByTimeAsync(9000));
+    expect(state.query).toHaveBeenCalledTimes(2);
   });
 });

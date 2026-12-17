@@ -1,3 +1,4 @@
+import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
 import LinkIcon from '@mui/icons-material/Link';
 import ReloadIcon from '@mui/icons-material/Refresh';
@@ -22,8 +23,10 @@ import { useSnackbar } from 'notistack';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { TransitionGroup } from 'react-transition-group';
 
+import { supportsManualCharon } from '../api/charon';
 import { useDiscoverMutation, useNovastars } from '../api/novastar';
 import { useGetAddressesQuery } from '../api/screens';
+import CharonDialog from '../dialogs/CharonDialog';
 import { useDispatch, useSelector } from '../store';
 import type { TabValues } from '../store/currentSlice';
 import { setCurrentDevice, setCurrentTab } from '../store/currentSlice';
@@ -34,6 +37,7 @@ import {
   selectAllDevicesWithParent,
   selectCurrentDeviceId,
   selectCurrentTab,
+  selectSessionVersion,
 } from '../store/selectors';
 // import { reloadSession } from '../store/sessionSlice';
 
@@ -118,6 +122,8 @@ const Devices: React.FC = () => {
   const tab = useSelector(selectCurrentTab);
   const { novastars = [], refetch: refetchNovastars, isUninitialized } = useNovastars();
   const [discoverNovastar] = useDiscoverMutation();
+  const canAddCharon = supportsManualCharon(useSelector(selectSessionVersion));
+  const [charonOpen, setCharonOpen] = useState(false);
   const reloadInProgress = useRef(false);
   const [reloading, setReloading] = useState(false);
   // const [, setAccordion] = useAccordion();
@@ -170,8 +176,26 @@ const Devices: React.FC = () => {
           width: 1,
         }}
       >
-        <Typography>Устройства</Typography>
-
+        <Typography sx={{ mr: 'auto' }}>Устройства</Typography>
+        {canAddCharon && (
+          <IconButton
+            component="span"
+            nativeButton={false}
+            size="small"
+            color="inherit"
+            title="Добавить Charon по IP"
+            aria-label="Добавить Charon по IP"
+            aria-haspopup="dialog"
+            onClick={event => {
+              event.stopPropagation();
+              setCharonOpen(true);
+            }}
+            onKeyDown={event => event.stopPropagation()}
+            onKeyUp={event => event.stopPropagation()}
+          >
+            <AddIcon fontSize="small" />
+          </IconButton>
+        )}
         <Box
           role="button"
           tabIndex={0}
@@ -201,11 +225,11 @@ const Devices: React.FC = () => {
         </Box>
       </Box>
     ),
-    [reloading, reloadHandler],
+    [canAddCharon, reloading, reloadHandler],
   );
   const items = getItems(addresses, devices);
   const hasDevices = devices.length + novastars.length > 0;
-  return (
+  const list = (
     <AccordionList
       name={tabName}
       title={title}
@@ -312,6 +336,12 @@ const Devices: React.FC = () => {
         ))}
       </TransitionGroup>
     </AccordionList>
+  );
+  return (
+    <>
+      {list}
+      {canAddCharon && charonOpen && <CharonDialog onClose={() => setCharonOpen(false)} />}
+    </>
   );
 };
 

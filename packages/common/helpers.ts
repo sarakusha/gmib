@@ -299,6 +299,7 @@ export type Health = {
 };
 export type LocalConfig = {
   hosts: CustomHost[];
+  charonAddresses?: string[];
   autostart: boolean;
   exactWindowPlacement: boolean;
   linuxPreferSoftwareDecoding: boolean;

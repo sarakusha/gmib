@@ -4,6 +4,7 @@ import type { Schema } from 'electron-store';
 import type { LocalConfig } from '/@common/helpers';
 
 export const localConfigSchema: Schema<LocalConfig> = {
+  charonAddresses: { type: 'array', items: { type: 'string' }, uniqueItems: true },
   hosts: {
     type: 'array',
     items: {
