@@ -1,12 +1,69 @@
-import { Box, Stack, Typography } from '@mui/material';
+import {
+  Box,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableRow,
+  Typography,
+} from '@mui/material';
 import React from 'react';
 
 import type { ClassicCabinet, ClassicTopologySummary } from '/@common/classicTopology';
 
-type Layout = ClassicTopologySummary['screens'][number];
+type Layout = ClassicTopologySummary['screens'][number] & { id?: number };
+export type TopologyView = { screens: Layout[] };
+
+export const TopologyTable: React.FC<{
+  title: string;
+  heading?: string | null;
+  topology: TopologyView;
+}> = ({ title, heading = title, topology }) => (
+  <Box>
+    {heading && (
+      <Typography component="h3" variant="subtitle1">
+        {heading}
+      </Typography>
+    )}
+    {topology.screens.length ? (
+      <Box sx={{ overflowX: 'auto' }}>
+        <Table size="small" aria-label={title}>
+          <TableHead>
+            <TableRow>
+              <TableCell>Экран</TableCell>
+              <TableCell>Размер</TableCell>
+              <TableCell>Смещение</TableCell>
+              <TableCell>Порты</TableCell>
+              <TableCell>Карты</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {topology.screens.map((screen, index) => (
+              <TableRow key={screen.id ?? index}>
+                <TableCell>{(screen.id ?? index) + 1}</TableCell>
+                <TableCell>
+                  {screen.width}×{screen.height}
+                </TableCell>
+                <TableCell>
+                  {screen.offset ? `${screen.offset.x}, ${screen.offset.y}` : '—'}
+                </TableCell>
+                <TableCell>{screen.ports.map(port => port + 1).join(', ') || '—'}</TableCell>
+                <TableCell>{screen.cards}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Box>
+    ) : (
+      <Typography color="text.secondary">Нет настроенных экранов.</Typography>
+    )}
+  </Box>
+);
+
 type Props = {
-  current: ClassicTopologySummary;
-  target: ClassicTopologySummary;
+  current: TopologyView;
+  target?: TopologyView;
   targetTitle?: string;
 };
 
@@ -16,6 +73,9 @@ const label = (c: ClassicCabinet) =>
 const position = (c: ClassicCabinet) =>
   `(${c.x}, ${c.y}) · ${c.width}×${c.height}${c.input == null || c.input === 255 ? '' : ` · DVI ${c.input}`}`;
 const portColors = ['#17679a', '#08776e', '#7253a6', '#a14954', '#536c2d', '#9d5130'];
+
+export const portColor = (port: number, sender = 0) =>
+  portColors[(port + sender * 3) % portColors.length];
 
 function compare(before: ClassicCabinet[], after: ClassicCabinet[]) {
   const previous = new Map(before.map(c => [address(c), c]));
@@ -87,7 +147,7 @@ function LayoutMap({
                   y={c.y}
                   width={c.width}
                   height={c.height}
-                  fill={portColors[(c.port + c.sender * 3) % portColors.length]}
+                  fill={portColor(c.port, c.sender)}
                   stroke="white"
                   strokeWidth={1}
                   vectorEffect="non-scaling-stroke"
@@ -127,22 +187,28 @@ function LayoutMap({
   );
 }
 
-const ClassicTopologyPreview: React.FC<Props> = ({ current, target, targetTitle = 'Из SCR' }) => {
-  const count = Math.max(current.screens.length, target.screens.length);
+const TopologyPreview: React.FC<Props> = ({ current, target, targetTitle = 'Из SCR' }) => {
+  const screensById = (view?: TopologyView) =>
+    new Map(view?.screens.map((screen, index) => [screen.id ?? index, screen]));
+  const before = screensById(current);
+  const after = screensById(target);
+  const ids = [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => a - b);
   return (
     <>
-      {Array.from({ length: count }, (_, index) => {
-        const a = current.screens[index];
-        const b = target.screens[index];
+      {ids.map(index => {
+        const a = before.get(index);
+        const b = after.get(index);
         if ((a && !a.cabinets) || (b && !b.cabinets)) return null;
-        const changes = compare(a?.cabinets ?? [], b?.cabinets ?? []);
+        const changes = target
+          ? compare(a?.cabinets ?? [], b?.cabinets ?? [])
+          : new Map<string, string>();
         const width = Math.max(a?.width ?? 0, b?.width ?? 0);
         const height = Math.max(a?.height ?? 0, b?.height ?? 0);
         if (!width || !height) return null;
         const props = { changes, width, height };
         return (
           <Stack key={index} spacing={1}>
-            {count > 1 && <Typography variant="subtitle2">Экран {index + 1}</Typography>}
+            {ids.length > 1 && <Typography variant="subtitle2">Экран {index + 1}</Typography>}
             <Box
               sx={{
                 display: 'grid',
@@ -150,8 +216,12 @@ const ClassicTopologyPreview: React.FC<Props> = ({ current, target, targetTitle 
                 gap: 2,
               }}
             >
-              <LayoutMap {...props} title="На контроллере" screen={a} />
-              <LayoutMap {...props} title={targetTitle} screen={b} />
+              <LayoutMap
+                {...props}
+                title={target ? 'На контроллере' : 'Текущая схема'}
+                screen={a}
+              />
+              {target && <LayoutMap {...props} title={targetTitle} screen={b} />}
             </Box>
             <Typography variant="caption" color="text.secondary">
               Цвет — порт. П1 · 2 — вторая карта первого порта.
@@ -176,4 +246,4 @@ const ClassicTopologyPreview: React.FC<Props> = ({ current, target, targetTitle 
   );
 };
 
-export default ClassicTopologyPreview;
+export default TopologyPreview;

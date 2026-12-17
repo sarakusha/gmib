@@ -1,4 +1,3 @@
-import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import RestoreIcon from '@mui/icons-material/Restore';
 import SaveAltIcon from '@mui/icons-material/SaveAlt';
 import SaveAsIcon from '@mui/icons-material/SaveAs';
@@ -13,19 +12,12 @@ import {
   DialogContentText,
   DialogTitle,
   FormControlLabel,
-  IconButton,
   LinearProgress,
   MenuItem,
   Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
   TextField,
   Typography,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 
@@ -47,8 +39,8 @@ import { selectSessionVersion } from '../store/selectors';
 import { supportsFeature } from '/@common/capabilities';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
-import ClassicTopologyPreview from './ClassicTopologyPreview';
-import FilenameEllipsis from './FilenameEllipsis';
+import TopologyPreview, { TopologyTable } from './TopologyPreview';
+import { ConfigurationFile, ConfigurationSection } from './ConfigurationSection';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
 import type {
@@ -56,11 +48,7 @@ import type {
   ClassicConfigurationFile,
 } from '/@common/classicConfiguration';
 import type { ClassicCardInspection, ClassicCardProgress } from '/@common/classicReceivingCard';
-import type {
-  ClassicTopologyInspection,
-  ClassicTopologySummary,
-  ClassicTopologyTarget,
-} from '/@common/classicTopology';
+import type { ClassicTopologyInspection, ClassicTopologyTarget } from '/@common/classicTopology';
 
 const isNotFound = (error: unknown): boolean =>
   Boolean(
@@ -86,91 +74,6 @@ const errorMessage = (error: unknown): string => {
 const targetKey = ({ sender, port, receivingCard }: ClassicTopologyTarget): string =>
   [sender, port, receivingCard].join(':');
 
-const ConfigurationSection: React.FC<
-  React.PropsWithChildren<{
-    title: string;
-    action: React.ReactNode;
-  }>
-> = ({ title, action, children }) => {
-  const headingId = useId();
-  return (
-    <Box component="section" aria-labelledby={headingId}>
-      <Stack
-        direction="row"
-        sx={{
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          columnGap: 1,
-          minHeight: 44,
-          px: 2,
-          py: 0.5,
-          bgcolor: theme => alpha(theme.palette.primary.main, theme.palette.action.selectedOpacity),
-        }}
-      >
-        <Typography
-          id={headingId}
-          component="h2"
-          variant="h6"
-          sx={{ fontWeight: 600, fontSize: 18 }}
-        >
-          {title}
-        </Typography>
-        {action}
-      </Stack>
-      <Stack spacing={1.5} sx={{ px: 2, pt: 1.5 }}>
-        {children}
-      </Stack>
-    </Box>
-  );
-};
-
-const TopologyTable: React.FC<{
-  title: string;
-  heading?: string | null;
-  topology: ClassicTopologySummary;
-}> = ({ title, heading = title, topology }) => (
-  <Box>
-    {heading && (
-      <Typography component="h3" variant="subtitle1">
-        {heading}
-      </Typography>
-    )}
-    {topology.screens.length ? (
-      <Box sx={{ overflowX: 'auto' }}>
-        <Table size="small" aria-label={title}>
-          <TableHead>
-            <TableRow>
-              <TableCell>Экран</TableCell>
-              <TableCell>Размер</TableCell>
-              <TableCell>Смещение</TableCell>
-              <TableCell>Порты</TableCell>
-              <TableCell>Карты</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {topology.screens.map((screen, index) => (
-              <TableRow key={index}>
-                <TableCell>{index + 1}</TableCell>
-                <TableCell>
-                  {screen.width}×{screen.height}
-                </TableCell>
-                <TableCell>
-                  {screen.offset ? `${screen.offset.x}, ${screen.offset.y}` : '—'}
-                </TableCell>
-                <TableCell>{screen.ports.map(port => port + 1).join(', ') || '—'}</TableCell>
-                <TableCell>{screen.cards}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </Box>
-    ) : (
-      <Typography color="text.secondary">Нет настроенных экранов.</Typography>
-    )}
-  </Box>
-);
-
 const FilePicker: React.FC<{
   accept: string;
   heading?: string;
@@ -182,20 +85,13 @@ const FilePicker: React.FC<{
   const inputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-      {heading && (
-        <Typography component="h3" variant="subtitle1" sx={{ flexShrink: 0 }}>
-          {heading}
-        </Typography>
-      )}
-      <FilenameEllipsis
-        filename={filename}
-        placeholder={label}
-        sx={{
-          flexGrow: 1,
-          ...(heading && { justifyContent: 'flex-end', color: 'text.secondary' }),
-        }}
-      />
+    <ConfigurationFile
+      heading={heading}
+      label={label}
+      filename={filename}
+      disabled={disabled}
+      onClick={() => inputRef.current?.click()}
+    >
       <input
         ref={inputRef}
         type="file"
@@ -209,10 +105,7 @@ const FilePicker: React.FC<{
           if (file) onSelect(file);
         }}
       />
-      <IconButton aria-label={label} onClick={() => inputRef.current?.click()} disabled={disabled}>
-        <FolderOpenIcon />
-      </IconButton>
-    </Stack>
+    </ConfigurationFile>
   );
 };
 
@@ -683,10 +576,7 @@ const ClassicConfigurationTab: React.FC<{
               !stalePreview &&
               !queryError &&
               supportsFeature('novastarCabinetLayout', version, isRemoteSession) && (
-                <ClassicTopologyPreview
-                  current={state.current}
-                  target={topology.inspection.target}
-                />
+                <TopologyPreview current={state.current} target={topology.inspection.target} />
               )}
             {stalePreview && !isFetching && !queryError ? (
               <Alert
@@ -989,7 +879,7 @@ const ClassicConfigurationTab: React.FC<{
                     }
                     topology={state.backup.layout}
                   />
-                  <ClassicTopologyPreview
+                  <TopologyPreview
                     current={state.current}
                     target={state.backup.layout}
                     targetTitle="Исходная схема"
