@@ -138,13 +138,25 @@ const getLocalPeer = (): MasterElectionPeer => ({
   version,
 });
 
-const getRemoteAddresses = (remote: RemoteService): string[] =>
-  [remote.referer.address, ...(remote.addresses ?? [])].filter(
-    address => isIPv4(address) && !isLocalhost(address),
-  );
+// An mDNS reflector sends the packet from its own address. The A records
+// belong to the GMIB host named by SRV. Prefer the sender only on a direct link.
+const getMasterHost = ({ addresses, referer }: RemoteService): string => {
+  const advertised = addresses.filter(isIPv4);
+  return advertised.includes(referer.address)
+    ? referer.address
+    : (advertised[0] ?? referer.address);
+};
+
+const isLocalService = (remote: RemoteService): boolean =>
+  remote.txt.identifier === identifier || isLocalhost(getMasterHost(remote));
 
 const rememberRemoteGmib = (remote: RemoteService): void => {
-  master.registerGmibAddresses(remote.fqdn, getRemoteAddresses(remote));
+  const addresses = remote.addresses.filter(isIPv4);
+  if (!addresses.length) addresses.push(remote.referer.address);
+  master.registerGmibAddresses(
+    remote.fqdn,
+    addresses.filter(address => !isLocalhost(address)),
+  );
 };
 
 const forgetRemoteGmib = (remote: RemoteService): void => {
@@ -156,7 +168,7 @@ const selectStrongest = (
   role: MasterElectionRole = 'master',
 ): RemoteService | undefined =>
   remotes
-    .filter(remote => getRemotePeer(remote).role === role && !isLocalhost(remote.referer.address))
+    .filter(remote => getRemotePeer(remote).role === role && !isLocalService(remote))
     .sort((left, right) =>
       compareMasterElectionPeers(getRemotePeer(right), getRemotePeer(left)),
     )[0];
@@ -176,7 +188,7 @@ const tryCreateMasterBrowser = () => {
       const strongest = strongestMaster ?? strongestCandidate;
       if (strongest && shouldYieldMasterRole(getLocalPeer(), getRemotePeer(strongest))) {
         debug(
-          `yield to ${getRemotePeer(strongest).role} ${strongest.referer.address}:${strongest.port}`,
+          `yield to ${getRemotePeer(strongest).role} ${getMasterHost(strongest)}:${strongest.port}`,
         );
         await stopMasterService();
 
@@ -240,7 +252,7 @@ config.onDidChange('disableNet', (_newValue, oldValue) => {
 
 const createProxy = (remote: RemoteService) => {
   rememberRemoteGmib(remote);
-  const host = remote.referer.address;
+  const host = getMasterHost(remote);
   const { port } = remote;
   const { identifier } = remote.txt;
   // const { host, port, identifier } = opts;
@@ -308,7 +320,7 @@ const handleRemoteService = (remote: RemoteService, updated = false): void => {
   void (async () => {
     const remotePeer = getRemotePeer(remote);
     debug(
-      `master service ${updated ? 'update' : 'up'} ${remote.referer.address}:${remote.port} ` +
+      `master service ${updated ? 'update' : 'up'} ${getMasterHost(remote)}:${remote.port} ` +
         `(${remotePeer.role})`,
     );
     rememberRemoteGmib(remote);
@@ -317,7 +329,7 @@ const handleRemoteService = (remote: RemoteService, updated = false): void => {
         setTimeout(() => webContents.send('reloadDevices'), 1000).unref(),
       );
     }
-    if (isLocalhost(remote.referer.address) || disableNet || useLocalNovastar) return;
+    if (isLocalService(remote) || disableNet || useLocalNovastar) return;
     if (remotePeer.role === 'master') clearTimeout(timeout);
     if (serviceActive && shouldYieldMasterRole(getLocalPeer(), remotePeer)) {
       await stopMasterService();
@@ -345,11 +357,11 @@ browser.on('up', remote => handleRemoteService(remote));
 browser.on('update', remote => handleRemoteService(remote, true));
 
 browser.on('down', remote => {
-  debug(`master service down ${remote.referer.address}:${remote.port}`);
+  debug(`master service down ${getMasterHost(remote)}:${remote.port}`);
   forgetRemoteGmib(remote);
   if (isMaster || useLocalNovastar) return;
 
-  if (masterProxy && remote.referer.address === masterProxy.host) {
+  if (masterProxy && getMasterHost(remote) === masterProxy.host) {
     const strongest = selectStrongest(browser.services);
     if (strongest) {
       createProxy(strongest);
