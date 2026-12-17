@@ -206,6 +206,7 @@ function EthernetResults({
         aria-label="Диагностика приёмных карт"
         sx={{
           '& .MuiTableCell-root': { px: 0.75 },
+          '& tbody tr:last-child td': { borderBottom: 0 },
           fontVariantNumeric: 'tabular-nums',
         }}
       >
@@ -421,11 +422,17 @@ export default function ClassicEthernetDiagnostics({ path, connectionId, busy, p
         </DialogTitle>
         <DialogContent dividers sx={{ px: { xs: 1.5, sm: 3 } }}>
           {help && (
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              К — контроллер, П — порт, далее номер карты в цепочке. В скобках — прирост ошибок с
-              прошлой проверки. Если карта на связи, но показаний нет, счётчик может быть выключен.
-              «Новый замер» запускает его с нуля. «Проверить» не сбрасывает счётчик.
-            </Typography>
+            <Stack spacing={0.5} sx={{ mb: 2, typography: 'body2', color: 'text.secondary' }}>
+              <p>
+                <strong>Проверить</strong> — обновить показания без сброса.
+              </p>
+              <p>
+                <strong>Новый замер</strong> — обнулить счётчики выбранных карт и начать отсчёт.
+              </p>
+              <p>К — контроллер, П — порт, последнее число — номер карты в цепочке.</p>
+              <p>В скобках — прирост ошибок с прошлой проверки.</p>
+              <p>Если карта на связи, но показаний нет, счётчик может быть выключен.</p>
+            </Stack>
           )}
           {operation ? (
             <Stack spacing={1}>
