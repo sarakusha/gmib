@@ -31,6 +31,7 @@ import relaunch from './relaunch';
 import { getOutgoingSecret } from './secret';
 
 type ProxyOptions = {
+  readonly fqdn: string;
   readonly host: string;
   readonly port: number;
   readonly identifier: string;
@@ -48,6 +49,7 @@ const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:proxy`);
 let masterProxy: Proxy | undefined;
 
 const MASTER_ELECTION_SETTLE_MS = 3000;
+const MASTER_CONNECT_TIMEOUT_MS = 5000;
 const MASTER_BROWSER_REFRESH_MS = 30000;
 const LOCAL_TRANSPORT_REFRESH_MS = 5000;
 
@@ -124,6 +126,7 @@ const browserUpdateTimer = setInterval(() => browser.update(), MASTER_BROWSER_RE
 browserUpdateTimer.unref();
 
 let isMaster = false;
+let isClosing = false;
 let useLocalNovastar = hasLocalNovastarTransport();
 
 let ready = new Deferred();
@@ -176,10 +179,16 @@ const selectStrongest = (
 let election: Promise<void> | undefined;
 
 const tryCreateMasterBrowser = () => {
-  if (election || useLocalNovastar) return;
-  browser.update();
+  if (election || isClosing || isMaster || masterProxy || useLocalNovastar) return;
+  clearTimeout(timeout);
+  // expire() emits 'down' synchronously. Finish that pass and set the election guard
+  // before requesting another mDNS update.
   election = Promise.resolve()
-    .then(advertiseMasterService)
+    .then(() => {
+      if (isClosing || masterProxy || useLocalNovastar) return;
+      browser.update();
+      advertiseMasterService();
+    })
     .then(() => delay(MASTER_ELECTION_SETTLE_MS))
     .then(async () => {
       if (!serviceActive) return;
@@ -267,6 +276,16 @@ const createProxy = (remote: RemoteService) => {
     changeOrigin: true,
     on: {
       proxyReq: (proxyReq, req) => {
+        // Only bound the TCP handshake. A connected controller may need much longer
+        // for a configuration write or a firmware update.
+        if (proxyReq.socket?.connecting) {
+          const timer = setTimeout(() => {
+            proxyReq.destroy(new Error('NovaStar master connection timed out'));
+          }, MASTER_CONNECT_TIMEOUT_MS).unref();
+          const clear = () => clearTimeout(timer);
+          proxyReq.socket.once('connect', clear);
+          proxyReq.once('close', clear);
+        }
         if (secret) {
           const now = Date.now();
           proxyReq.setHeader('X-NI-Identifier', localConfig.get('identifier'));
@@ -294,16 +313,28 @@ const createProxy = (remote: RemoteService) => {
         proxyRes.headers['x-from'] = remoteTarget;
         // debug(`<<${req.method} ${req.url}`);
       },
-      error: (err: NodeJS.ErrnoException) => {
+      error: (err, _req, res) => {
         debug(`proxy error: ${err}`);
+        // A custom error handler replaces http-proxy-middleware's response handler.
+        if (!res.destroyed && !res.writableEnded) {
+          if ('writeHead' in res && !res.headersSent) {
+            res.writeHead(502);
+            res.end();
+          } else {
+            res.destroy();
+          }
+        }
+        // Concurrent requests can fail after a new master has already taken over.
+        if (masterProxy !== handler || isClosing) return;
         masterProxy = undefined;
         ready = new Deferred();
-        browser.update();
-        timeout = setTimeout(tryCreateMasterBrowser, 3000);
+        clearTimeout(timeout);
+        timeout = setTimeout(tryCreateMasterBrowser, MASTER_ELECTION_SETTLE_MS).unref();
       },
     },
   });
   masterProxy = Object.assign(handler, {
+    fqdn: remote.fqdn,
     host,
     port,
     identifier,
@@ -361,11 +392,14 @@ browser.on('down', remote => {
   forgetRemoteGmib(remote);
   if (isMaster || useLocalNovastar) return;
 
-  if (masterProxy && getMasterHost(remote) === masterProxy.host) {
+  // The final expiry may arrive on a different interface than the first announcement.
+  if (masterProxy?.fqdn === remote.fqdn) {
     const strongest = selectStrongest(browser.services);
     if (strongest) {
       createProxy(strongest);
     } else {
+      masterProxy = undefined;
+      ready = new Deferred();
       retryMasterElection();
     }
   } else if (!masterProxy && !selectStrongest(browser.services)) {
@@ -391,11 +425,10 @@ const localTransportTimer = setInterval(() => {
 }, LOCAL_TRANSPORT_REFRESH_MS);
 localTransportTimer.unref();
 
-let isClosing = false;
-
 app.on('before-quit', () => {
   if (isClosing) return;
   isClosing = true;
+  clearTimeout(timeout);
   clearInterval(browserUpdateTimer);
   clearInterval(localTransportTimer);
   try {

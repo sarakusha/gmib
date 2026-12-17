@@ -1,5 +1,9 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
+import express from 'express';
+import { createProxyMiddleware, type Options } from 'http-proxy-middleware';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const service = {
@@ -16,7 +20,7 @@ const browser = Object.assign(new EventEmitter(), {
   update: vi.fn(),
 });
 const publish = vi.fn(() => ({ updateTxt: vi.fn(), stop: (done: () => void) => done() }));
-const createProxy = vi.fn(() => vi.fn());
+const createProxy = vi.fn((options: Options) => createProxyMiddleware(options));
 const master = {
   rank: 0.1,
   registerGmibAddresses: vi.fn(),
@@ -27,7 +31,7 @@ const master = {
 };
 
 beforeEach(async () => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   vi.resetModules();
   vi.clearAllMocks();
   browser.services = [];
@@ -89,3 +93,100 @@ it('ignores a reflected local announcement on arrival and during the election', 
   expect(createProxy).not.toHaveBeenCalled();
   expect(master.open).toHaveBeenCalledOnce();
 });
+
+it('waits for synchronous mDNS expiry to finish before starting a single local election', async () => {
+  browser.emit('up', service);
+  let expiring = false;
+  let reentered = false;
+  browser.update.mockImplementation(() => {
+    if (expiring) {
+      reentered = true;
+      return;
+    }
+    // bonjour-service emits down before it finishes filtering the expired records.
+    expiring = true;
+    browser.emit('down', service);
+    expiring = false;
+    browser.update.mockReset();
+  });
+  browser.update();
+  expect(reentered).toBe(false);
+  await vi.advanceTimersByTimeAsync(8100);
+  expect(master.open).toHaveBeenCalledOnce();
+  expect(publish).toHaveBeenCalledOnce();
+});
+
+it('recognizes the same master when its last announcement expires on another interface', async () => {
+  browser.emit('up', service);
+  browser.emit('down', { ...service, addresses: ['192.168.23.11'] });
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(master.open).toHaveBeenCalledOnce();
+});
+
+it('limits TCP connection time without timing out a connected controller operation', async () => {
+  browser.emit('up', service);
+  const { on } = createProxy.mock.calls[0][0];
+  const start = () => {
+    const request = Object.assign(new EventEmitter(), {
+      socket: Object.assign(new EventEmitter(), { connecting: true }),
+      removeHeader: vi.fn(),
+      destroy: vi.fn(),
+    });
+    on!.proxyReq!(
+      request as unknown as ClientRequest,
+      {} as IncomingMessage,
+      {} as ServerResponse,
+      {},
+    );
+    return request;
+  };
+  const stalled = start();
+  const connected = start();
+  connected.socket.emit('connect');
+  const closed = start();
+  closed.emit('close');
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(stalled.destroy).toHaveBeenCalledWith(expect.any(Error));
+  expect(connected.destroy).not.toHaveBeenCalled();
+  expect(closed.destroy).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  'finishes a failed search when the master has already changed: %s',
+  async changed => {
+    const { default: router } = await import('../src/proxyMiddleware');
+    const host = express().use(router);
+    const upstream = new EventEmitter();
+    host.post('/api/novastar/discover', req => upstream.emit('request', req));
+    host.get('/novastar', (_req, res) => res.json(['local']));
+    const server = host.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      const remote = { ...service, addresses: ['127.0.0.1'], port };
+      browser.emit('up', remote);
+      const url = `http://127.0.0.1:${port}/novastar`;
+      const arrived = once(upstream, 'request');
+      const result = fetch(url + '/discover', {
+        method: 'POST',
+        signal: AbortSignal.timeout(2500),
+      });
+      const [request] = (await arrived) as [IncomingMessage];
+      if (changed) {
+        browser.emit('down', remote);
+        await vi.advanceTimersByTimeAsync(3100);
+        expect(master.open).toHaveBeenCalledOnce();
+      }
+      request.socket.destroy();
+      expect((await result).status).toBe(502);
+      if (!changed) await vi.advanceTimersByTimeAsync(6100);
+      const list = await fetch(url, { signal: AbortSignal.timeout(2500) });
+      expect(await list.json()).toEqual(['local']);
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(master.open).toHaveBeenCalledOnce();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  },
+);
