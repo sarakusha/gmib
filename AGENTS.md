@@ -8,6 +8,16 @@ existing users. When a suggestion has a significant drawback or rests on an inco
 explain the consequence before implementing it and recommend a concrete alternative with its
 trade-offs. Respect explicit requirements and the user's informed decision.
 
+## NovaLCT and reverse engineering
+
+When adapting behavior or examples from reverse engineering, cite the source next to the
+implementation. For NovaLCT include the verified version, DLL, C# class and method. Distinguish
+observations on hardware and intentional GMIB safeguards from behavior found in the vendor code.
+
+Prefer the matching `@novastar/native` request factories, codecs and named registers for NovaLCT
+operations. Keep reusable protocol and file-format logic in `novastar` when it belongs there.
+If a vendor literal has no matching API, name it locally and cite the source method.
+
 ## Running gmib
 
 gmib checks configuration files for its activation signature during startup. Be careful when launching it from a sandbox or isolated environment: the app may not see the expected configs and
