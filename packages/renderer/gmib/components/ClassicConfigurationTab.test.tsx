@@ -183,6 +183,31 @@ describe('NovaStar Classic configuration', () => {
     expect(container.querySelector('input[type="file"]')).toBeNull();
   });
 
+  it('suppresses the 5.8.0 RGB notice but shows the virtual SCR rejection until a compatible file is selected', async () => {
+    mock.remote = true;
+    mock.version = '5.8.0';
+    const notice = 'Доступна обычная RGB-схема MCTRL300. Расширенный виртуальный режим недоступен.';
+    const reason = 'Без полного чтения доступны только обычные RGB-схемы без виртуального режима';
+    mock.query.mockReturnValue({ currentData: { ...state, warning: notice } });
+    mock.inspectTopology
+      .mockReturnValueOnce(
+        unwrap({ target: incoming, warnings: [notice, reason], canApply: false }),
+      )
+      .mockReturnValueOnce(unwrap({ target: incoming, warnings: [notice] }));
+    render();
+    await click('Конфигурация');
+    expect(container.textContent).not.toContain(notice);
+    expect(buttons('Повторить')).toHaveLength(0);
+    await choose('.scr', 'virtual.scr');
+    expect(container.textContent).not.toContain(notice);
+    expect(container.textContent).toContain(reason);
+    expect(button('Применить SCR').disabled).toBe(true);
+    await choose('.scr', 'rgb.scr');
+    expect(container.textContent).not.toContain(notice);
+    expect(container.textContent).not.toContain(reason);
+    expect(button('Применить SCR').disabled).toBe(false);
+  });
+
   it('previews SCR and card files when only saved topology is available', async () => {
     mock.query.mockReturnValue({
       currentData: { ...state, warning: 'Доступна сохранённая схема', canWriteTopology: false },

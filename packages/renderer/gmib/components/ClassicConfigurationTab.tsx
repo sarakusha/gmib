@@ -161,6 +161,10 @@ const operationTitles = {
   card: 'Запись параметров приёмных карт',
 };
 
+// GMIB 5.8.0 sends this notice on both read and SCR preview, even for compatible files.
+const legacyRgbNotice =
+  'Доступна обычная RGB-схема MCTRL300. Расширенный виртуальный режим недоступен.';
+
 const ClassicConfigurationTab: React.FC<{
   path: string;
   connectionId: string;
@@ -223,6 +227,7 @@ const ClassicConfigurationTab: React.FC<{
   const blocked = !selected || deviceBusy || isFetching || unavailable;
   const busy = blocked || Boolean(operation || reading);
   const hasTopology = !queryError && Boolean(state);
+  const readWarning = state?.warning === legacyRgbNotice ? undefined : state?.warning;
   const writable = hasTopology && state?.canWriteTopology !== false;
   const canConfirm = {
     topology: writable && Boolean(topology) && topology?.inspection.canApply !== false,
@@ -377,7 +382,7 @@ const ClassicConfigurationTab: React.FC<{
     <Paper sx={{ p: 2 }}>
       <Stack spacing={2}>
         {isFetching && <LinearProgress aria-label="Чтение текущей топологии" />}
-        {!isFetching && (queryError || state?.warning || state?.canWriteTopology === false) && (
+        {!isFetching && (queryError || readWarning || state?.canWriteTopology === false) && (
           <Alert
             severity={queryError ? 'error' : 'warning'}
             action={
@@ -392,7 +397,7 @@ const ClassicConfigurationTab: React.FC<{
           >
             {queryError
               ? errorMessage(queryError)
-              : (state?.warning ?? 'Актуальная топология недоступна. Запись SCR отключена.')}
+              : (readWarning ?? 'Актуальная топология недоступна. Запись SCR отключена.')}
           </Alert>
         )}
         {error && <Alert severity="error">{error}</Alert>}
@@ -420,7 +425,11 @@ const ClassicConfigurationTab: React.FC<{
           <>
             <TopologyTable title="Топология из SCR" topology={topology.inspection.target} />
             {topology.inspection.warnings
-              .filter(warning => isFetching || queryError || warning !== state?.warning)
+              .filter(
+                warning =>
+                  warning !== legacyRgbNotice &&
+                  (isFetching || queryError || warning !== readWarning),
+              )
               .map(warning => (
                 <Alert severity="warning" key={warning}>
                   {warning}

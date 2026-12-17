@@ -232,9 +232,6 @@ const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:master`);
 const incompleteRead =
   'Контроллер не ответил на запрос виртуального режима. Доступна сохранённая схема. Для записи требуется полное чтение.';
 
-const classicRgbRead =
-  'Доступна обычная RGB-схема MCTRL300. Расширенный виртуальный режим недоступен.';
-
 const isOrdinaryRgb = (config: ScrConfig) =>
   config.screens.length > 0 &&
   config.screens.every(
@@ -291,7 +288,7 @@ async function readTopology(controller: TopologyController): Promise<TopologyRea
             throw mapError;
         }
         debug('SCR extended virtual map at sender %d: %s', error.req.destination, map);
-        if (map === 0) return { config, warning: classicRgbRead, storedOnly: true };
+        if (map === 0) return { config, storedOnly: true };
       }
     }
     return { warning: incompleteRead, storedOnly: true };
@@ -304,7 +301,9 @@ function assertOrdinaryRgb(current: ScrConfig, target: ScrConfig) {
     !isOrdinaryRgb(target) ||
     target.screens.some(screen => screen.VirtualModeParams)
   ) {
-    throw new Error('Без полного чтения доступны только обычные RGB-схемы без виртуального режима');
+    throw new Error(
+      'Расширенный виртуальный режим недоступен. Можно применить только обычные RGB-схемы.',
+    );
   }
 }
 

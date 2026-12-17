@@ -99,21 +99,22 @@ describe('classic SCR topology', () => {
     device.readTopology.mockRejectedValue(timeout(undefined, AddressMapping.VirtualModeAddrNew));
     const state = await readClassicTopology(controller);
     expect(state.canWriteTopology).not.toBe(false);
-    expect(state.warning).toContain('обычная RGB-схема');
+    expect(state.warning).toBeUndefined();
     expect(device.readTopologyVirtualMap).toHaveBeenCalledWith(0);
 
     const inspection = await inspectClassicTopology(controller, scr, 'screen.scr');
     expect(inspection.canApply).not.toBe(false);
+    expect(inspection.warnings).toEqual([]);
     await expect(applyClassicTopology(controller, scr, 'screen.scr')).resolves.toMatchObject({
       backupAvailable: true,
-      warning: expect.stringContaining('Расширенный виртуальный режим недоступен'),
+      warning: undefined,
     });
     const backups = store.set.mock.calls[0][1] as Record<string, string>;
     expect(JSON.parse(Object.values(backups)[0])).toMatchObject({ storedOnly: true });
 
     await expect(restoreClassicTopology(controller)).resolves.toMatchObject({
       backupAvailable: false,
-      warning: expect.stringContaining('Расширенный виртуальный режим недоступен'),
+      warning: undefined,
     });
     expect(device.restoreOscfg).toHaveBeenCalledTimes(2);
   });
@@ -129,7 +130,7 @@ describe('classic SCR topology', () => {
     const message = 'В SCR указан порт 3 контроллера 1. Доступно портов: 2.';
     await expect(inspectClassicTopology(controller, fixture, 'screen.scr')).resolves.toMatchObject({
       target: { screens: [{ ports: [0, 1, 2] }] },
-      warnings: expect.arrayContaining([message]),
+      warnings: [message],
       canApply: false,
     });
     await expect(applyClassicTopology(controller, fixture, 'screen.scr')).rejects.toThrow(message);
@@ -148,7 +149,7 @@ describe('classic SCR topology', () => {
     await expect(inspectClassicTopology(controller, scr, 'screen.scr')).resolves.toMatchObject({
       target: { screens: [{ ports: [0, 1] }] },
       canApply: false,
-      warnings: expect.arrayContaining([expect.stringContaining('только обычные RGB-схемы')]),
+      warnings: [expect.stringContaining('Расширенный виртуальный режим недоступен')],
     });
     await expect(applyClassicTopology(controller, scr, 'screen.scr')).rejects.toThrow(
       'только обычные RGB-схемы',
