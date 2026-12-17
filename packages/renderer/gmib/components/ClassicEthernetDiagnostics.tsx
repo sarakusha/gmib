@@ -20,6 +20,7 @@ import {
   TableCell,
   TableHead,
   TableRow,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import React, { useEffect, useRef, useState } from 'react';
@@ -383,14 +384,20 @@ export default function ClassicEthernetDiagnostics({ path, connectionId, busy, p
 
   return (
     <>
-      <Button
-        startIcon={<SettingsEthernetIcon />}
-        onClick={() => void check()}
-        disabled={blocked}
-        sx={{ my: 1 }}
-      >
-        Связь Ethernet
-      </Button>
+      <Tooltip title="Связь Ethernet" enterDelay={500}>
+        <span>
+          <IconButton
+            aria-label="Связь Ethernet"
+            aria-haspopup="dialog"
+            color="inherit"
+            size="large"
+            onClick={() => void check()}
+            disabled={blocked}
+          >
+            <SettingsEthernetIcon />
+          </IconButton>
+        </span>
+      </Tooltip>
       <Dialog
         open={open}
         onClose={close}

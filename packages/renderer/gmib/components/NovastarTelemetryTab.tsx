@@ -48,46 +48,68 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
   const [cancelTelemetry] = useCancelTelemetryMutation();
   // const [loading, setLoading] = useState(false);
   const isBusy = !device || device.isBusy;
-  const { path, screens = [] } = device ?? {};
+  const { path, screens = [], configurationId, cardProgress } = device ?? {};
   const locations = screens.map(({ info }) => info && getScreenLocation(info));
   const isTaurus = Boolean(device?.taurus);
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
+  const showEthernet =
+    device?.connected &&
+    !isTaurus &&
+    screens.length > 0 &&
+    supportsFeature('novastarEthernetDiagnostics', version, isRemoteSession);
 
   const { isLoading, telemetry: cabinets = [] } =
     useSelector(state => selectNovastarTelemetry(state, path ?? '')) ?? {};
-  const telemetryToolbar = useMemo(
-    () => (
-      <TelemetryToolbar
-        properties={NovastarSelector}
-        selectors={selectors}
-        onSelectorChanged={setSelectors}
-        loading={isLoading}
-        isBusy={isBusy}
-        start={
-          path
-            ? () => {
-                void startTelemetry({ path, selectors: [...selectors] });
-              }
-            : undefined
-        }
-        cancel={
-          path
-            ? () => {
-                void cancelTelemetry(path);
-              }
-            : undefined
-        }
-      />
-    ),
-    [selectors, isLoading, isBusy, path, startTelemetry, cancelTelemetry],
-  );
   useEffect(() => {
-    if (active) {
-      setToolbar(telemetryToolbar);
-      return () => setToolbar(null);
-    }
-    return noop;
-  }, [active, setToolbar, telemetryToolbar]);
+    if (!active) return noop;
+    setToolbar(
+      <>
+        <TelemetryToolbar
+          properties={NovastarSelector}
+          selectors={selectors}
+          onSelectorChanged={setSelectors}
+          loading={isLoading}
+          isBusy={isBusy}
+          start={
+            path
+              ? () => {
+                  void startTelemetry({ path, selectors: [...selectors] });
+                }
+              : undefined
+          }
+          cancel={
+            path
+              ? () => {
+                  void cancelTelemetry(path);
+                }
+              : undefined
+          }
+        />
+        {showEthernet && path && configurationId && (
+          <ClassicEthernetDiagnostics
+            key={JSON.stringify([path, configurationId])}
+            path={path}
+            connectionId={configurationId}
+            busy={isBusy || isLoading}
+            progress={cardProgress}
+          />
+        )}
+      </>,
+    );
+    return () => setToolbar(null);
+  }, [
+    active,
+    setToolbar,
+    selectors,
+    isLoading,
+    isBusy,
+    path,
+    startTelemetry,
+    cancelTelemetry,
+    showEthernet,
+    configurationId,
+    cardProgress,
+  ]);
 
   const grouped = useMemo(
     () => Object.entries(groupBy(cabinets, cabinet => cabinet.screen)),
@@ -99,20 +121,6 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
         display: active ? 'inline-block' : 'none',
       }}
     >
-      {active &&
-        device?.connected &&
-        !isTaurus &&
-        device.configurationId &&
-        screens.length > 0 &&
-        supportsFeature('novastarEthernetDiagnostics', version, isRemoteSession) && (
-          <ClassicEthernetDiagnostics
-            key={JSON.stringify([device.path, device.configurationId])}
-            path={device.path}
-            connectionId={device.configurationId}
-            busy={isBusy || isLoading}
-            progress={device.cardProgress}
-          />
-        )}
       {grouped.map(([screen, cabs], index) => (
         <React.Fragment key={screen}>
           <Typography

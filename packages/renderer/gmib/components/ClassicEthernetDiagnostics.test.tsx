@@ -2,6 +2,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import ToolbarProvider, { useToolbar } from '../providers/ToolbarProvider';
+
 import NovastarTelemetryTab from './NovastarTelemetryTab';
 
 import type { Novastar, Screen } from '/@common/novastar';
@@ -11,16 +13,17 @@ const mock = vi.hoisted(() => ({
   version: undefined as string | undefined,
   read: vi.fn(),
   start: vi.fn(),
+  startTelemetry: vi.fn(),
+  cancelTelemetry: vi.fn(),
 }));
 vi.mock('../api/classicConfiguration', () => ({
   useDiagnoseClassicEthernetMutation: () => [mock.read],
   useStartClassicEthernetMutation: () => [mock.start],
 }));
 vi.mock('../api/novastar', () => ({
-  useStartTelemetryMutation: () => [vi.fn()],
-  useCancelTelemetryMutation: () => [vi.fn()],
+  useStartTelemetryMutation: () => [mock.startTelemetry],
+  useCancelTelemetryMutation: () => [mock.cancelTelemetry],
 }));
-vi.mock('../providers/ToolbarProvider', () => ({ useToolbar: () => [null, vi.fn()] }));
 vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector() }));
 vi.mock('../store/selectors', () => ({
   selectCurrentTab: () => 'devices',
@@ -36,8 +39,12 @@ vi.mock('/@common/remote', () => ({
 vi.mock('@novastar/screen/getScreenLocation', () => ({
   getScreenLocation: () => ({ cols: 1, rows: 1 }),
 }));
-vi.mock('./TelemetryToolbar', () => ({ default: () => null }));
 vi.mock('./ModuleInfo', () => ({ default: () => null }));
+
+function Toolbar() {
+  const [toolbar] = useToolbar();
+  return <div role="toolbar">{toolbar}</div>;
+}
 
 const device: Novastar = {
   path: 'usb',
@@ -93,7 +100,10 @@ describe('Classic Ethernet diagnostics', () => {
   const render = (overrides: Partial<Novastar> = {}, selected = true) =>
     act(() =>
       root.render(
-        <NovastarTelemetryTab device={{ ...device, ...overrides }} selected={selected} />,
+        <ToolbarProvider>
+          <Toolbar />
+          <NovastarTelemetryTab device={{ ...device, ...overrides }} selected={selected} />
+        </ToolbarProvider>,
       ),
     );
 
@@ -121,7 +131,13 @@ describe('Classic Ethernet diagnostics', () => {
     expect(button('Связь Ethernet')).toBeUndefined();
     mock.version = '5.8.1';
     render();
-    expect(button('Связь Ethernet')).toBeDefined();
+    const toolbar = container.querySelector('[role="toolbar"]');
+    expect(toolbar?.querySelector('button[aria-label="Связь Ethernet"]')).toBe(
+      button('Связь Ethernet'),
+    );
+    expect(button('Связь Ethernet')?.textContent).toBe('');
+    expect(container.querySelectorAll('button[aria-label="Связь Ethernet"]')).toHaveLength(1);
+    expect(button('Запустить опрос модулей')).toBeDefined();
     mock.version = '5.9.0';
     render({ isBusy: true });
     expect(button('Связь Ethernet')?.disabled).toBe(true);
@@ -137,6 +153,20 @@ describe('Classic Ethernet diagnostics', () => {
       expect(button('Связь Ethernet')).toBeUndefined();
     }
     expect(mock.read).not.toHaveBeenCalled();
+  });
+
+  it('keeps the dialog open as the device reports progress and cancels on tab exit', async () => {
+    const abort = vi.fn();
+    mock.read.mockReturnValueOnce({ unwrap: () => new Promise(() => {}), abort });
+    render();
+    await click('Связь Ethernet');
+    render({ isBusy: true, cardProgress: { phase: 'read', card: 2, total: 3, percent: 33 } });
+    expect(document.body.textContent).toContain('карта 2 из 3');
+    expect(mock.read).toHaveBeenCalledOnce();
+    expect(abort).not.toHaveBeenCalled();
+    render({}, false);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('distinguishes zero, no counter and no card, with an optional map and help', async () => {

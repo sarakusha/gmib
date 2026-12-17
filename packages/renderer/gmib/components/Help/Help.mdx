@@ -7,6 +7,7 @@ import LoadIcon from '@mui/icons-material/SystemUpdateAlt';
 import SearchIcon from '@mui/icons-material/Search';
 import Filter4Icon from '@mui/icons-material/Filter4';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import SettingsEthernetIcon from '@mui/icons-material/SettingsEthernet';
 import BrightnessAutoIcon from '@mui/icons-material/BrightnessAuto';
 import LockIcon from '@mui/icons-material/Lock';
 import Brightness4Icon from '@mui/icons-material/Brightness4';
@@ -415,8 +416,9 @@ JavaScript из файла GMIB не выполняет.
 и доступные версии FPGA/MCU. Порты и карты нумеруются с 1, как в списке применения NCP. Значение
 `-255`, возвращаемое Taurus для недоступного датчика, выводится как отсутствие данных.
 
-Для контроллеров NovaStar Classic с загруженной схемой нажмите **Связь Ethernet**. GMIB проверит
-каждую приёмную карту в схеме. В адресе указаны контроллер (К), порт (П) и номер карты в цепочке.
+Для контроллеров NovaStar Classic с загруженной схемой нажмите значок **Связь Ethernet** на панели
+инструментов рядом с кнопкой опроса модулей. GMIB проверит каждую приёмную карту в схеме.
+В адресе указаны контроллер (К), порт (П) и номер карты в цепочке.
 Если на экране несколько карт, кнопка **Схема** покажет их расположение. Зелёный цвет означает
 ноль ошибок, оранжевый — есть ошибки, серый — нет показаний, красный — не удалось получить
 корректный ответ карты.
@@ -435,6 +437,9 @@ JavaScript из файла GMIB не выполняет.
 
   <dt><RefreshIcon /> Запустить опрос модулей</dt>
   <dd>Запускается запрос данных телеметрии указанного диапазона экрана</dd>
+
+  <dt><SettingsEthernetIcon /> Связь Ethernet</dt>
+  <dd>Проверяет доступность приёмных карт NovaStar Classic и показывает число битовых ошибок</dd>
 </dl>
 
 Также используя слайдеры можно задать диапазон опрашиваемых модулей по рядам и строкам (на некоторых
