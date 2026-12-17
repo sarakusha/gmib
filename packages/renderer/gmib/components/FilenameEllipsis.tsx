@@ -32,7 +32,7 @@ const FilenameEllipsis: React.FC<Props> = ({ filename = '', sx, placeholder }) =
           <Typography sx={{ opacity: 0.5 }}>{placeholder}</Typography>
         )}
         {pathPrefix.length > 0 && <Typography sx={{ flexShrink: 10000 }}>{pathPrefix}</Typography>}
-        <Typography sx={{ flexShrink: 0.1 }}>{name}</Typography>
+        <Typography>{name}</Typography>
       </Box>
     </Tooltip>
   );
