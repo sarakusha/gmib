@@ -56,7 +56,7 @@ const delay = (timeout: number) =>
     setTimeout(resolve, timeout);
   });
 
-const rank = Math.random();
+const rank = master.rank;
 const version = import.meta.env.VITE_APP_VERSION;
 const legacyMasterRank = getLegacyCompatibleMasterRank(version, rank);
 const identifier = localConfig.get('identifier');
@@ -91,6 +91,7 @@ const stopMasterService = async (): Promise<void> => {
   const currentService = service;
   if (!serviceActive || !currentService) return;
   serviceActive = false;
+  master.charon.setLocalMaster(false);
   await new Promise<void>(resolve => currentService.stop(resolve));
 };
 
@@ -114,6 +115,7 @@ const advertiseMasterService = (): void => {
 
 const promoteMasterService = (): void => {
   serviceRole = 'master';
+  master.charon.setLocalMaster(true);
   service?.updateTxt(masterServiceTxt);
 };
 

@@ -13,6 +13,7 @@ import bonjour from './bonjour';
 import getAllDisplays from './getAllDisplays';
 import { getBrightnessHistoryOn } from './history';
 import localConfig from './localConfig';
+import master from './MasterBrowser';
 import { bindNibusDiscovery } from './mdns';
 import { getEffectiveLicenseConfig, preserveLicensedConfig } from './licenseConfigPolicy';
 import { getLicenseState } from './licenseState';
@@ -148,7 +149,23 @@ const quitHandler = (event: Event): void => {
     await service.stop();
     return;
   }
-  unbindDiscovery = bindNibusDiscovery(service);
+  master.charon.start(
+    service,
+    {
+      identifier,
+      rank: master.rank,
+      version: import.meta.env.VITE_APP_VERSION,
+    },
+    bonjour,
+  );
+  const unbind = bindNibusDiscovery({
+    server: service.server,
+    syncCharonGateways: services => master.charon.sync(services),
+  });
+  unbindDiscovery = () => {
+    unbind();
+    master.charon.stop();
+  };
   discoveryService = bonjour.publish({
     name: discoveryName,
     host: discoveryHostname,

@@ -23,7 +23,8 @@ const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:mdns`);
 const refreshInterval = 30_000;
 let updateTimer: NodeJS.Timeout | undefined;
 let services = new Map<string, NibusEndpoint>();
-let nibus: NibusService | undefined;
+type DiscoverySink = Pick<NibusService, 'server' | 'syncCharonGateways'>;
+let nibus: DiscoverySink | undefined;
 
 const remoteHosts = new Map<string, RemoteHost>();
 
@@ -175,7 +176,7 @@ const poll = (): void => {
 };
 
 // The existing reload request is routed to the selected host, including remote sessions.
-export function bindNibusDiscovery(service: NibusService): () => void {
+export function bindNibusDiscovery(service: DiscoverySink): () => void {
   nibus = service;
   service.syncCharonGateways([...services.values()]);
   service.server.on('client:reloadDevices', poll);

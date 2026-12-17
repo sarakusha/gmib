@@ -55,6 +55,7 @@ import {
 import memoize from 'lodash/memoize';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
+import { CharonMaster } from './charonMaster';
 import NovastarLoader from './NovastarLoader';
 import TaurusTelemetryLoader from './TaurusTelemetryLoader';
 import ExternalBroadcastDetection from './externalBroadcastDetection';
@@ -202,6 +203,9 @@ type TaurusControl = {
 };
 
 class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
+  readonly rank = Math.random();
+  readonly charon = new CharonMaster();
+
   #unknownPath = new Set<string>();
 
   private gmibAddressSources = new Map<string, Set<string>>();
