@@ -217,6 +217,26 @@ describe('NovaStar Classic configuration', () => {
     expect(container.textContent).toContain('Для записи и восстановления схемы обновите');
   });
 
+  it('groups the file actions by section and labels both layouts when comparing SCR', async () => {
+    render();
+    await click('Конфигурация');
+    const [topology, cards] = container.querySelectorAll('section');
+    expect(topology.querySelector('h2')?.textContent).toBe('Топология');
+    expect(cards.querySelector('h2')?.textContent).toBe('Приёмные карты');
+    expect(topology.contains(button('Сохранить текущую в SCR'))).toBe(true);
+    expect(cards.contains(button('Сохранить все карты в OSCFG'))).toBe(true);
+    expect(topology.querySelector('input[accept=".scr"]')).not.toBeNull();
+    expect(cards.querySelector('input[accept*=".rcfgx"]')).not.toBeNull();
+    expect(topology.querySelector('h3')).toBeNull();
+    expect(topology.querySelector('table[aria-label="Текущая топология"]')).not.toBeNull();
+
+    await choose('.scr', 'display.scr');
+    expect(Array.from(topology.querySelectorAll('h3'), heading => heading.textContent)).toEqual([
+      'Текущая',
+      'Из SCR',
+    ]);
+  });
+
   it('previews SCR and card files when only saved topology is available', async () => {
     mock.query.mockReturnValue({
       currentData: { ...state, warning: 'Доступна сохранённая схема', canWriteTopology: false },
@@ -231,8 +251,9 @@ describe('NovaStar Classic configuration', () => {
     render();
     await click('Конфигурация');
     expect(container.textContent).toContain('Доступна сохранённая схема');
+    expect(container.querySelector('h3')?.textContent).toBe('Сохранённая топология');
     await choose('.scr', 'display.scr');
-    expect(container.textContent).toContain('Топология из SCR');
+    expect(container.querySelector('table[aria-label="Топология из SCR"]')).not.toBeNull();
     expect(container.textContent?.match(/Доступна сохранённая схема/g)).toHaveLength(1);
     expect(container.textContent).toContain('Проверьте порты');
     expect(button('Применить SCR').disabled).toBe(true);
@@ -260,7 +281,7 @@ describe('NovaStar Classic configuration', () => {
     await click('Повторить');
     expect(refetch).toHaveBeenCalledOnce();
     await choose('.scr', 'display.scr');
-    expect(container.textContent).toContain('Топология из SCR');
+    expect(container.querySelector('table[aria-label="Топология из SCR"]')).not.toBeNull();
     expect(button('Применить SCR').disabled).toBe(true);
     await choose('.rcfgx,.ncp', 'panel.ncp');
     expect(container.textContent).toContain('Профиль NCP');
@@ -931,6 +952,9 @@ describe('NovaStar Classic configuration', () => {
     render();
     await click('Конфигурация');
     await choose('.scr', 'slow.scr');
+    expect(container.querySelector('[aria-label="Чтение файла"]')?.closest('section')).toBe(
+      container.querySelector('input[accept=".scr"]')?.closest('section'),
+    );
     await choose('.scr', 'current.scr');
     await act(() => {
       finishRead({ filename: 'slow.scr', content: 'old' });
@@ -946,6 +970,6 @@ describe('NovaStar Classic configuration', () => {
       return Promise.resolve();
     });
     expect(mock.inspectTopology).toHaveBeenCalledTimes(1);
-    expect(container.textContent).not.toContain('Топология из SCR');
+    expect(container.querySelector('table[aria-label="Топология из SCR"]')).toBeNull();
   });
 });

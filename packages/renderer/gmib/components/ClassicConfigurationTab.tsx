@@ -12,12 +12,10 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
-  Divider,
   FormControlLabel,
   IconButton,
   LinearProgress,
   MenuItem,
-  Paper,
   Stack,
   Table,
   TableBody,
@@ -27,6 +25,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
+import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 
@@ -87,12 +86,56 @@ const errorMessage = (error: unknown): string => {
 const targetKey = ({ sender, port, receivingCard }: ClassicTopologyTarget): string =>
   [sender, port, receivingCard].join(':');
 
-const TopologyTable: React.FC<{ title: string; topology: ClassicTopologySummary }> = ({
-  title,
-  topology,
-}) => (
+const ConfigurationSection: React.FC<
+  React.PropsWithChildren<{
+    title: string;
+    action: React.ReactNode;
+  }>
+> = ({ title, action, children }) => {
+  const headingId = useId();
+  return (
+    <Box component="section" aria-labelledby={headingId}>
+      <Stack
+        direction="row"
+        sx={{
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          columnGap: 1,
+          minHeight: 44,
+          px: 2,
+          py: 0.5,
+          bgcolor: theme => alpha(theme.palette.primary.main, theme.palette.action.selectedOpacity),
+        }}
+      >
+        <Typography
+          id={headingId}
+          component="h2"
+          variant="h6"
+          sx={{ fontWeight: 600, fontSize: 18 }}
+        >
+          {title}
+        </Typography>
+        {action}
+      </Stack>
+      <Stack spacing={1.5} sx={{ px: 2, pt: 1.5 }}>
+        {children}
+      </Stack>
+    </Box>
+  );
+};
+
+const TopologyTable: React.FC<{
+  title: string;
+  heading?: string | null;
+  topology: ClassicTopologySummary;
+}> = ({ title, heading = title, topology }) => (
   <Box>
-    <Typography variant="subtitle1">{title}</Typography>
+    {heading && (
+      <Typography component="h3" variant="subtitle1">
+        {heading}
+      </Typography>
+    )}
     {topology.screens.length ? (
       <Box sx={{ overflowX: 'auto' }}>
         <Table size="small" aria-label={title}>
@@ -130,16 +173,29 @@ const TopologyTable: React.FC<{ title: string; topology: ClassicTopologySummary 
 
 const FilePicker: React.FC<{
   accept: string;
+  heading?: string;
   label: string;
   filename: string;
   disabled: boolean;
   onSelect: (file: File) => void;
-}> = ({ accept, label, filename, disabled, onSelect }) => {
+}> = ({ accept, heading, label, filename, disabled, onSelect }) => {
   const inputRef = useRef<HTMLInputElement>(null);
 
   return (
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-      <FilenameEllipsis filename={filename} placeholder={label} sx={{ flexGrow: 1 }} />
+      {heading && (
+        <Typography component="h3" variant="subtitle1" sx={{ flexShrink: 0 }}>
+          {heading}
+        </Typography>
+      )}
+      <FilenameEllipsis
+        filename={filename}
+        placeholder={label}
+        sx={{
+          flexGrow: 1,
+          ...(heading && { justifyContent: 'flex-end', color: 'text.secondary' }),
+        }}
+      />
       <input
         ref={inputRef}
         type="file"
@@ -299,6 +355,11 @@ const ClassicConfigurationTab: React.FC<{
   const busy = blocked || Boolean(operation || reading);
   const hasTopology = !queryError && Boolean(state);
   const readWarning = state?.warning === legacyRgbNotice ? undefined : state?.warning;
+  const topologyStatus = queryError
+    ? 'Последняя прочитанная топология'
+    : state?.canWriteTopology === false
+      ? 'Сохранённая топология'
+      : undefined;
   const unsupportedTopology =
     !supportsFeature('novastarTopologyRevision', version, isRemoteSession) ||
     (isRemoteSession && hasTopology && state?.canWriteTopology !== false && !state?.revision);
@@ -561,51 +622,66 @@ const ClassicConfigurationTab: React.FC<{
   }
 
   return (
-    <Paper sx={{ p: 2 }}>
-      <Stack spacing={2}>
-        {isFetching && <LinearProgress aria-label="Чтение текущей топологии" />}
-        {!isFetching && (queryError || readWarning || state?.canWriteTopology === false) && (
-          <Alert
-            severity={queryError ? 'error' : 'warning'}
-            action={
-              <Button
-                color="inherit"
-                onClick={() => void refetch()}
-                disabled={deviceBusy || Boolean(operation || reading)}
-              >
-                Повторить
-              </Button>
-            }
-          >
-            {queryError
-              ? errorMessage(queryError)
-              : (readWarning ?? 'Актуальная топология недоступна. Запись SCR отключена.')}
-          </Alert>
-        )}
-        {error && <Alert severity="error">{error}</Alert>}
-        <Typography variant="h6">Топология экрана</Typography>
+    <Stack spacing={2.5} sx={{ pb: 2 }}>
+      {isFetching && <LinearProgress aria-label="Чтение текущей топологии" />}
+      {!isFetching && (queryError || readWarning || state?.canWriteTopology === false) && (
+        <Alert
+          severity={queryError ? 'error' : 'warning'}
+          action={
+            <Button
+              color="inherit"
+              onClick={() => void refetch()}
+              disabled={deviceBusy || Boolean(operation || reading)}
+            >
+              Повторить
+            </Button>
+          }
+        >
+          {queryError
+            ? errorMessage(queryError)
+            : (readWarning ?? 'Актуальная топология недоступна. Запись SCR отключена.')}
+        </Alert>
+      )}
+      {error && <Alert severity="error">{error}</Alert>}
+      <ConfigurationSection
+        title="Топология"
+        action={
+          !unsupportedTopology &&
+          supportsBackup && (
+            <Button
+              size="small"
+              startIcon={<SaveAsIcon />}
+              disabled={busy || !writable}
+              onClick={() => void saveConfiguration('scr')}
+            >
+              Сохранить текущую в SCR
+            </Button>
+          )
+        }
+      >
         {state && (
           <TopologyTable
-            title={
-              queryError
-                ? 'Последняя прочитанная топология'
-                : state.canWriteTopology === false
-                  ? 'Сохранённая топология'
-                  : 'Текущая топология'
-            }
+            title={topologyStatus ?? 'Текущая топология'}
+            heading={topologyStatus ?? (topology ? 'Текущая' : null)}
             topology={state.current}
           />
         )}
         <FilePicker
           accept=".scr"
+          heading={topology && 'Из SCR'}
           label="Выбрать SCR"
           filename={topologyFilename}
           disabled={blocked || Boolean(operation || confirmation) || reading === 'card'}
           onSelect={file => void loadFile('topology', file)}
         />
+        {reading === 'topology' && <LinearProgress aria-label="Чтение файла" />}
         {topology && (
           <>
-            <TopologyTable title="Топология из SCR" topology={topology.inspection.target} />
+            <TopologyTable
+              title="Топология из SCR"
+              heading={null}
+              topology={topology.inspection.target}
+            />
             {state &&
               !stalePreview &&
               !queryError &&
@@ -656,16 +732,6 @@ const ClassicConfigurationTab: React.FC<{
             useFlexGap
             sx={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}
           >
-            {supportsBackup && (
-              <Button
-                startIcon={<SaveAsIcon />}
-                disabled={busy || !writable}
-                onClick={() => void saveConfiguration('scr')}
-                sx={{ mr: 'auto' }}
-              >
-                Сохранить текущую в SCR
-              </Button>
-            )}
             <Button
               startIcon={<RestoreIcon />}
               disabled={busy || !canConfirm.restore}
@@ -683,25 +749,22 @@ const ClassicConfigurationTab: React.FC<{
             </Button>
           </Stack>
         )}
-
-        <Divider />
-        <Stack
-          direction="row"
-          spacing={1}
-          useFlexGap
-          sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
-        >
-          <Typography variant="h6">Приёмные карты</Typography>
-          {supportsCardBackup && (
+      </ConfigurationSection>
+      <ConfigurationSection
+        title="Приёмные карты"
+        action={
+          supportsCardBackup && (
             <Button
+              size="small"
               startIcon={<SaveAsIcon />}
               disabled={busy || !writable || !state?.current.targets.length}
               onClick={() => void saveConfiguration('oscfg')}
             >
               Сохранить все карты в OSCFG
             </Button>
-          )}
-        </Stack>
+          )
+        }
+      >
         {supportsCardBackup && omittedTables && (
           <Alert severity="warning" onClose={() => setOmittedTables(undefined)} closeText="Закрыть">
             Копия OSCFG сохранена без указанных ниже таблиц. Вместо них пришли ответы на предыдущие
@@ -723,7 +786,7 @@ const ClassicConfigurationTab: React.FC<{
           disabled={blocked || Boolean(operation || confirmation) || reading === 'topology'}
           onSelect={file => void loadFile('card', file)}
         />
-        {reading && <LinearProgress aria-label="Чтение файла" />}
+        {reading === 'card' && <LinearProgress aria-label="Чтение файла" />}
         {card && (
           <>
             <TextField
@@ -891,7 +954,7 @@ const ClassicConfigurationTab: React.FC<{
             )}
           </>
         )}
-      </Stack>
+      </ConfigurationSection>
 
       <Dialog
         open={Boolean(confirmation)}
@@ -967,7 +1030,7 @@ const ClassicConfigurationTab: React.FC<{
             ? 'Не отключайте питание до завершения операции.'
             : undefined}
       </TaurusOperationDialog>
-    </Paper>
+    </Stack>
   );
 };
 
