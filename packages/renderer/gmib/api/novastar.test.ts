@@ -128,6 +128,38 @@ describe('NovaStar event snapshot recovery', () => {
 
 describe('classic configuration transport', () => {
   it.each([
+    ['?host=remote&version=5.8.0', undefined, false],
+    ['?host=remote&version=5.8.1', '5.8.0', false],
+    ['?host=remote&version=5.8.1', undefined, true],
+    ['?host=remote', '5.9.0', true],
+    ['', '5.8.0', true],
+  ])('requires NCP preflight for %s and session %s', async (search, sessionVersion, supported) => {
+    const { api, store } = await load(true, search, sessionVersion);
+    const { default: classic } = await import('./classicConfiguration');
+    const apply = (filename: string) =>
+      store
+        .dispatch(
+          classic.endpoints.applyClassicCard.initiate({
+            path: 'COM4',
+            connectionId: 'connection',
+            file: { filename, content: 'AA==' },
+            targets: [{ sender: 0, port: 0, receivingCard: 0 }],
+            persist: false,
+            cabinetIndex: 0,
+          }),
+        )
+        .unwrap();
+    transport.baseQuery.mockResolvedValue({ data: { message: 'ok' } });
+    if (supported) await expect(apply('file.NCP')).resolves.toEqual({ message: 'ok' });
+    else {
+      await expect(apply('file.NCP')).rejects.toMatchObject({ status: 409 });
+      expect(transport.baseQuery).not.toHaveBeenCalled();
+    }
+    await expect(apply('file.rcfgx')).resolves.toEqual({ message: 'ok' });
+    store.dispatch(api.util.resetApiState());
+  });
+
+  it.each([
     ['?host=remote&version=5.7.8', undefined, false],
     ['?host=remote&version=5.8.0', undefined, true],
     ['?host=remote&version=5.8.1', undefined, true],

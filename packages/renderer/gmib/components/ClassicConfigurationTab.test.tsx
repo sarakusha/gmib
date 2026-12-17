@@ -372,6 +372,35 @@ describe('NovaStar Classic configuration', () => {
     },
   );
 
+  it.each([
+    ['5.8.0', 18434, false],
+    [undefined, undefined, false],
+    ['5.8.1', null, true],
+    ['5.8.2', 18434, true],
+  ])(
+    'checks remote NCP preflight support for %s with model %s',
+    async (version, modelId, supported) => {
+      mock.remote = true;
+      mock.sessionVersion = version;
+      mock.inspectCard.mockReturnValue(
+        unwrap({
+          format: 'ncp',
+          cabinets: [{ index: 0, name: 'Профиль NCP', modelId, parameterCount: 1 }],
+        }),
+      );
+      render();
+      await click('Конфигурация');
+      await choose('.rcfgx,.ncp', 'panel.ncp');
+      expect(container.textContent).toContain('Профиль NCP');
+      expect(buttons('Применить к картам')).toHaveLength(supported ? 1 : 0);
+      expect(container.textContent?.includes('обновите удалённый GMIB')).toBe(!supported);
+      expect(
+        container.textContent?.includes('совместимость с файлом нужно проверить вручную'),
+      ).toBe(modelId === null);
+      expect(mock.applyCard).not.toHaveBeenCalled();
+    },
+  );
+
   it('confirms embedded NCP flash commands only for the selected cabinet', async () => {
     const normalCabinet = { index: 4, name: 'Без команд флеш-памяти', parameterCount: 1 };
     mock.inspectCard

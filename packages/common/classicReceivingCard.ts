@@ -21,6 +21,8 @@ export interface ClassicCardInspection {
     index: number;
     name: string;
     model?: string;
+    /** Numeric receiver model for NCP, or null if the package does not identify it. */
+    modelId?: number | null;
     parameterCount: number;
     flashOperations?: ClassicCardFlashOperation[];
   }[];

@@ -48,13 +48,22 @@ export async function readClassicConfigurationFile(file: File): Promise<ClassicC
 
 function request<Result>(operation: string) {
   return async (
-    body: ClassicConfigurationDevice,
+    body: ClassicConfigurationDevice & { file?: ClassicConfigurationFile },
     api: Parameters<typeof baseQuery>[1],
     extra: Parameters<typeof baseQuery>[2],
   ) => {
     const version = (api.getState() as RootState).config?.version ?? remoteVersion;
     if (!supportsFeature('novastarConfiguration', version, isRemoteSession)) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
+    }
+    if (
+      operation === 'apply-card' &&
+      body.file?.filename.toLowerCase().endsWith('.ncp') &&
+      !supportsFeature('novastarNcpPreflight', version, isRemoteSession)
+    ) {
+      return {
+        error: { status: 409, data: 'Для записи NCP обновите удалённый GMIB до 5.8.1 или новее.' },
+      };
     }
     const result = await baseQuery(
       {

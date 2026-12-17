@@ -51,9 +51,12 @@ function fixture() {
   const hardware = {
     session: {
       connection: {
-        send: vi.fn().mockResolvedValue({
-          data: Buffer.alloc(AddressMapping.ScannerFunctionTableOccupancy),
-        }),
+        send: vi.fn().mockImplementation(async ({ tag }) => ({
+          data:
+            tag === 'ReadScanCardModle'
+              ? Buffer.from([0x02, 0x48])
+              : Buffer.alloc(AddressMapping.ScannerFunctionTableOccupancy),
+        })),
       },
     },
     applyReceivingCardConfig: vi.fn().mockResolvedValue(undefined),
@@ -98,7 +101,7 @@ describe('classic receiving card configuration', () => {
   it('inspects file type, cabinet model and writable records', async () => {
     await expect(inspectClassicReceivingCard(bytes, 'test.NCP')).resolves.toEqual({
       format: 'ncp',
-      cabinets: [{ index: 0, name: 'Cabinet', model: 'Model', parameterCount: 1 }],
+      cabinets: [{ index: 0, name: 'Cabinet', model: 'Model', modelId: null, parameterCount: 1 }],
     });
     await expect(inspectClassicReceivingCard(bytes, 'test.RCFGX')).resolves.toEqual({
       format: 'rcfgx',
@@ -117,7 +120,7 @@ describe('classic receiving card configuration', () => {
     mocks.decodeNcp.mockResolvedValue({ cabinets: [unsupported, cabinet] });
     await expect(inspectClassicReceivingCard(bytes, 'test.ncp')).resolves.toEqual({
       format: 'ncp',
-      cabinets: [{ index: 1, name: 'Cabinet', model: 'Model', parameterCount: 1 }],
+      cabinets: [{ index: 1, name: 'Cabinet', model: 'Model', modelId: null, parameterCount: 1 }],
     });
     const controller = fixture();
     await expect(controller.apply('test.ncp', 1, [first])).resolves.toMatchObject({
@@ -232,6 +235,93 @@ describe('classic receiving card configuration', () => {
       .mockResolvedValueOnce({ data: flags });
     await expect(controller.apply('test.rcfgx')).rejects.toThrow(/2\/2\/3.*только.*NCP/);
     expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('reads each distinct addressed model before the first NCP command, including embedded flash', async () => {
+    const ncp = {
+      ...cabinet,
+      baseInfo: { cardModel: 'A10s Pro', moduleID: '4802' },
+      firmware: { info: { modelId: 18434 } },
+      parameters: [{ ...parameter, address: AddressMapping.ParameterStore2SpiFlashAddr }],
+    };
+    mocks.decodeNcp.mockResolvedValue({ cabinets: [ncp] });
+    expect((await inspectClassicReceivingCard(bytes, 'test.ncp')).cabinets[0].modelId).toBe(18434);
+    const controller = fixture();
+    await controller.apply('test.ncp', 0, [first, first, second], false, undefined, true);
+    const { send } = controller.session.connection;
+    expect(
+      send.mock.calls.map(([r]) => [r.tag, r.address, r.length, r.destination, r.port, r.rcvIndex]),
+    ).toEqual([
+      ['ReadScanCardModle', AddressMapping.ScanCardModleAddr, 2, 0, 0, 0],
+      ['ReadScanCardModle', AddressMapping.ScanCardModleAddr, 2, 1, 1, 2],
+    ]);
+    expect(send.mock.invocationCallOrder[1]).toBeLessThan(
+      controller.sendClassicNcp.mock.invocationCallOrder[0],
+    );
+    expect(controller.sendClassicNcp).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves even the first card untouched when the second NCP target is offline', async () => {
+    const controller = fixture();
+    controller.session.connection.send
+      .mockResolvedValueOnce({ data: Buffer.from([2, 72]) })
+      .mockRejectedValueOnce(new Error('timeout'));
+    await expect(controller.apply('test.ncp')).rejects.toThrow(
+      /2\/2\/3.*timeout.*Запись не начата/,
+    );
+    expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+  });
+
+  it.each([[0], [0, 0], [255, 255], [2, 72, 0]])(
+    'rejects invalid model bytes %s before NCP transfer',
+    async (...values) => {
+      const controller = fixture();
+      controller.session.connection.send.mockResolvedValue({ data: Buffer.from(values) });
+      await expect(controller.apply('test.ncp')).rejects.toThrow(/1\/1\/1.*модел/);
+      expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ baseInfo: { moduleID: '4802' } }, { firmware: { info: { modelId: 18434 } } }])(
+    'stops all NCP writes on a model mismatch with %o',
+    async metadata => {
+      mocks.decodeNcp.mockResolvedValue({ cabinets: [{ ...cabinet, ...metadata }] });
+      const controller = fixture();
+      controller.session.connection.send
+        .mockResolvedValueOnce({ data: Buffer.from([2, 72]) })
+        .mockResolvedValueOnce({ data: Buffer.from([3, 72]) });
+      await expect(controller.apply('test.ncp')).rejects.toThrow(/2\/2\/3.*4803.*4802/);
+      expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects contradictory NCP models in preview and on direct apply', async () => {
+    mocks.decodeNcp.mockResolvedValue({
+      cabinets: [
+        {
+          ...cabinet,
+          baseInfo: { moduleID: '4803' },
+          firmware: { info: { modelId: 18434 } },
+        },
+      ],
+    });
+    const controller = fixture();
+    await expect(inspectClassicReceivingCard(bytes, 'test.ncp')).rejects.toThrow(/разные модели/);
+    await expect(controller.apply('test.ncp')).rejects.toThrow(/разные модели/);
+    expect(controller.session.connection.send).not.toHaveBeenCalled();
+    expect(controller.sendClassicNcp).not.toHaveBeenCalled();
+  });
+
+  it('stops between NCP probes if the connection changed', async () => {
+    const controller = fixture();
+    const { send } = controller.session.connection;
+    await expect(
+      controller.apply('test.ncp', 0, [first, second], false, () => {
+        if (send.mock.calls.length) throw new Error('Подключение изменилось');
+      }),
+    ).rejects.toThrow(/Подключение изменилось/);
+    expect(send).toHaveBeenCalledOnce();
+    expect(controller.sendClassicNcp).not.toHaveBeenCalled();
   });
 
   it('stops after the connection changes during topology preflight', async () => {

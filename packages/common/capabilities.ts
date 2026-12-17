@@ -4,6 +4,7 @@ export type FeatureName =
   | 'charonFirmware'
   | 'novastarMapping'
   | 'novastarConfiguration'
+  | 'novastarNcpPreflight'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
   | 'playerEngine'
@@ -36,6 +37,7 @@ const minimumVersions: Record<FeatureName, string> = {
   charonFirmware: '5.8.0',
   novastarMapping: '5.8.0',
   novastarConfiguration: '5.8.0',
+  novastarNcpPreflight: '5.8.1',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
   playerEngine: '4.11.0',

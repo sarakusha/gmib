@@ -38,6 +38,11 @@ import {
   useInspectClassicTopologyMutation,
   useRestoreClassicTopologyMutation,
 } from '../api/classicConfiguration';
+import { useSelector } from '../store';
+import { selectSessionVersion } from '../store/selectors';
+
+import { supportsFeature } from '/@common/capabilities';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import FilenameEllipsis from './FilenameEllipsis';
 import TaurusOperationDialog from './TaurusOperationDialog';
@@ -172,6 +177,7 @@ const ClassicConfigurationTab: React.FC<{
   selected: boolean;
 }> = ({ path, connectionId, deviceBusy, selected }) => {
   const address = { path, connectionId };
+  const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const { enqueueSnackbar } = useSnackbar();
   const {
     currentData: state,
@@ -212,6 +218,10 @@ const ClassicConfigurationTab: React.FC<{
   const knownTargets = state?.current.targets ?? [];
   const targets = knownTargets.filter(target => selectedTargets.includes(targetKey(target)));
   const cabinet = card?.inspection.cabinets.find(item => item.index === cabinetIndex);
+  const unsupportedNcp =
+    card?.inspection.format === 'ncp' &&
+    (!supportsFeature('novastarNcpPreflight', version, isRemoteSession) ||
+      (isRemoteSession && card.inspection.cabinets.some(item => item.modelId === undefined)));
   const flashOperations = card?.inspection.format === 'ncp' ? (cabinet?.flashOperations ?? []) : [];
   const erasesFlash = flashOperations.some(operation => operation.kind === 'erase');
   const storesFlash = flashOperations.some(operation => operation.kind === 'store');
@@ -232,7 +242,7 @@ const ClassicConfigurationTab: React.FC<{
   const canConfirm = {
     topology: writable && Boolean(topology) && topology?.inspection.canApply !== false,
     restore: writable && Boolean(state?.backupAvailable),
-    card: hasTopology && Boolean(cabinet && targets.length),
+    card: hasTopology && !unsupportedNcp && Boolean(cabinet && targets.length),
   };
 
   useLayoutEffect(() => {
@@ -492,13 +502,23 @@ const ClassicConfigurationTab: React.FC<{
                 Параметров в профиле: {cabinet.parameterCount}
               </Typography>
             )}
+            {unsupportedNcp ? (
+              <Alert severity="info">
+                Для записи NCP обновите удалённый GMIB до 5.8.1 или новее.
+              </Alert>
+            ) : cabinet?.modelId === null ? (
+              <Alert severity="warning">
+                В NCP нет идентификатора модели. GMIB проверит доступность карт, но совместимость с
+                файлом нужно проверить вручную.
+              </Alert>
+            ) : null}
             {flashWarning && <Alert severity="warning">{flashWarning}</Alert>}
             <Typography variant="subtitle1">Карты для записи</Typography>
             {knownTargets.length > 1 && (
               <FormControlLabel
                 control={
                   <Checkbox
-                    disabled={busy}
+                    disabled={busy || unsupportedNcp}
                     checked={targets.length === knownTargets.length}
                     indeterminate={targets.length > 0 && targets.length < knownTargets.length}
                     onChange={event => {
@@ -519,7 +539,7 @@ const ClassicConfigurationTab: React.FC<{
                       control={
                         <Checkbox
                           checked={selectedTargets.includes(key)}
-                          disabled={busy}
+                          disabled={busy || unsupportedNcp}
                           onChange={event => toggleTarget(key, event.target.checked)}
                         />
                       }
@@ -543,15 +563,17 @@ const ClassicConfigurationTab: React.FC<{
                 label="Сохранить во флеш-память"
               />
             )}
-            <Box sx={{ alignSelf: 'flex-end' }}>
-              <Button
-                variant="contained"
-                disabled={busy || !canConfirm.card}
-                onClick={() => setConfirmation('card')}
-              >
-                Применить к картам
-              </Button>
-            </Box>
+            {!unsupportedNcp && (
+              <Box sx={{ alignSelf: 'flex-end' }}>
+                <Button
+                  variant="contained"
+                  disabled={busy || !canConfirm.card}
+                  onClick={() => setConfirmation('card')}
+                >
+                  Применить к картам
+                </Button>
+              </Box>
+            )}
           </>
         )}
       </Stack>

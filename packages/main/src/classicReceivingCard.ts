@@ -5,6 +5,7 @@ import { ChipTypeEnum } from '@novastar/native/ChipType';
 import CommandTimeOut from '@novastar/native/CommandTimeOut';
 import SystemAddress from '@novastar/native/SystemAddress';
 import createGetScanerFunctionTable from '@novastar/native/api/GetScanerFunctionTable';
+import createReadScanCardModle from '@novastar/native/api/ReadScanCardModle';
 import {
   decodeNcpConfig,
   decodeReceivingCardConfig,
@@ -110,6 +111,23 @@ function rcfgxParameters(config: ReceivingCardConfig): SendParam[] {
   return parameters;
 }
 
+function ncpModelId({ baseInfo, firmware }: NcpCabinetConfig): number | undefined {
+  // The NCP cabinet uses a hexadecimal moduleID ("4802" for A10s Pro).
+  // Config.xml in the optional firmware archive uses the decimal ModuleID (18434).
+  const raw = baseInfo.moduleID;
+  const cabinetId =
+    typeof raw === 'string' && /^(?:0x)?[\da-f]{4}$/i.test(raw.trim())
+      ? Number.parseInt(raw, 16)
+      : typeof raw === 'number' && Number.isInteger(raw)
+        ? raw
+        : undefined;
+  const firmwareId = firmware?.info.modelId;
+  if (cabinetId && firmwareId && cabinetId !== firmwareId)
+    throw new TypeError('В NCP указаны разные модели карты для кабинета и прошивки');
+  const id = cabinetId || firmwareId;
+  return id && id > 0 && id < 0xffff ? id : undefined;
+}
+
 export async function inspectClassicReceivingCard(
   bytes: Buffer,
   filename: string,
@@ -134,9 +152,12 @@ export async function inspectClassicReceivingCard(
   }
   const cabinets: ClassicCardInspection['cabinets'] = [];
   let firstError: unknown;
-  file.cabinets.forEach(({ name, baseInfo, parameters }, index) => {
+  file.cabinets.forEach((cabinet, index) => {
+    const { name, baseInfo, parameters } = cabinet;
+    let modelId: number | undefined;
     try {
       validateParameters(parameters);
+      modelId = ncpModelId(cabinet);
     } catch (error) {
       firstError ??= error;
       return;
@@ -147,6 +168,7 @@ export async function inspectClassicReceivingCard(
       index,
       name,
       model: typeof model === 'string' && model ? model : undefined,
+      modelId: modelId ?? null,
       parameterCount: parameters.length,
       ...(flashOperations.length ? { flashOperations } : {}),
     });
@@ -204,6 +226,24 @@ async function checkRcfgxSupport(
     throw new Error('Принимающая карта поддерживает только файлы NCP');
 }
 
+async function checkNcpTarget(
+  controller: ScreenConfigurator,
+  { sender, port, receivingCard }: ClassicCardTarget,
+  expected: number | undefined,
+) {
+  const request = createReadScanCardModle(sender, port, receivingCard);
+  request.timeout = CommandTimeOut.SENDER_READSCANNERINFO_TIMEOUT;
+  const { data } = await controller.session.connection.send(request);
+  if (data.length !== Number(AddressMapping.ScanCardModleOccupancy))
+    throw new Error('Неполный ответ при чтении модели приёмной карты');
+  const actual = data.readUInt16LE();
+  if (!actual || actual === 0xffff) throw new Error('Не удалось определить модель приёмной карты');
+  if (expected !== undefined && actual !== expected)
+    throw new Error(
+      `Модель карты 0x${actual.toString(16)} не соответствует модели 0x${expected.toString(16)} в NCP`,
+    );
+}
+
 const describeError = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -245,17 +285,21 @@ export async function applyClassicReceivingCard(
       throw new RangeError(`Карты ${targetLabel(target)} нет в текущей топологии`);
   }
 
-  if ('config' in configuration) {
-    for (const target of selected) {
-      try {
-        assertCurrent();
-        await checkRcfgxSupport(controller, target);
-        assertCurrent();
-      } catch (error) {
-        throw new Error(`Проверка карты ${targetLabel(target)}: ${describeError(error)}`, {
+  // NCP can persist settings on the very first card. Probe every address before any write.
+  const expectedModel = 'cabinet' in configuration ? ncpModelId(configuration.cabinet) : undefined;
+  for (const target of selected) {
+    try {
+      assertCurrent();
+      if ('config' in configuration) await checkRcfgxSupport(controller, target);
+      else await checkNcpTarget(controller, target, expectedModel);
+      assertCurrent();
+    } catch (error) {
+      throw new Error(
+        `Проверка карты ${targetLabel(target)}: ${describeError(error)}. Запись не начата.`,
+        {
           cause: error,
-        });
-      }
+        },
+      );
     }
   }
 
