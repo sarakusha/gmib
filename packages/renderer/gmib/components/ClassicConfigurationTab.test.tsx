@@ -812,7 +812,23 @@ describe('NovaStar Classic configuration', () => {
     expect(mock.applyCard.mock.calls[2][0]).not.toHaveProperty('compatibilityConfirmation');
   });
 
-  it('confirms embedded NCP flash commands only for the selected cabinet', async () => {
+  it.each([
+    {
+      commands: ['store'],
+      preview: null,
+      confirmation: 'Команды NCP сохранят параметры во флеш-память выбранных карт.',
+    },
+    {
+      commands: ['erase'],
+      preview: 'Команды NCP очистят флеш-память выбранных карт.',
+      confirmation: 'Команды NCP очистят флеш-память выбранных карт.',
+    },
+    {
+      commands: ['erase', 'store'],
+      preview: 'Команды NCP очистят флеш-память выбранных карт.',
+      confirmation: 'Команды NCP очистят флеш-память выбранных карт и сохранят параметры.',
+    },
+  ])('previews and confirms NCP $commands', async ({ commands, preview, confirmation }) => {
     const normalCabinet = { index: 4, name: 'Без команд флеш-памяти', parameterCount: 1 };
     mock.inspectCard
       .mockReturnValueOnce(
@@ -822,11 +838,8 @@ describe('NovaStar Classic configuration', () => {
             {
               index: 1,
               name: 'С командами флеш-памяти',
-              parameterCount: 2,
-              flashOperations: [
-                { kind: 'erase', register: '0x02000000', value: '01', record: 3, address: 0 },
-                { kind: 'store', register: '0x02000004', value: '01', record: 4, address: 0 },
-              ],
+              parameterCount: commands.length,
+              flashOperations: commands.map(kind => ({ kind })),
             },
             normalCabinet,
           ],
@@ -856,14 +869,14 @@ describe('NovaStar Classic configuration', () => {
       });
       await click('Применить к картам');
     };
-    const message = 'Команды NCP очистят флеш-память выбранных карт и сохранят параметры.';
+    const previewMessage = () => container.querySelector('[role="alert"]')?.textContent ?? null;
     render();
     await click('Конфигурация');
     await choose('.rcfgx,.ncp', 'mixed.ncp');
     await chooseCabinet('С командами флеш-памяти');
-    expect(container.textContent).toContain(message);
+    expect(previewMessage()).toBe(preview);
     await prepareConfirmation();
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(message);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(confirmation);
     await click('Отмена');
     expect(mock.applyCard).not.toHaveBeenCalled();
     await click('Применить к картам');
@@ -876,16 +889,16 @@ describe('NovaStar Classic configuration', () => {
     });
 
     await chooseCabinet('Без команд флеш-памяти');
-    expect(container.textContent).not.toContain(message);
+    expect(previewMessage()).toBeNull();
     expect(button('Применить к картам').disabled).toBe(true);
     await prepareConfirmation();
     await click('Подтвердить');
     expect(mock.applyCard.mock.calls[1]?.[0]).not.toHaveProperty('confirmEmbeddedFlash');
 
     await chooseCabinet('С командами флеш-памяти');
-    expect(container.textContent).toContain(message);
+    expect(previewMessage()).toBe(preview);
     await choose('.rcfgx,.ncp', 'normal.ncp');
-    expect(container.textContent).not.toContain(message);
+    expect(previewMessage()).toBeNull();
     expect(button('Применить к картам').disabled).toBe(true);
   });
 

@@ -246,6 +246,7 @@ const phaseTitles = {
 // GMIB 5.8.0 sends this notice on both read and SCR preview, even for compatible files.
 const legacyRgbNotice =
   'Доступна обычная RGB-схема MCTRL300. Расширенный виртуальный режим недоступен.';
+const ncpEraseWarning = 'Команды NCP очистят флеш-память выбранных карт.';
 
 // Older hosts embed routine layout changes in the SCR warning list.
 const legacyPreviewNotices = new Set([
@@ -342,14 +343,6 @@ const ClassicConfigurationTab: React.FC<{
   const flashOperations = card?.inspection.format === 'ncp' ? (cabinet?.flashOperations ?? []) : [];
   const erasesFlash = flashOperations.some(operation => operation.kind === 'erase');
   const storesFlash = flashOperations.some(operation => operation.kind === 'store');
-  let flashWarning: string | undefined;
-  if (erasesFlash) {
-    flashWarning = storesFlash
-      ? 'Команды NCP очистят флеш-память выбранных карт и сохранят параметры.'
-      : 'Команды NCP очистят флеш-память выбранных карт.';
-  } else if (storesFlash) {
-    flashWarning = 'Команды NCP сохранят параметры во флеш-память выбранных карт.';
-  }
   const unavailable = isNotFound(queryError);
   const blocked = !selected || deviceBusy || isFetching || unavailable;
   const busy = blocked || Boolean(operation || reading);
@@ -593,8 +586,12 @@ const ClassicConfigurationTab: React.FC<{
   };
 
   let cardConfirmationText = 'Параметры будут применены без сохранения во флеш-память.';
-  if (flashWarning) {
-    cardConfirmationText = flashWarning;
+  if (erasesFlash) {
+    cardConfirmationText = storesFlash
+      ? 'Команды NCP очистят флеш-память выбранных карт и сохранят параметры.'
+      : ncpEraseWarning;
+  } else if (storesFlash) {
+    cardConfirmationText = 'Команды NCP сохранят параметры во флеш-память выбранных карт.';
   } else if (persist) {
     cardConfirmationText = 'Параметры будут сохранены во флеш-память выбранных карт.';
   }
@@ -827,7 +824,7 @@ const ClassicConfigurationTab: React.FC<{
                 файлом нужно проверить вручную.
               </Alert>
             ) : null}
-            {flashWarning && <Alert severity="warning">{flashWarning}</Alert>}
+            {erasesFlash && <Alert severity="warning">{ncpEraseWarning}</Alert>}
             {fromBackup && (
               <Typography variant="body2" color="text.secondary">
                 Из OSCFG можно применить только параметры карт по исходным адресам. Схема экрана
