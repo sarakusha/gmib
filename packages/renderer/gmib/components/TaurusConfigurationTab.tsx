@@ -13,10 +13,10 @@ import {
 } from '../api/novastar';
 
 import type { Novastar } from '/@common/novastar';
-import type { TaurusScreenConfiguration } from '/@common/taurusConfiguration';
+import { type TaurusScreenConfiguration, taurusTopologyView } from '/@common/taurusConfiguration';
 
 import { ConfigurationFile, ConfigurationSection } from './ConfigurationSection';
-import TopologyPreview, { TopologyTable, type TopologyView } from './TopologyPreview';
+import TopologyPreview, { TopologyTable } from './TopologyPreview';
 import TaurusNcpConfiguration from './TaurusNcpConfiguration';
 import TaurusCalibration from './TaurusCalibration';
 import TaurusOperationDialog from './TaurusOperationDialog';
@@ -41,25 +41,6 @@ const totalSize = (configuration?: TaurusScreenConfiguration): string => {
   );
   return `${width}×${height}`;
 };
-
-const topologyView = ({ screens }: TaurusScreenConfiguration): TopologyView => ({
-  screens: screens.map(({ id, offset, size, receivingCards }) => ({
-    ...size,
-    id,
-    offset,
-    cards: receivingCards.length,
-    ports: [...new Set(receivingCards.map(card => card.port))].sort((a, b) => a - b),
-    cabinets: receivingCards.map(({ connection, port, x, y, width, height }) => ({
-      sender: 0,
-      port,
-      receivingCard: connection,
-      x,
-      y,
-      width,
-      height,
-    })),
-  })),
-});
 
 const TaurusConfigurationTab: React.FC<{
   device: Novastar | undefined;
@@ -152,9 +133,9 @@ const TaurusConfigurationTab: React.FC<{
   }
 
   const topologyKey = JSON.stringify(state?.current);
-  const current = state?.current && topologyView(state.current);
+  const current = state?.current && taurusTopologyView(state.current);
   const hasCards = current?.screens.some(screen => screen.cards > 0);
-  const target = inspection && topologyView(inspection.target);
+  const target = inspection && taurusTopologyView(inspection.target);
   const operationError =
     errorMessage(stateError) ??
     errorMessage(inspectionState.error) ??

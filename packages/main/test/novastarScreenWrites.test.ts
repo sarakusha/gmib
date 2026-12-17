@@ -4,17 +4,24 @@ import type { AddressInfo } from 'node:net';
 
 import express from 'express';
 import { type BitErrorProbe, decodeScreenConfig } from '@novastar/screen';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ClassicEthernetReport } from '/@common/classicEthernet';
+import type { ClassicTopologyInspection, ClassicTopologyState } from '/@common/classicTopology';
 import type { ClassicCardTarget } from '/@common/classicReceivingCard';
 
 import master from '../src/MasterBrowser';
 import NovastarLoader from '../src/NovastarLoader';
 import api from '../src/novastarApi';
+import { withTaurusController } from '../src/taurusController';
 
 vi.mock('../src/screen', () => ({}));
 vi.mock('../src/localConfig', () => ({ default: { get: vi.fn(), set: vi.fn() } }));
-vi.mock('../src/licenseState', () => ({}));
+vi.mock('../src/licenseState', () => ({
+  hasLicenseCapability: () => true,
+  requireLicenseCapability: vi.fn(),
+}));
+vi.mock('../src/taurusController', () => ({ withTaurusController: vi.fn() }));
 
 const device = '192.0.2.1:5200';
 const controller = {
@@ -99,6 +106,160 @@ describe('NovaStar screen writes over HTTP', () => {
       body: JSON.stringify({ path: device, connectionId: 'connection-1', ...fields }),
     });
 
+  describe('Taurus Ethernet diagnostics', () => {
+    const path = 'taurus:ABCD1234';
+    const address = '192.0.2.2';
+    const first = { sender: 0, port: 0, receivingCard: 1 };
+    const second = { sender: 0, port: 1, receivingCard: 0 };
+    const online = { status: { outcome: 'ok' }, bitErrors: { outcome: 'ok', value: 3 } };
+    const screen = {
+      id: 0,
+      offset: { x: 0, y: 0 },
+      size: { width: 128, height: 64 },
+      receivingCards: [
+        { port: 0, connection: 1, x: 0, y: 0, width: 64, height: 64 },
+        { port: 1, connection: 0, x: 64, y: 0, width: 64, height: 64 },
+      ],
+    };
+    const client = {
+      connection: { stream: { destroyed: false, once: vi.fn() } },
+      getLedScreenConfiguration: vi.fn(),
+    };
+    const player = {
+      info: { sn: 'ABCD1234', address },
+      client,
+      ethernet: { host: address, id: 'login' },
+      telemetryBusy: false,
+      configurationBusy: false,
+      cardProgress: undefined,
+    };
+    const read = (fields: object = {}) =>
+      configuration('diagnose-ethernet', { path, connectionId: 'login', ...fields });
+    const start = (expectedRevision: string, fields: object = {}) =>
+      configuration('start-ethernet', {
+        path,
+        connectionId: 'login',
+        expectedRevision,
+        confirmReset: true,
+        targets: [first],
+        ...fields,
+      });
+
+    beforeEach(() => {
+      player.info.address = address;
+      player.ethernet = { host: address, id: 'login' };
+      player.configurationBusy = false;
+      player.telemetryBusy = false;
+      client.connection.stream.destroyed = false;
+      const controls: Map<string, unknown> = master['taurusControls'];
+      controls.set(path, player);
+      client.getLedScreenConfiguration.mockResolvedValue({ screens: [screen] });
+      controller.diagnoseReceivingCard.mockResolvedValue(online);
+      vi.mocked(withTaurusController).mockImplementation((_host, _client, run) =>
+        run(controller as unknown as Parameters<typeof run>[0]),
+      );
+    });
+    afterEach(() => {
+      master.telemetry.cache.delete(path);
+      master['taurusControls'].delete(path);
+    });
+
+    it('probes only the Taurus layout, deduplicates addresses and preserves the physical map', async () => {
+      client.getLedScreenConfiguration.mockResolvedValue({
+        screens: [screen, { ...screen, id: 1 }],
+      });
+      controller.diagnoseReceivingCard
+        .mockResolvedValueOnce(online)
+        .mockResolvedValueOnce({ status: { outcome: 'timeout' } });
+      const response = await read();
+      expect(response.status).toBe(200);
+      const report = (await response.json()) as ClassicEthernetReport;
+      expect(report.revision).toMatch(/^[a-f0-9]{64}$/);
+      expect(report.cards).toEqual([
+        { target: first, status: 'ok', bitErrors: online.bitErrors },
+        { target: second, status: 'timeout' },
+      ]);
+      expect(report.screens).toHaveLength(2);
+      expect(report.screens?.[0].cabinets?.[1]).toMatchObject({ ...second, x: 64, y: 0 });
+      expect(withTaurusController).toHaveBeenCalledWith(address, client, expect.any(Function));
+      expect(controller.readTopology).not.toHaveBeenCalled();
+      expect(controller.startBitErrorMeasurement).not.toHaveBeenCalled();
+      expect(player.configurationBusy).toBe(false);
+      expect(player.cardProgress).toBeUndefined();
+      expect((await configuration('read', { path, connectionId: 'login' })).status).toBe(404);
+    });
+
+    it('requires the exact live session and an idle player', async () => {
+      expect((await read({ path: 'taurus:*' })).status).toBe(404);
+      expect((await read({ path: 'taurus:1234' })).status).toBe(404);
+      expect((await read({ connectionId: 'old-login' })).status).toBe(409);
+      player.telemetryBusy = true;
+      expect((await read()).status).toBe(409);
+      player.telemetryBusy = false;
+      player.configurationBusy = true;
+      expect((await read()).status).toBe(409);
+      player.configurationBusy = false;
+      player.info.address = '192.0.2.3';
+      expect((await read()).status).toBe(409);
+      player.info.address = address;
+      client.connection.stream.destroyed = true;
+      expect((await read()).status).toBe(409);
+      expect(withTaurusController).not.toHaveBeenCalled();
+      expect(client.getLedScreenConfiguration).not.toHaveBeenCalled();
+    });
+
+    it('blocks competing operations and releases the player after a failure', async () => {
+      let reject!: (err: Error) => void;
+      client.getLedScreenConfiguration.mockImplementationOnce(
+        () =>
+          new Promise((_, no) => {
+            reject = no;
+          }),
+      );
+      const pending = read();
+      await vi.waitFor(() => expect(client.getLedScreenConfiguration).toHaveBeenCalled());
+      try {
+        expect((await read()).status).toBe(409);
+        expect(() => master.telemetry(path)?.start({ selectors: new Set() })).toThrow(/занят/);
+        await expect(master.runTaurusCalibration(path, [], false)).rejects.toMatchObject({
+          status: 409,
+        });
+      } finally {
+        reject(new Error('offline'));
+      }
+      expect((await pending).status).toBe(502);
+      expect((await read()).status).toBe(200);
+    });
+
+    it('rejects unconfirmed, stale or unconfigured resets and checks all cards before the first reset', async () => {
+      const { revision } = await (await read()).json();
+      expect((await start(revision, { confirmReset: false })).status).toBe(400);
+      expect((await start(revision, { targets: [{ ...first, port: 2 }] })).status).toBe(400);
+      client.getLedScreenConfiguration.mockResolvedValueOnce({
+        screens: [{ ...screen, offset: { x: 50, y: 0 } }],
+      });
+      expect((await start(revision)).status).toBe(409);
+      controller.diagnoseReceivingCard
+        .mockResolvedValueOnce(online)
+        .mockResolvedValueOnce({ status: { outcome: 'timeout' } });
+      expect((await start(revision, { targets: [first, second] })).status).toBe(502);
+      expect(controller.startBitErrorMeasurement).not.toHaveBeenCalled();
+      expect((await start(revision, { targets: [first, first] })).status).toBe(200);
+      expect(controller.startBitErrorMeasurement.mock.calls).toEqual([[first]]);
+    });
+
+    it('never sends a reset after the session changes during preflight', async () => {
+      const { revision } = await (await read()).json();
+      controller.diagnoseReceivingCard.mockImplementationOnce(() => {
+        player.ethernet = { id: 'reconnected', host: address };
+        return online;
+      });
+      expect((await start(revision)).status).toBe(409);
+      expect(controller.startBitErrorMeasurement).not.toHaveBeenCalled();
+      expect(player.configurationBusy).toBe(false);
+    });
+  });
+
   describe('Classic Ethernet diagnostics', () => {
     const responsive = { outcome: 'ok', value: {} };
     const timeout = { outcome: 'timeout' } as const;
@@ -142,7 +303,7 @@ describe('NovaStar screen writes over HTTP', () => {
 
       const response = await configuration('diagnose-ethernet');
       expect(response.status).toBe(200);
-      const report = await response.json();
+      const report = (await response.json()) as ClassicEthernetReport;
       expect(report.revision).toBe(revision);
       expect(report.cards).toEqual([
         { target: healthy, status: 'ok', bitErrors: counter },
@@ -323,7 +484,9 @@ describe('NovaStar screen writes over HTTP', () => {
     }
     const response = await pending;
     expect(response.status).toBe(200);
-    expect((await response.json()).current.targets.length).toBeGreaterThan(0);
+    expect(
+      ((await response.json()) as ClassicTopologyState).current.targets.length,
+    ).toBeGreaterThan(0);
     expect((await configuration('apply-topology', { connectionId: 'previous' })).status).toBe(409);
     expect(controller.readTopology).toHaveBeenCalledOnce();
   });
@@ -340,7 +503,9 @@ describe('NovaStar screen writes over HTTP', () => {
     }
     expect(controller.readTopology).not.toHaveBeenCalled();
     const { revision } = await (await configuration('read')).json();
-    const preview = await (await configuration('inspect-topology', { file })).json();
+    const preview = (await (
+      await configuration('inspect-topology', { file })
+    ).json()) as ClassicTopologyInspection;
     expect(preview.sourceRevision).toMatch(/^[a-f0-9]{64}$/);
     expect(preview.sourceRevision).toBe(revision);
     controller.devices = [{ model: 20, mac: '00:12:34:56:78:9b', portCount: 4 }];
@@ -356,7 +521,7 @@ describe('NovaStar screen writes over HTTP', () => {
   it('requires file contents from the operator for classic configuration requests', async () => {
     const result = await configuration('inspect-card', { filename: '/tmp/config.ncp' });
     expect(result.status).toBe(400);
-    expect((await result.json()).message).toContain('файл');
+    expect(((await result.json()) as { message: string }).message).toContain('файл');
     const invalid = await configuration('inspect-topology', {
       file: { filename: 'file.scr', content: 'invalid!' },
     });

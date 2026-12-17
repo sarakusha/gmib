@@ -78,12 +78,14 @@ api.post('/:operation', async (req, res) => {
     return;
   }
   try {
-    const result = await master.withClassicConfiguration<unknown>(
-      path,
-      connectionId,
-      async (controller, assertCurrent, onProgress) => {
-        switch (operation) {
-          case 'diagnose-ethernet':
+    if (operation === 'diagnose-ethernet' || operation === 'start-ethernet') {
+      if (operation === 'start-ethernet' && (confirmReset !== true || !Array.isArray(targets)))
+        throw new TypeError('Подтвердите сброс счётчиков выбранных карт');
+      const result = await master.withEthernetDiagnostics<unknown>(
+        path,
+        connectionId,
+        (controller, assertCurrent, onProgress, topology) => {
+          if (operation === 'diagnose-ethernet')
             return diagnoseClassicEthernet(
               controller,
               () => {
@@ -91,17 +93,26 @@ api.post('/:operation', async (req, res) => {
                 if (res.destroyed) throw new Error('Проверка отменена');
               },
               onProgress,
+              topology,
             );
-          case 'start-ethernet':
-            if (confirmReset !== true || !Array.isArray(targets))
-              throw new TypeError('Подтвердите сброс счётчиков выбранных карт');
-            return startClassicEthernetMeasurement(
-              controller,
-              requireRevision(expectedRevision),
-              targets,
-              assertCurrent,
-              onProgress,
-            );
+          return startClassicEthernetMeasurement(
+            controller,
+            requireRevision(expectedRevision),
+            targets,
+            assertCurrent,
+            onProgress,
+            topology,
+          );
+        },
+      );
+      res.json(result);
+      return;
+    }
+    const result = await master.withClassicConfiguration<unknown>(
+      path,
+      connectionId,
+      async (controller, assertCurrent, onProgress) => {
+        switch (operation) {
           case 'read':
             return readClassicTopology(controller);
           case 'export-topology':

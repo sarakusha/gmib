@@ -11,6 +11,8 @@ import {
 } from '/@common/novastar';
 import { asyncSerial, delay, notEmpty, reIPv4 } from '/@common/helpers';
 import type { CabinetInfo, NovastarTelemetry } from '/@common/helpers';
+import type { ClassicTopologyState } from '/@common/classicTopology';
+import { taurusTopologyView } from '/@common/taurusConfiguration';
 import type { ClassicCardProgress } from '/@common/classicReceivingCard';
 import type {
   TaurusCalibrationProgress,
@@ -69,6 +71,7 @@ import {
   loadTaurusNcpFirmware,
   validateTaurusNcpFilename,
 } from './taurusNcp';
+import { withTaurusController } from './taurusController';
 import { inspectTaurusScr, writeAndVerifyTaurusConfiguration } from './taurusScr';
 import localConfig from './localConfig';
 import { hasLicenseCapability, requireLicenseCapability } from './licenseState';
@@ -194,6 +197,9 @@ type TaurusControl = {
   client?: TaurusClient;
   connecting?: Promise<void>;
   configurationBusy?: boolean;
+  telemetryBusy?: boolean;
+  ethernet?: { id: string; host: string };
+  cardProgress?: ClassicCardProgress;
   loginFailed?: boolean;
   brightness?: number;
   illuminance?: number;
@@ -204,6 +210,11 @@ type TaurusControl = {
   calibrationProgress?: TaurusCalibrationProgress;
   timeout?: NodeJS.Timeout;
 };
+
+function assertTaurusIdle(control: TaurusControl) {
+  if (control.telemetryBusy || control.configurationBusy)
+    throw new ScreenWriteTargetError(409, 'Taurus занят');
+}
 
 class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   readonly rank = Math.random();
@@ -263,9 +274,18 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           if (controller.isBusy || controller.mappingRequest)
             throw new ScreenWriteTargetError(409, 'Контроллер занят');
           controller.telemetryBusy = true;
+        } else if (taurusControl) {
+          if (
+            taurusControl.client !== taurusClient ||
+            this.taurusControls.get(address) !== taurusControl
+          )
+            throw new ScreenWriteTargetError(409, 'Соединение с Taurus изменилось');
+          assertTaurusIdle(taurusControl);
+          taurusControl.telemetryBusy = true;
         }
         const cabinetHandler = (info: CabinetInfo): void => {
           if (controller && this.novastarControls.get(address) !== controller) return;
+          if (taurusControl && this.taurusControls.get(address)?.client !== taurusClient) return;
           this.emit('cabinet', address, info);
         };
         loader.on('cabinet', cabinetHandler);
@@ -282,8 +302,18 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
               return;
             }
           }
+          if (taurusControl) {
+            taurusControl.telemetryBusy = false;
+            const current = this.taurusControls.get(address);
+            if (current !== taurusControl) {
+              if (!current?.telemetryBusy) this.emit('telemetry', address, 'finished');
+              return;
+            }
+          }
           this.emit('telemetry', address, 'finished');
-          this.emit('change', address, { isBusy: controller?.isBusy ?? false });
+          this.emit('change', address, {
+            isBusy: controller?.isBusy ?? Boolean(taurusControl?.configurationBusy),
+          });
         });
       },
       cancel: () => loader.cancel(),
@@ -545,6 +575,67 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
   }
 
+  async withEthernetDiagnostics<T>(
+    path: string,
+    connectionId: string,
+    operation: (
+      controller: ScreenConfigurator,
+      assertCurrent: () => void,
+      progress: (value: ClassicCardProgress) => void,
+      topology?: Pick<ClassicTopologyState, 'current' | 'revision'>,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (!isTaurusPath(path)) return this.withClassicConfiguration(path, connectionId, operation);
+
+    requireLicenseCapability('taurus');
+    const control = this.taurusControls.get(path);
+    if (!control) throw new ScreenWriteTargetError(404, 'Taurus не найден');
+    const { client, ethernet } = control;
+    if (!client || !ethernet || ethernet.id !== connectionId)
+      throw new ScreenWriteTargetError(409, 'Соединение с Taurus изменилось');
+    const assertCurrent = () => {
+      if (
+        this.taurusControls.get(path) !== control ||
+        control.client !== client ||
+        control.ethernet !== ethernet ||
+        control.info.address !== ethernet.host ||
+        client.connection.stream.destroyed
+      )
+        throw new ScreenWriteTargetError(409, 'Соединение с Taurus изменилось');
+    };
+    assertCurrent();
+    assertTaurusIdle(control);
+    control.configurationBusy = true;
+    this.emit('change', path, { isBusy: true });
+    const report = (cardProgress: ClassicCardProgress) => {
+      assertCurrent();
+      control.cardProgress = cardProgress;
+      this.emit('change', path, { cardProgress });
+    };
+    try {
+      // Taurus owns the layout. Never read or replace it via the Classic SCR protocol.
+      const configuration = await client.getLedScreenConfiguration();
+      assertCurrent();
+      const { screens } = taurusTopologyView(configuration);
+      const targets = screens.flatMap(screen => screen.cabinets);
+      const revision = createHash('sha256').update(JSON.stringify(configuration)).digest('hex');
+      return await withTaurusController(ethernet.host, client, async controller => {
+        assertCurrent();
+        const result = await operation(controller, assertCurrent, report, {
+          current: { screens, targets },
+          revision,
+        });
+        assertCurrent();
+        return result;
+      });
+    } finally {
+      control.configurationBusy = false;
+      control.cardProgress = undefined;
+      if (this.taurusControls.get(path) === control)
+        this.emit('change', path, { isBusy: false, cardProgress: null });
+    }
+  }
+
   async withClassicConfiguration<T>(
     address: string,
     connectionId: string,
@@ -715,6 +806,10 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       width: info.width,
       height: info.height,
       authenticated: Boolean(control.client),
+      ethernetConnectionId:
+        control.client && control.ethernet?.host === info.address
+          ? control.ethernet?.id
+          : undefined,
       passwordRequired: !control.client && (Boolean(control.loginFailed) || !hasPassword),
       brightness: control.brightness,
       illuminance: control.illuminance,
@@ -808,8 +903,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       control.client = undefined;
       let client: TaurusClient | undefined;
       try {
+        const host = control.info.address;
         client = await TaurusClient.connect({
-          host: control.info.address,
+          host,
           port: control.info.tcpPort,
           privacy: control.info.privacy,
         });
@@ -817,6 +913,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         if (!result.logined) throw new Error('Taurus login was rejected');
         const connectedClient = client;
         control.client = connectedClient;
+        control.ethernet = { id: randomUUID(), host };
         connectedClient.connection.stream.once('close', () => {
           this.handleTaurusDisconnect(path, connectedClient);
         });
@@ -993,7 +1090,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     allowPartial = false,
   ) {
     const { control, client } = await this.getTaurusClient(path);
-    if (control.configurationBusy) throw new Error('Taurus configuration write is already running');
+    assertTaurusIdle(control);
     control.configurationBusy = true;
     this.emit('change', path, { isBusy: true, error: undefined });
     try {
@@ -1042,7 +1139,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
 
   async applyTaurusScreenConfiguration(path: string, filename: string) {
     const { control, client } = await this.getTaurusClient(path);
-    if (control.configurationBusy) throw new Error('Taurus configuration write is already running');
+    assertTaurusIdle(control);
     control.configurationBusy = true;
     try {
       const current = await client.getLedScreenConfiguration();
@@ -1086,7 +1183,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
 
   async restoreTaurusScreenConfiguration(path: string) {
     const { control, client } = await this.getTaurusClient(path);
-    if (control.configurationBusy) throw new Error('Taurus configuration write is already running');
+    assertTaurusIdle(control);
     const backup = this.getTaurusConfigurationBackup(control);
     if (!backup) throw new Error('No Taurus screen configuration backup is available');
     control.configurationBusy = true;
@@ -1127,7 +1224,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     dataGroupOrder?: readonly number[],
   ) {
     const { control, client } = await this.getTaurusClient(path);
-    if (control.configurationBusy) throw new Error('Taurus configuration write is already running');
+    assertTaurusIdle(control);
     if (!Number.isInteger(cabinetIndex) || cabinetIndex < 0) {
       throw new RangeError('Invalid NCP cabinet index');
     }
@@ -1173,72 +1270,37 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       );
       const total = sendTargets.length * bytesPerTarget;
       updateProgress({ stage: 'applying', completed: 0, total });
-      const socket = connect({ host: control.info.address, port: 5200 });
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => {
-            socket.destroy();
-            reject(new Error('Taurus TCP/5200 connection timed out'));
-          }, 5000);
-          const done = (error?: Error) => {
-            clearTimeout(timeout);
-            socket.off('error', done);
-            if (error) reject(error);
-            else resolve();
-          };
-          socket.once('error', done);
-          socket.once('connect', () => done());
-        });
-        const connection = new Connection(socket, { timeout: 5000, maxLength: 512 });
-        const session = new ScreenConfigurator(connection).session;
-        let pingPending = false;
-        const heartbeat = setInterval(() => {
-          if (pingPending) return;
-          pingPending = true;
-          void client
-            .getBrightness()
-            .catch(() => connection.close())
-            .finally(() => {
-              pingPending = false;
-            });
-        }, 5000);
-        try {
-          for (let targetIndex = 0; targetIndex < sendTargets.length; targetIndex += 1) {
-            const target = sendTargets[targetIndex];
-            await sendNcpCabinetConfig(
-              session,
-              cabinet,
-              { sender: 0, port: target.port, receivingCard: target.receivingCard },
-              {
-                allReceivingCards,
-                readinessTargets: allReceivingCards
-                  ? availableTargetList.map(item => ({
-                      sender: 0,
-                      port: item.port,
-                      receivingCard: item.receivingCard,
-                    }))
-                  : undefined,
-                onProgress: progress => {
-                  const completed = targetIndex * bytesPerTarget + progress.completedBytes;
-                  updateProgress({
-                    stage: 'applying',
-                    completed,
-                    total,
-                    progress: total > 0 ? (completed / total) * 100 : undefined,
-                    port: allReceivingCards ? undefined : target.port,
-                    receivingCard: allReceivingCards ? undefined : target.receivingCard,
-                  });
-                },
+      await withTaurusController(control.info.address, client, async ({ session }) => {
+        for (let targetIndex = 0; targetIndex < sendTargets.length; targetIndex += 1) {
+          const target = sendTargets[targetIndex];
+          await sendNcpCabinetConfig(
+            session,
+            cabinet,
+            { sender: 0, port: target.port, receivingCard: target.receivingCard },
+            {
+              allReceivingCards,
+              readinessTargets: allReceivingCards
+                ? availableTargetList.map(item => ({
+                    sender: 0,
+                    port: item.port,
+                    receivingCard: item.receivingCard,
+                  }))
+                : undefined,
+              onProgress: progress => {
+                const completed = targetIndex * bytesPerTarget + progress.completedBytes;
+                updateProgress({
+                  stage: 'applying',
+                  completed,
+                  total,
+                  progress: total > 0 ? (completed / total) * 100 : undefined,
+                  port: allReceivingCards ? undefined : target.port,
+                  receivingCard: allReceivingCards ? undefined : target.receivingCard,
+                });
               },
-            );
-          }
-        } finally {
-          clearInterval(heartbeat);
-          connection.close();
+            },
+          );
         }
-      } finally {
-        if (!socket.destroyed) socket.destroy();
-      }
+      });
       this.emit('change', path, {
         connected: true,
         isBusy: false,
@@ -1267,7 +1329,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     requestedTargets: Array<Pick<TaurusNcpTarget, 'port' | 'receivingCard'>>,
   ): Promise<TaurusFirmwareApplyResult> {
     const { control, client } = await this.getTaurusClient(path);
-    if (control.configurationBusy) throw new Error('Taurus configuration write is already running');
+    assertTaurusIdle(control);
     if (!Number.isInteger(cabinetIndex) || cabinetIndex < 0) {
       throw new RangeError('Invalid NCP cabinet index');
     }
@@ -1526,7 +1588,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       ...items.filter(notEmpty),
       ...[...this.taurusControls.entries()].map(([path, control]) => ({
         path,
-        isBusy: Boolean(control.connecting),
+        isBusy: Boolean(control.connecting || control.configurationBusy || control.telemetryBusy),
+        cardProgress: control.cardProgress,
         connected: true,
         taurus: this.getTaurusState(control),
       })),

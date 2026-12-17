@@ -169,7 +169,10 @@ function EthernetResults({
   selection: Set<string>;
   setSelection: React.Dispatch<React.SetStateAction<Set<string>>>;
 }) {
-  const cards = report.cards;
+  const cards = [...report.cards].sort(
+    ({ target: a }, { target: b }) =>
+      a.sender - b.sender || a.port - b.port || a.receivingCard - b.receivingCard,
+  );
   const online = cards.filter(c => c.status === 'ok').length;
   const withErrors = cards.filter(c => count(c)).length;
   const hasMap = report.screens?.some(

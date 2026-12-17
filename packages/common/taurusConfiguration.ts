@@ -33,6 +33,25 @@ export type TaurusScreenConfiguration = {
   screens: TaurusScreenTopology[];
 };
 
+export const taurusTopologyView = ({ screens }: TaurusScreenConfiguration) => ({
+  screens: screens.map(({ id, offset, size, receivingCards }) => ({
+    ...size,
+    id,
+    offset,
+    cards: receivingCards.length,
+    ports: [...new Set(receivingCards.map(card => card.port))].sort((a, b) => a - b),
+    cabinets: receivingCards.map(({ connection, port, x, y, width, height }) => ({
+      sender: 0,
+      port,
+      receivingCard: connection,
+      x,
+      y,
+      width,
+      height,
+    })),
+  })),
+});
+
 export type TaurusConfigurationState = {
   current: TaurusScreenConfiguration;
   backupAvailable: boolean;

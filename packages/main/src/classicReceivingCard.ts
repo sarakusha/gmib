@@ -37,8 +37,14 @@ import type {
   ClassicCardProgress,
   ClassicCardTarget,
 } from '/@common/classicReceivingCard';
+import type { ClassicTopologyState } from '/@common/classicTopology';
 
-import { assertSameScrLayout, readClassicSnapshot, readClassicTopology } from './classicTopology';
+import {
+  assertSameScrLayout,
+  ClassicTopologyChangedError,
+  readClassicSnapshot,
+  readClassicTopology,
+} from './classicTopology';
 
 const flashRegisters = {
   ParameterStore2SpiFlashAddr: 'store',
@@ -336,8 +342,9 @@ export async function diagnoseClassicEthernet(
   controller: ScreenConfigurator,
   assertCurrent: () => void,
   onProgress?: (progress: ClassicCardProgress) => void,
+  topology?: Pick<ClassicTopologyState, 'current' | 'revision'>,
 ): Promise<ClassicEthernetReport> {
-  const { current, revision } = await readClassicTopology(controller);
+  const { current, revision } = topology ?? (await readClassicTopology(controller));
   if (!current.targets.length) return { cards: [] };
   const targets = validateTargets(current.targets);
   const report = progressReporter(targets.length, onProgress);
@@ -358,9 +365,11 @@ export async function startClassicEthernetMeasurement(
   targets: ClassicCardTarget[],
   assertCurrent: () => void,
   onProgress?: (progress: ClassicCardProgress) => void,
+  topology?: Pick<ClassicTopologyState, 'current' | 'revision'>,
 ) {
   const selected = validateTargets(targets);
-  const snapshot = await readClassicSnapshot(controller, revision);
+  if (topology && topology.revision !== revision) throw new ClassicTopologyChangedError();
+  const snapshot = topology?.current ?? (await readClassicSnapshot(controller, revision));
   const available = new Set(snapshot.targets.map(targetKey));
   const report = progressReporter(selected.length, onProgress);
   for (const [index, target] of selected.entries()) {
@@ -371,10 +380,12 @@ export async function startClassicEthernetMeasurement(
     if (!canStartMeasurement(await probeEthernet(controller, target)))
       throw new Error(`Карта ${targetLabel(target)} недоступна для замера. Счётчики не сброшены.`);
   }
+  // A disconnect during the last probe still precedes every reset command.
+  assertCurrent();
   let started = 0;
   for (const target of selected) {
     try {
-      assertCurrent();
+      if (started) assertCurrent();
       report('write', started);
       await controller.startBitErrorMeasurement(target);
       report('write', started, 1);

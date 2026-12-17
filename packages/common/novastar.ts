@@ -78,6 +78,8 @@ export type Novastar = {
     width: number;
     height: number;
     authenticated: boolean;
+    /** Bound to the current authenticated TCP session. Only used for Ethernet diagnostics. */
+    ethernetConnectionId?: string;
     passwordRequired: boolean;
     brightness?: number;
     illuminance?: number;

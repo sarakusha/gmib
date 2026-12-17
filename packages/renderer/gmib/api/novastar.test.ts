@@ -158,16 +158,19 @@ describe('classic configuration transport', () => {
       const backup = { ...address, file: { filename: 'file.OSCFG', content: 'AA==' } };
       transport.baseQuery.mockResolvedValue({ data: { content: 'AA==' } });
       const results = [
-        store.dispatch(classic.endpoints.diagnoseClassicEthernet.initiate(address)).unwrap(),
-        store
-          .dispatch(
-            classic.endpoints.startClassicEthernet.initiate({
-              ...request,
-              confirmReset: true,
-              targets: [{ sender: 0, port: 0, receivingCard: 0 }],
-            }),
-          )
-          .unwrap(),
+        ...[address, { path: 'taurus:1234', connectionId: 'login' }].flatMap(device => [
+          store.dispatch(classic.endpoints.diagnoseClassicEthernet.initiate(device)).unwrap(),
+          store
+            .dispatch(
+              classic.endpoints.startClassicEthernet.initiate({
+                ...device,
+                expectedRevision: request.expectedRevision,
+                confirmReset: true,
+                targets: [{ sender: 0, port: 0, receivingCard: 0 }],
+              }),
+            )
+            .unwrap(),
+        ]),
         store.dispatch(classic.endpoints.inspectClassicCard.initiate(backup)).unwrap(),
         store
           .dispatch(
@@ -190,6 +193,8 @@ describe('classic configuration transport', () => {
       if (supported) {
         await Promise.all(results);
         expect(transport.baseQuery.mock.calls.map(([args]) => args.url)).toEqual([
+          'novastar/configuration/diagnose-ethernet',
+          'novastar/configuration/start-ethernet',
           'novastar/configuration/diagnose-ethernet',
           'novastar/configuration/start-ethernet',
           'novastar/configuration/inspect-card',

@@ -155,6 +155,43 @@ describe('Classic Ethernet diagnostics', () => {
     expect(mock.read).not.toHaveBeenCalled();
   });
 
+  it('uses the authenticated Taurus session on supported hosts without requiring Classic screens', async () => {
+    const taurus = { authenticated: true, ethernetConnectionId: 'player-login' } as NonNullable<
+      Novastar['taurus']
+    >;
+    const player = { path: 'taurus:1234', screens: [], taurus };
+    for (const props of [
+      { connected: false },
+      { taurus: { ...taurus, authenticated: false } },
+      { taurus: { ...taurus, ethernetConnectionId: undefined } },
+    ]) {
+      render({ ...player, ...props });
+      expect(button('Связь Ethernet')).toBeUndefined();
+    }
+    mock.remote = true;
+    mock.version = '5.8.0';
+    render(player);
+    expect(button('Связь Ethernet')).toBeUndefined();
+    for (const version of ['5.8.1', '5.9.0']) {
+      mock.version = version;
+      render(player);
+      expect(button('Связь Ethernet')?.disabled).toBe(false);
+    }
+    mock.remote = false;
+    mock.version = undefined;
+    render({ ...player, isBusy: true });
+    expect(button('Связь Ethernet')?.disabled).toBe(true);
+    render(player);
+    expect(mock.read).not.toHaveBeenCalled();
+    await click('Связь Ethernet');
+    expect(mock.read).toHaveBeenCalledWith({ path: player.path, connectionId: 'player-login' });
+    await click('Контроллер 1, порт 1, карта 1');
+    await click('Новый замер (1)');
+    render({ ...player, taurus: { ...taurus, ethernetConnectionId: 'new-login' } });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(mock.start).not.toHaveBeenCalled();
+  });
+
   it('keeps the dialog open as the device reports progress and cancels on tab exit', async () => {
     const abort = vi.fn();
     mock.read.mockReturnValueOnce({ unwrap: () => new Promise(() => {}), abort });

@@ -55,6 +55,7 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarCardPortSelection: '5.8.1',
   novastarSaveAppliedCards: '5.8.1',
   novastarCardBackup: '5.8.1',
+  // Same endpoints and first release for Classic controllers and authenticated Taurus players.
   novastarEthernetDiagnostics: '5.8.1',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',

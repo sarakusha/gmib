@@ -36,15 +36,15 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
   const [startTelemetry, request] = useStartTelemetryMutation();
   const [cancelTelemetry] = useCancelTelemetryMutation();
   const isBusy = !device || device.isBusy;
-  const { path, screens = [], configurationId, cardProgress } = device ?? {};
+  const { path, screens = [], cardProgress, taurus } = device ?? {};
+  const configurationId = taurus ? taurus.ethernetConnectionId : device?.configurationId;
   const locations = screens.map(({ info }) => info && getScreenLocation(info));
   const isTaurus = Boolean(device?.taurus);
   const ready = device?.taurus?.authenticated !== false;
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const showEthernet =
     device?.connected &&
-    !isTaurus &&
-    screens.length > 0 &&
+    (taurus ? taurus.authenticated : screens.length > 0) &&
     supportsFeature('novastarEthernetDiagnostics', version, isRemoteSession);
 
   const { isLoading, telemetry: cabinets = [] } =
