@@ -11,6 +11,7 @@ export type FeatureName =
   | 'novastarTopologyBackup'
   | 'novastarCardProgress'
   | 'novastarCardPortSelection'
+  | 'novastarSaveAppliedCards'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
   | 'playerEngine'
@@ -50,6 +51,7 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarTopologyBackup: '5.8.1',
   novastarCardProgress: '5.8.1',
   novastarCardPortSelection: '5.8.1',
+  novastarSaveAppliedCards: '5.8.1',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
   playerEngine: '4.11.0',

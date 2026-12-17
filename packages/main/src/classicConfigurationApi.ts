@@ -7,6 +7,7 @@ import {
   applyClassicReceivingCard,
   inspectClassicReceivingCard,
   RcfgxCompatibilityError,
+  saveAppliedClassicCards,
 } from './classicReceivingCard';
 import {
   applyClassicTopology,
@@ -65,6 +66,7 @@ api.post('/:operation', async (req, res) => {
     confirmEmbeddedFlash,
     expectedRevision,
     compatibilityConfirmation,
+    saveToken,
   } = req.body ?? {};
   const { operation } = req.params;
   if (typeof path !== 'string' || !path || typeof connectionId !== 'string' || !connectionId) {
@@ -104,6 +106,10 @@ api.post('/:operation', async (req, res) => {
             const { bytes, filename } = decodeFile(file);
             return inspectClassicReceivingCard(bytes, filename);
           }
+          case 'save-card':
+            if (typeof saveToken !== 'string' || !saveToken)
+              throw new TypeError('Сначала примените RCFGX');
+            return saveAppliedClassicCards(controller, saveToken, assertCurrent, onProgress);
           case 'apply-card': {
             if (
               !Number.isSafeInteger(cabinetIndex) ||

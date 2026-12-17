@@ -39,6 +39,7 @@ import {
   useInspectClassicCardMutation,
   useInspectClassicTopologyMutation,
   useRestoreClassicTopologyMutation,
+  useSaveClassicCardMutation,
 } from '../api/classicConfiguration';
 import { useSelector } from '../store';
 import { selectSessionVersion } from '../store/selectors';
@@ -155,12 +156,13 @@ const FilePicker: React.FC<{
   );
 };
 
-type Confirmation = 'topology' | 'restore' | 'card';
+type Confirmation = 'topology' | 'restore' | 'card' | 'save';
 type FileKind = 'topology' | 'card';
 const confirmationTitles = {
   topology: 'Записать топологию SCR?',
   restore: 'Восстановить исходную схему?',
   card: 'Применить конфигурацию приёмных карт?',
+  save: 'Сохранить применённые параметры во флеш-память?',
 };
 
 const operationTitles = {
@@ -170,6 +172,7 @@ const operationTitles = {
   topology: 'Запись топологии SCR',
   restore: 'Восстановление топологии',
   card: 'Запись параметров приёмных карт',
+  save: 'Проверка и сохранение параметров',
 };
 
 const phaseTitles = {
@@ -207,6 +210,8 @@ const ClassicConfigurationTab: React.FC<{
   const [restoreTopology] = useRestoreClassicTopologyMutation();
   const [inspectCard] = useInspectClassicCardMutation();
   const [applyCard] = useApplyClassicCardMutation();
+  const [saveCard] = useSaveClassicCardMutation();
+  const [pendingSave, setPendingSave] = useState<{ token: string; targets: string }>();
   const [topology, setTopology] = useState<{
     file: ClassicConfigurationFile;
     inspection: ClassicTopologyInspection;
@@ -223,7 +228,7 @@ const ClassicConfigurationTab: React.FC<{
   const [persist, setPersist] = useState(false);
   const [reading, setReading] = useState<FileKind>();
   const [operation, setOperation] = useState<keyof typeof operationTitles>();
-  const cardProgress = operation === 'card' ? progress : undefined;
+  const cardProgress = operation === 'card' || operation === 'save' ? progress : undefined;
   const [error, setError] = useState<string>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [compatibility, setCompatibility] = useState<{
@@ -238,6 +243,10 @@ const ClassicConfigurationTab: React.FC<{
   const knownTargets = state?.current.targets ?? [];
   const selectedKeys = new Set(selectedTargets);
   const targets = knownTargets.filter(target => selectedKeys.has(targetKey(target)));
+  const selection = targets.map(targetKey).join(',');
+  const showSave =
+    pendingSave?.targets === selection &&
+    supportsFeature('novastarSaveAppliedCards', version, isRemoteSession);
   const portGroups = Map.groupBy(knownTargets, target => `${target.sender}:${target.port}`);
   const selectByPort =
     portGroups.size > 1 && supportsFeature('novastarCardPortSelection', version, isRemoteSession);
@@ -275,6 +284,7 @@ const ClassicConfigurationTab: React.FC<{
     Boolean(state?.revision);
   const supportsBackup = supportsFeature('novastarTopologyBackup', version, isRemoteSession);
   const canConfirm = {
+    save: hasTopology && showSave,
     topology:
       writable &&
       !stalePreview &&
@@ -302,6 +312,7 @@ const ClassicConfigurationTab: React.FC<{
     if (!state?.current || isFetching) return;
     const currentTopology = state.revision ?? JSON.stringify(state.current);
     if (lastTopology.current && lastTopology.current !== currentTopology) {
+      setPendingSave(undefined);
       setSelectedTargets([]);
       setConfirmation(undefined);
     }
@@ -326,6 +337,7 @@ const ClassicConfigurationTab: React.FC<{
       setTopologyFilename(filename);
     } else {
       setCard(undefined);
+      setPendingSave(undefined);
       setCardFilename(filename);
       setCabinetIndex('');
       setSelectedTargets([]);
@@ -400,6 +412,7 @@ const ClassicConfigurationTab: React.FC<{
     setOperation(confirmation);
     try {
       if (confirmation === 'card' && card && cabinet && targets.length) {
+        setPendingSave(undefined);
         const result = await applyCard({
           ...address,
           file: card.file,
@@ -410,6 +423,14 @@ const ClassicConfigurationTab: React.FC<{
           ...(compatibility ? { compatibilityConfirmation: compatibility.confirmation } : {}),
         }).unwrap();
         if (request === generation.current) {
+          if (result.saveToken && card.inspection.format === 'rcfgx' && !persist)
+            setPendingSave({ token: result.saveToken, targets: selection });
+          enqueueSnackbar(result.message, { variant: 'success' });
+        }
+      } else if (confirmation === 'save' && pendingSave) {
+        const result = await saveCard({ ...address, saveToken: pendingSave.token }).unwrap();
+        if (request === generation.current) {
+          setPendingSave(undefined);
           enqueueSnackbar(result.message, { variant: 'success' });
         }
       } else if (confirmation === 'topology' && topology?.inspection.sourceRevision) {
@@ -467,6 +488,7 @@ const ClassicConfigurationTab: React.FC<{
     cardConfirmationText = 'Параметры будут сохранены во флеш-память выбранных карт.';
   }
   const confirmationText = {
+    save: `GMIB повторно сверит параметры всех выбранных карт (${targets.length}) с применённым RCFGX, затем сохранит их без повторной передачи файла.`,
     topology: 'Топология из SCR будет записана, сохранена и проверена на контроллере.',
     restore:
       'GMIB восстановит схему, сохранённую перед первой заменой. Параметры приёмных карт из RCFGX и NCP останутся без изменений.',
@@ -739,7 +761,21 @@ const ClassicConfigurationTab: React.FC<{
               />
             )}
             {!unsupportedNcp && (
-              <Box sx={{ alignSelf: 'flex-end' }}>
+              <Stack
+                direction="row"
+                spacing={1}
+                useFlexGap
+                sx={{ alignSelf: 'flex-end', flexWrap: 'wrap' }}
+              >
+                {showSave && (
+                  <Button
+                    disabled={busy || !canConfirm.save}
+                    onClick={() => setConfirmation('save')}
+                    startIcon={<SaveAsIcon />}
+                  >
+                    Сохранить применённые параметры
+                  </Button>
+                )}
                 <Button
                   variant="contained"
                   disabled={busy || !canConfirm.card}
@@ -750,7 +786,7 @@ const ClassicConfigurationTab: React.FC<{
                 >
                   Применить к картам
                 </Button>
-              </Box>
+              </Stack>
             )}
           </>
         )}

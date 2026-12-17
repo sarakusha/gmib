@@ -30,6 +30,7 @@ export interface ClassicCardInspection {
 
 export interface ClassicCardApplyResult {
   message: string;
+  saveToken?: string;
 }
 
 export type ClassicCardProgress = {

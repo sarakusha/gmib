@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import AddressMapping from '@novastar/native/AddressMapping';
@@ -260,6 +260,105 @@ export class RcfgxCompatibilityError extends Error {
 
 const chipName = (type: ChipTypeEnum) => ChipTypeEnum[type]?.replace(/^Chip_/, '') ?? type;
 
+const pendingSaves = new WeakMap<
+  ClassicCardController,
+  {
+    token: string;
+    revision: string;
+    selected: ClassicCardTarget[];
+    config: ReceivingCardConfig;
+  }
+>();
+
+function progressReporter(total: number, onProgress?: (progress: ClassicCardProgress) => void) {
+  return (phase: ClassicCardProgress['phase'], index: number, fraction = 0) => {
+    onProgress?.({
+      phase,
+      card: index + 1,
+      total,
+      percent: Math.floor(((index + fraction) * 100) / total),
+    });
+  };
+}
+
+async function verifyApplied(
+  controller: ClassicCardController,
+  target: ClassicCardTarget,
+  config: ReceivingCardConfig,
+) {
+  const verification = await controller.verifyReceivingCardConfig(target, config);
+  if (verification.status === 'mismatch') {
+    const field = verification.comparisons.find(item => item.status === 'mismatch')?.field;
+    throw new Error(
+      field ? `значение ${field} отличается от файла` : 'параметры отличаются от файла',
+    );
+  }
+  if (
+    !verification.comparisons.length ||
+    verification.skipped.some(item => item.reason === 'read-failed')
+  )
+    throw new Error('не удалось прочитать параметры для проверки');
+  return verification.status === 'incomplete';
+}
+
+async function saveSelected(
+  controller: ClassicCardController,
+  selected: ClassicCardTarget[],
+  assertCurrent: () => void,
+  report: ReturnType<typeof progressReporter>,
+) {
+  let saved = 0;
+  for (const target of selected) {
+    try {
+      assertCurrent();
+      report('save', saved);
+      await controller.persistReceivingCardConfig(target);
+      report('save', saved, 1);
+      saved += 1;
+      assertCurrent();
+    } catch (error) {
+      throw new Error(
+        `Сохранение карты ${targetLabel(target)}: ${describeError(error)}. Запись параметров завершена на всех картах. Сохранено во флеш-память: ${saved} из ${selected.length}.`,
+        { cause: error },
+      );
+    }
+  }
+}
+
+export async function saveAppliedClassicCards(
+  controller: ClassicCardController,
+  token: string,
+  assertCurrent: () => void,
+  onProgress?: (progress: ClassicCardProgress) => void,
+): Promise<ClassicCardApplyResult> {
+  const pending = pendingSaves.get(controller);
+  if (!pending || pending.token !== token)
+    throw new Error('Параметры для сохранения устарели. Примените RCFGX заново.');
+  const { selected, config, revision } = pending;
+  const report = progressReporter(selected.length, onProgress);
+  assertCurrent();
+  if ((await readClassicTopology(controller)).revision !== revision)
+    throw new Error('Топология изменилась. Проверьте карты и примените RCFGX заново.');
+  for (const [index, target] of selected.entries()) {
+    assertCurrent();
+    report('check', index);
+    try {
+      await checkRcfgxSupport(controller, target);
+      assertCurrent();
+      await verifyApplied(controller, target, config);
+    } catch (error) {
+      throw new Error(
+        `Карта ${targetLabel(target)} — ${describeError(error)}. Ничего не сохранено.`,
+        { cause: error },
+      );
+    }
+  }
+  assertCurrent();
+  pendingSaves.delete(controller);
+  await saveSelected(controller, selected, assertCurrent, report);
+  return { message: `Команда сохранения подтверждена на всех картах (${selected.length}).` };
+}
+
 export async function applyClassicReceivingCard(
   controller: ClassicCardController,
   bytes: Buffer,
@@ -280,15 +379,7 @@ export async function applyClassicReceivingCard(
   } = {},
 ): Promise<ClassicCardApplyResult> {
   const selected = validateTargets(targets);
-  const report = (phase: ClassicCardProgress['phase'], index: number, fraction = 0) => {
-    const total = selected.length;
-    onProgress?.({
-      phase,
-      card: index + 1,
-      total,
-      percent: Math.floor(((index + fraction) * 100) / total),
-    });
-  };
+  const report = progressReporter(selected.length, onProgress);
   const file = await parseCardFile(bytes, filename);
   if (!Number.isInteger(cabinetIndex) || cabinetIndex < 0)
     throw new RangeError('Недопустимый индекс конфигурации кабинета');
@@ -308,7 +399,7 @@ export async function applyClassicReceivingCard(
   }
 
   assertCurrent();
-  const { current } = await readClassicTopology(controller);
+  const { current, revision } = await readClassicTopology(controller);
   assertCurrent();
   const available = new Set(current.targets.map(targetKey));
   for (const target of selected) {
@@ -372,6 +463,7 @@ export async function applyClassicReceivingCard(
       throw new RcfgxCompatibilityError(warnings, confirmation);
   }
 
+  pendingSaves.delete(controller);
   let completed = 0;
   let incomplete = 0;
   for (const target of selected) {
@@ -382,22 +474,7 @@ export async function applyClassicReceivingCard(
       if ('config' in configuration) {
         await controller.applyReceivingCardConfig(target, configuration.config);
         assertCurrent();
-        const verification = await controller.verifyReceivingCardConfig(
-          target,
-          configuration.config,
-        );
-        if (verification.status === 'mismatch') {
-          const field = verification.comparisons.find(item => item.status === 'mismatch')?.field;
-          throw new Error(
-            field ? `значение ${field} отличается от файла` : 'параметры отличаются от файла',
-          );
-        }
-        if (
-          !verification.comparisons.length ||
-          verification.skipped.some(item => item.reason === 'read-failed')
-        )
-          throw new Error('не удалось прочитать параметры для проверки');
-        if (verification.status === 'incomplete') incomplete += 1;
+        if (await verifyApplied(controller, target, configuration.config)) incomplete += 1;
       } else {
         await controller.sendClassicNcp(configuration.cabinet, target, {
           onProgress: progress => {
@@ -419,23 +496,16 @@ export async function applyClassicReceivingCard(
     }
   }
 
-  if (persist) {
-    let saved = 0;
-    for (const target of selected) {
-      try {
-        assertCurrent();
-        report('save', saved);
-        await controller.persistReceivingCardConfig(target);
-        report('save', saved, 1);
-        saved += 1;
-        assertCurrent();
-      } catch (error) {
-        throw new Error(
-          `Сохранение карты ${targetLabel(target)}: ${describeError(error)}. Запись параметров завершена на всех картах. Сохранено во флеш-память: ${saved} из ${selected.length}.`,
-          { cause: error },
-        );
-      }
-    }
+  let saveToken: string | undefined;
+  if (persist) await saveSelected(controller, selected, assertCurrent, report);
+  else if ('config' in configuration && revision) {
+    saveToken = randomUUID();
+    pendingSaves.set(controller, {
+      token: saveToken,
+      revision,
+      selected,
+      config: configuration.config,
+    });
   }
 
   const verification = incomplete
@@ -443,6 +513,7 @@ export async function applyClassicReceivingCard(
     : '';
   const saving = persist ? ' Карты подтвердили сохранение во флеш-память.' : '';
   return {
+    saveToken,
     message: `Параметры переданы на выбранные карты (${completed}).${verification}${saving}`,
   };
 }

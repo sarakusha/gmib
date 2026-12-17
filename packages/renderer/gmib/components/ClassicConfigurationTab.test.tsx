@@ -19,6 +19,7 @@ const mock = vi.hoisted(() => ({
   restore: vi.fn(),
   inspectCard: vi.fn(),
   applyCard: vi.fn(),
+  saveCard: vi.fn(),
   enqueueSnackbar: vi.fn(),
 }));
 
@@ -31,6 +32,7 @@ vi.mock('../api/classicConfiguration', () => ({
   useRestoreClassicTopologyMutation: () => [mock.restore],
   useInspectClassicCardMutation: () => [mock.inspectCard],
   useApplyClassicCardMutation: () => [mock.applyCard],
+  useSaveClassicCardMutation: () => [mock.saveCard],
 }));
 
 vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector() }));
@@ -541,6 +543,27 @@ describe('NovaStar Classic configuration', () => {
       expect(mock.applyCard).not.toHaveBeenCalled();
     },
   );
+
+  it('saves the verified RAM configuration with a separate confirmation without sending the file again', async () => {
+    mock.applyCard.mockReturnValue(unwrap({ message: 'OK', saveToken: 'pending' }));
+    mock.saveCard.mockReturnValue(unwrap({ message: 'OK' }));
+    render();
+    await click('Конфигурация');
+    await choose('.rcfgx,.ncp', 'panel.rcfgx');
+    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    act(() => checkbox.click());
+    await click('Применить к картам');
+    await click('Подтвердить');
+    act(() => checkbox.click());
+    expect(buttons('Сохранить применённые параметры')).toHaveLength(0);
+    act(() => checkbox.click());
+    await click('Сохранить применённые параметры');
+    expect(mock.saveCard).not.toHaveBeenCalled();
+    await click('Подтвердить');
+    expect(mock.saveCard).toHaveBeenCalledWith({ ...address, saveToken: 'pending' });
+    expect(mock.applyCard).toHaveBeenCalledOnce();
+    expect(buttons('Сохранить применённые параметры')).toHaveLength(0);
+  });
 
   it('shows the progress of the active transfer until all cards finish', async () => {
     let finish!: () => void;

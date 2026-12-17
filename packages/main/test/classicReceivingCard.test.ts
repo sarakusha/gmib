@@ -7,6 +7,7 @@ import {
   applyClassicReceivingCard,
   inspectClassicReceivingCard,
   RcfgxCompatibilityError,
+  saveAppliedClassicCards,
 } from '../src/classicReceivingCard';
 
 const mocks = vi.hoisted(() => ({
@@ -70,6 +71,13 @@ function fixture() {
   };
   return {
     ...hardware,
+    save: (token: string) =>
+      saveAppliedClassicCards(
+        hardware as unknown as Parameters<typeof saveAppliedClassicCards>[0],
+        token,
+        () => {},
+        hardware.onProgress,
+      ),
     apply: (
       filename: string,
       index = 0,
@@ -101,7 +109,10 @@ beforeEach(() => {
   mocks.decodeNcp.mockResolvedValue({ cabinets: [cabinet] });
   mocks.decodeRcfgx.mockReturnValue(rccb);
   mocks.getParameters.mockReturnValue([parameter]);
-  mocks.readTopology.mockResolvedValue({ current: { targets: [first, second], screens: [] } });
+  mocks.readTopology.mockResolvedValue({
+    revision: 'initial',
+    current: { targets: [first, second], screens: [] },
+  });
 });
 
 describe('classic receiving card configuration', () => {
@@ -453,6 +464,35 @@ describe('classic receiving card configuration', () => {
       conflict.confirmation,
     );
     expect(controller.applyReceivingCardConfig).toHaveBeenCalledOnce();
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('rechecks all applied cards before deferred flash storage and never retransmits the configuration', async () => {
+    const controller = fixture();
+    const { saveToken } = await controller.apply('test.rcfgx');
+    expect(saveToken).toBeTruthy();
+    expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
+    controller.verifyReceivingCardConfig.mockClear();
+    await controller.save(saveToken!);
+    expect(controller.verifyReceivingCardConfig.mock.invocationCallOrder[1]).toBeLessThan(
+      controller.persistReceivingCardConfig.mock.invocationCallOrder[0],
+    );
+    expect(controller.applyReceivingCardConfig).toHaveBeenCalledTimes(2);
+    await expect(controller.save(saveToken!)).rejects.toThrow(/устарели/);
+    expect(controller.persistReceivingCardConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses deferred saving after another write, changed layout or a mismatch on the last card', async () => {
+    const controller = fixture();
+    const old = await controller.apply('test.rcfgx');
+    const { saveToken } = await controller.apply('test.rcfgx');
+    await expect(controller.save(old.saveToken!)).rejects.toThrow(/устарели/);
+    mocks.readTopology.mockResolvedValueOnce({ revision: 'changed' });
+    await expect(controller.save(saveToken!)).rejects.toThrow(/Топология изменилась/);
+    controller.verifyReceivingCardConfig
+      .mockResolvedValueOnce(matched)
+      .mockResolvedValueOnce({ ...matched, status: 'mismatch' });
+    await expect(controller.save(saveToken!)).rejects.toThrow(/2\/2\/3.*Ничего не сохранено/);
     expect(controller.persistReceivingCardConfig).not.toHaveBeenCalled();
   });
 

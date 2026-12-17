@@ -62,6 +62,13 @@ function request<Result>(operation: string) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
     }
     if (
+      operation === 'save-card' &&
+      !supportsFeature('novastarSaveAppliedCards', version, isRemoteSession)
+    )
+      return {
+        error: { status: 404, data: 'Отдельное сохранение RCFGX недоступно на этом хосте' },
+      };
+    if (
       (operation === 'apply-topology' || operation === 'restore-topology') &&
       !supportsFeature('novastarTopologyRevision', version, isRemoteSession)
     ) {
@@ -137,6 +144,12 @@ const classicApi = novastarApi
       applyClassicCard: build.mutation<ClassicCardApplyResult, ApplyCard>({
         queryFn: request<ClassicCardApplyResult>('apply-card'),
       }),
+      saveClassicCard: build.mutation<
+        ClassicCardApplyResult,
+        ClassicConfigurationDevice & { saveToken: string }
+      >({
+        queryFn: request<ClassicCardApplyResult>('save-card'),
+      }),
     }),
   });
 
@@ -148,6 +161,7 @@ export const {
   useRestoreClassicTopologyMutation,
   useInspectClassicCardMutation,
   useApplyClassicCardMutation,
+  useSaveClassicCardMutation,
 } = classicApi;
 
 export default classicApi;
