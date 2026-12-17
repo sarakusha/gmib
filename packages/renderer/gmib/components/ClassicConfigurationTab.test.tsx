@@ -379,6 +379,46 @@ describe('NovaStar Classic configuration', () => {
     expect(buttons('Восстановить')).toHaveLength(0);
   });
 
+  it.each([
+    ['5.8.0', true, false],
+    ['5.8.1', true, true],
+    ['5.9.0', true, true],
+    ['5.8.0', false, true],
+  ])(
+    'shows moved, added and removed cabinets for host %s, remote %s',
+    async (version, remote, visible) => {
+      mock.remote = remote;
+      mock.sessionVersion = version;
+      const region = { ...target, x: 0, y: 0, width: 40, height: 40 };
+      const before = [region, { ...region, x: 40, port: 0 }];
+      const after = [
+        { ...region, x: 40 },
+        { ...region, port: 3 },
+      ];
+      const layout = (cabinets: typeof before) => ({
+        targets: [target],
+        screens: [{ width: 80, height: 40, cards: 2, ports: [0, 1], cabinets }],
+      });
+      mock.query.mockReturnValue({ currentData: { ...state, current: layout(before) } });
+      mock.inspectTopology.mockReturnValue(
+        unwrap({ target: layout(after), warnings: [], sourceRevision: state.revision }),
+      );
+      render();
+      await click('Конфигурация');
+      await choose('.scr', 'display.scr');
+      expect(container.querySelectorAll('svg[role="img"]')).toHaveLength(visible ? 2 : 0);
+      if (visible) {
+        expect(container.querySelector('summary')?.textContent).toContain('(3)');
+        expect(container.querySelector('details')?.textContent).toContain(
+          '(0, 0) · 40×40 → (40, 0) · 40×40',
+        );
+        expect(container.textContent).toContain('порт 1, карта 3 — удалена');
+        expect(container.textContent).toContain('порт 4, карта 3 — добавлена');
+        expect(container.querySelectorAll('rect[stroke="#ffb300"]')).toHaveLength(4);
+      }
+    },
+  );
+
   it('distinguishes identical screen sizes with different offsets in the SCR preview', async () => {
     const [screen] = state.current.screens;
     const current = {

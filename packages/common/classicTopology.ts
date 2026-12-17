@@ -2,12 +2,21 @@ import type { ClassicCardTarget } from './classicReceivingCard';
 
 export type ClassicTopologyTarget = ClassicCardTarget;
 
+export type ClassicCabinet = ClassicTopologyTarget & {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  input?: number;
+};
+
 export type ClassicTopologySummary = {
   screens: {
     width: number;
     height: number;
     offset?: { x: number; y: number };
     cards: number;
+    cabinets?: ClassicCabinet[];
     ports: number[];
   }[];
   targets: ClassicTopologyTarget[];

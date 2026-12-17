@@ -44,6 +44,7 @@ import { selectSessionVersion } from '../store/selectors';
 import { supportsFeature } from '/@common/capabilities';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
+import ClassicTopologyPreview from './ClassicTopologyPreview';
 import FilenameEllipsis from './FilenameEllipsis';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
@@ -86,32 +87,34 @@ const TopologyTable: React.FC<{ title: string; topology: ClassicTopologySummary 
   <Box>
     <Typography variant="subtitle1">{title}</Typography>
     {topology.screens.length ? (
-      <Table size="small" aria-label={title}>
-        <TableHead>
-          <TableRow>
-            <TableCell>Экран</TableCell>
-            <TableCell>Размер</TableCell>
-            <TableCell>Смещение</TableCell>
-            <TableCell>Порты</TableCell>
-            <TableCell>Карты</TableCell>
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {topology.screens.map((screen, index) => (
-            <TableRow key={index}>
-              <TableCell>{index + 1}</TableCell>
-              <TableCell>
-                {screen.width}×{screen.height}
-              </TableCell>
-              <TableCell>
-                {screen.offset ? `${screen.offset.x}, ${screen.offset.y}` : '—'}
-              </TableCell>
-              <TableCell>{screen.ports.map(port => port + 1).join(', ') || '—'}</TableCell>
-              <TableCell>{screen.cards}</TableCell>
+      <Box sx={{ overflowX: 'auto' }}>
+        <Table size="small" aria-label={title}>
+          <TableHead>
+            <TableRow>
+              <TableCell>Экран</TableCell>
+              <TableCell>Размер</TableCell>
+              <TableCell>Смещение</TableCell>
+              <TableCell>Порты</TableCell>
+              <TableCell>Карты</TableCell>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+          </TableHead>
+          <TableBody>
+            {topology.screens.map((screen, index) => (
+              <TableRow key={index}>
+                <TableCell>{index + 1}</TableCell>
+                <TableCell>
+                  {screen.width}×{screen.height}
+                </TableCell>
+                <TableCell>
+                  {screen.offset ? `${screen.offset.x}, ${screen.offset.y}` : '—'}
+                </TableCell>
+                <TableCell>{screen.ports.map(port => port + 1).join(', ') || '—'}</TableCell>
+                <TableCell>{screen.cards}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Box>
     ) : (
       <Typography color="text.secondary">Нет настроенных экранов.</Typography>
     )}
@@ -466,6 +469,15 @@ const ClassicConfigurationTab: React.FC<{
         {topology && (
           <>
             <TopologyTable title="Топология из SCR" topology={topology.inspection.target} />
+            {state &&
+              !stalePreview &&
+              !queryError &&
+              supportsFeature('novastarCabinetLayout', version, isRemoteSession) && (
+                <ClassicTopologyPreview
+                  current={state.current}
+                  target={topology.inspection.target}
+                />
+              )}
             {stalePreview && !isFetching && !queryError ? (
               <Alert
                 severity="warning"

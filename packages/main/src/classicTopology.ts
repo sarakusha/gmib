@@ -29,6 +29,7 @@ import {
 import localConfig from './localConfig';
 
 import type {
+  ClassicCabinet,
   ClassicTopologyInspection,
   ClassicTopologyState,
   ClassicTopologySummary,
@@ -40,18 +41,10 @@ type TopologyController = ScreenConfigurator & {
   readTopologyVirtualMap?(sender: number): Promise<number | undefined>;
 };
 
-type Cabinet = ClassicTopologyTarget & {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  input?: number;
-};
-
 const addressOrder = (left: ClassicTopologyTarget, right: ClassicTopologyTarget) =>
   left.sender - right.sender || left.port - right.port || left.receivingCard - right.receivingCard;
 
-function cabinets(screen: LEDDisplayInfo): Cabinet[] {
+function cabinets(screen: LEDDisplayInfo): ClassicCabinet[] {
   if (isSimpleScreen(screen)) {
     const { PixelColsInScanBd: width, PixelRowsInScanBd: height } = screen;
     return screen.PortScanBdInfoList.flatMap(port => {
@@ -64,7 +57,7 @@ function cabinets(screen: LEDDisplayInfo): Cabinet[] {
       }
       const pattern = port.ConnectType ?? 0;
       const horizontal = isHorizontalConnection(pattern);
-      const cards: Cabinet[] = [];
+      const cards: ClassicCabinet[] = [];
       for (let row = 0; row < rows; row += 1) {
         for (let column = 0; column < columns; column += 1) {
           const xIndex = isLeftConnection(pattern) ? column : columns - 1 - column;
@@ -155,6 +148,7 @@ function summarize(screens: readonly LEDDisplayInfo[]): ClassicTopologySummary {
       width: cards ? right - left : 0,
       height: cards ? bottom - top : 0,
       cards,
+      cabinets: screen.cabinets,
       ports: [...ports].sort((a, b) => a - b),
     };
   });

@@ -312,8 +312,14 @@ describe('classic SCR topology', () => {
     ] as ScrConfig['screens'];
     const { controller } = setup({ ...original, screens });
     const result = await readClassicTopology(controller);
-    expect(result.current.screens).toEqual([
+    expect(result.current.screens).toMatchObject([
       { width: 64, height: 32, cards: 4, ports: [3], offset: { x: 40, y: 80 } },
+    ]);
+    expect(result.current.screens[0].cabinets).toMatchObject([
+      { receivingCard: 0, x: 40, y: 80 },
+      { receivingCard: 1, x: 72, y: 80 },
+      { receivingCard: 2, x: 72, y: 96 },
+      { receivingCard: 3, x: 40, y: 96 },
     ]);
     expect(result.current.targets).toEqual(
       [0, 1, 2, 3].map(receivingCard => ({
@@ -356,7 +362,9 @@ describe('classic SCR topology', () => {
     if (!isStandardScreen(screen)) throw new Error('Expected standard screen');
     const [a, b] = screen.ScannerRegionList;
     [a.Y, b.Y] = [b.Y, a.Y];
-    expect((await readClassicTopology(controller)).current).toEqual(state.current);
+    const updated = (await readClassicTopology(controller)).current;
+    expect(updated.targets).toEqual(state.current.targets);
+    expect(updated.screens[0].cabinets).not.toEqual(state.current.screens[0].cabinets);
     await expect(
       applyClassicTopology(controller, fixture, 'file.scr', state.revision!),
     ).rejects.toThrow(ClassicTopologyChangedError);
