@@ -38,6 +38,7 @@ import type {
   ClassicCardTarget,
 } from '/@common/classicReceivingCard';
 import type { ClassicTopologyState } from '/@common/classicTopology';
+import type { TaurusLayout } from './taurusLayout';
 
 import {
   assertSameScrLayout,
@@ -88,8 +89,8 @@ type ParsedCardFile =
     }
   | { format: 'ncp'; cabinets: NcpCabinetConfig[] };
 
-type ClassicCardController = ScreenConfigurator & {
-  sendClassicNcp(
+export type ClassicCardController = ScreenConfigurator & {
+  sendClassicNcp?(
     cabinet: NcpCabinetConfig,
     target: ClassicCardTarget,
     options?: NcpSendOptions,
@@ -305,7 +306,7 @@ export class RcfgxCompatibilityError extends Error {
 const chipName = (type: ChipTypeEnum) => ChipTypeEnum[type]?.replace(/^Chip_/, '') ?? type;
 
 const pendingSaves = new WeakMap<
-  ClassicCardController,
+  object,
   {
     token: string;
     revision: string;
@@ -405,8 +406,12 @@ export async function exportClassicCardBackup(
   expectedRevision: string,
   assertCurrent: () => void,
   onProgress?: (progress: ClassicCardProgress) => void,
+  taurus?: TaurusLayout,
 ): Promise<ClassicConfigurationExport> {
-  const { config: screen, targets } = await readClassicSnapshot(controller, expectedRevision);
+  taurus?.check(expectedRevision);
+  const { config: screen, targets } = taurus
+    ? { config: taurus.scr(), targets: taurus.state.current.targets }
+    : await readClassicSnapshot(controller, expectedRevision);
   if (!targets.length) throw new Error('В текущей схеме нет приёмных карт');
   const selected = validateTargets(targets);
   const report = progressReporter(selected.length, onProgress);
@@ -457,8 +462,9 @@ export async function exportClassicCardBackup(
     report('read', index, 1);
   }
   assertCurrent();
-  // Reading all cards over USB can take minutes. Verify the same physical layout again.
-  await readClassicSnapshot(controller, expectedRevision);
+  // A full backup can take minutes. Verify the same physical layout again.
+  if (taurus) await taurus.recheck();
+  else await readClassicSnapshot(controller, expectedRevision);
   assertCurrent();
   const bytes = encodeOscfg({ screen, receivingCards: [...groups.values()], readFailures: [] });
   if (bytes.length > MAX_CLASSIC_FILE_BYTES)
@@ -528,14 +534,16 @@ export async function saveAppliedClassicCards(
   token: string,
   assertCurrent: () => void,
   onProgress?: (progress: ClassicCardProgress) => void,
+  taurus?: TaurusLayout,
 ): Promise<ClassicCardApplyResult> {
-  const pending = pendingSaves.get(controller);
+  const owner = taurus?.owner ?? controller;
+  const pending = pendingSaves.get(owner);
   if (!pending || pending.token !== token)
     throw new Error('Параметры для сохранения устарели. Примените RCFGX заново.');
   const { selected, config, revision } = pending;
   const report = progressReporter(selected.length, onProgress);
   assertCurrent();
-  if ((await readClassicTopology(controller)).revision !== revision)
+  if ((taurus?.state ?? (await readClassicTopology(controller))).revision !== revision)
     throw new Error('Топология изменилась. Проверьте карты и примените RCFGX заново.');
   for (const [index, target] of selected.entries()) {
     assertCurrent();
@@ -552,7 +560,8 @@ export async function saveAppliedClassicCards(
     }
   }
   assertCurrent();
-  pendingSaves.delete(controller);
+  if (taurus) await taurus.recheck();
+  pendingSaves.delete(owner);
   await saveSelected(controller, selected, assertCurrent, report);
   return { message: `Команда сохранения подтверждена на всех картах (${selected.length}).` };
 }
@@ -569,10 +578,12 @@ export async function applyClassicReceivingCard(
     confirmEmbeddedFlash = false,
     compatibilityConfirmation,
     onProgress,
+    taurus,
   }: {
     assertCurrent?: () => void;
     confirmEmbeddedFlash?: boolean;
     compatibilityConfirmation?: string;
+    taurus?: TaurusLayout;
     onProgress?: (progress: ClassicCardProgress) => void;
   } = {},
 ): Promise<ClassicCardApplyResult> {
@@ -594,6 +605,8 @@ export async function applyClassicReceivingCard(
     rcfgxParameters(profile.config);
     configuration = { config: profile.config };
   } else {
+    if (taurus || !controller.sendClassicNcp)
+      throw new TypeError('Для NCP используйте команду записи Taurus');
     const cabinet = file.cabinets[cabinetIndex];
     if (!cabinet) throw new RangeError('Конфигурация кабинета не найдена');
     if (persist) throw new TypeError('Сохранение во флеш-память доступно для RCFGX');
@@ -604,7 +617,7 @@ export async function applyClassicReceivingCard(
   }
 
   assertCurrent();
-  const { current, revision } = await readClassicTopology(controller);
+  const { current, revision } = taurus?.state ?? (await readClassicTopology(controller));
   assertCurrent();
   const available = new Set(current.targets.map(targetKey));
   for (const target of selected) {
@@ -675,7 +688,9 @@ export async function applyClassicReceivingCard(
       throw new RcfgxCompatibilityError(warnings, confirmation);
   }
 
-  pendingSaves.delete(controller);
+  if (taurus) await taurus.recheck();
+  const owner = taurus?.owner ?? controller;
+  pendingSaves.delete(owner);
   let completed = 0;
   let incomplete = 0;
   for (const target of selected) {
@@ -688,6 +703,7 @@ export async function applyClassicReceivingCard(
         assertCurrent();
         if (await verifyApplied(controller, target, configuration.config)) incomplete += 1;
       } else {
+        if (!controller.sendClassicNcp) throw new Error('Запись NCP недоступна');
         await controller.sendClassicNcp(configuration.cabinet, target, {
           onProgress: progress => {
             writtenBytes = progress.completedBytes;
@@ -712,7 +728,7 @@ export async function applyClassicReceivingCard(
   if (persist) await saveSelected(controller, selected, assertCurrent, report);
   else if ('config' in configuration && revision) {
     saveToken = randomUUID();
-    pendingSaves.set(controller, {
+    pendingSaves.set(owner, {
       token: saveToken,
       revision,
       selected,

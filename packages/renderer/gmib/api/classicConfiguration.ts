@@ -1,4 +1,5 @@
 import { supportsFeature } from '/@common/capabilities';
+import { isTaurusPath } from '/@common/novastar';
 import {
   type ClassicConfigurationDevice,
   type ClassicConfigurationExport,
@@ -21,6 +22,7 @@ import novastarApi from './novastar';
 type WithFile = ClassicConfigurationDevice & { file: ClassicConfigurationFile };
 type TopologyWrite = ClassicConfigurationDevice & { expectedRevision: string };
 type ApplyCard = WithFile & {
+  expectedRevision?: string;
   cabinetIndex: number;
   targets: ClassicCardTarget[];
   persist: boolean;
@@ -60,7 +62,17 @@ function request<Result>(operation: string) {
     extra: Parameters<typeof baseQuery>[2],
   ) => {
     const version = (api.getState() as RootState).config?.version ?? remoteVersion;
-    if (!supportsFeature('novastarConfiguration', version, isRemoteSession)) {
+    const taurus =
+      isTaurusPath(body.path) &&
+      operation !== 'diagnose-ethernet' &&
+      operation !== 'start-ethernet';
+    if (
+      !supportsFeature(
+        taurus ? 'taurusConfiguration' : 'novastarConfiguration',
+        version,
+        isRemoteSession,
+      )
+    ) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
     }
     if (
@@ -112,7 +124,7 @@ function request<Result>(operation: string) {
       return { error: { status: 409, data: 'Проверка RCFGX требует GMIB 5.8.1 или новее.' } };
     const result = await baseQuery(
       {
-        url: `novastar/configuration/${operation}`,
+        url: `novastar/configuration/${taurus ? 'taurus/' : ''}${operation}`,
         method: 'POST',
         body,
         responseHandler: 'content-type',

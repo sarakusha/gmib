@@ -1,10 +1,14 @@
 import express from 'express';
 
+import type { ClassicCardProgress } from '/@common/classicReceivingCard';
+import type { TaurusLayout } from './taurusLayout';
+
 import { MAX_CLASSIC_BASE64_LENGTH, MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
 
 import master, { ScreenWriteTargetError } from './MasterBrowser';
 import {
   applyClassicReceivingCard,
+  type ClassicCardController,
   diagnoseClassicEthernet,
   exportClassicCardBackup,
   inspectClassicReceivingCard,
@@ -58,7 +62,7 @@ function decodeFile(file: unknown) {
 }
 
 const api = express.Router();
-api.post('/:operation', async (req, res) => {
+api.post(['/:operation', '/taurus/:operation'], async (req, res) => {
   const {
     path,
     connectionId,
@@ -73,12 +77,19 @@ api.post('/:operation', async (req, res) => {
     saveToken,
   } = req.body ?? {};
   const { operation } = req.params;
-  if (typeof path !== 'string' || !path || typeof connectionId !== 'string' || !connectionId) {
+  if (
+    typeof operation !== 'string' ||
+    typeof path !== 'string' ||
+    !path ||
+    typeof connectionId !== 'string' ||
+    !connectionId
+  ) {
     res.status(400).json({ message: 'Укажите подключённый контроллер' });
     return;
   }
   try {
-    if (operation === 'diagnose-ethernet' || operation === 'start-ethernet') {
+    const taurusRoute = req.path.startsWith('/taurus/');
+    if (!taurusRoute && (operation === 'diagnose-ethernet' || operation === 'start-ethernet')) {
       if (operation === 'start-ethernet' && (confirmReset !== true || !Array.isArray(targets)))
         throw new TypeError('Подтвердите сброс счётчиков выбранных карт');
       const result = await master.withEthernetDiagnostics<unknown>(
@@ -108,6 +119,103 @@ api.post('/:operation', async (req, res) => {
       res.json(result);
       return;
     }
+    const cards = async (
+      controller: ClassicCardController,
+      assertCurrent: () => void,
+      onProgress: (value: ClassicCardProgress) => void,
+      taurus?: TaurusLayout,
+    ) => {
+      switch (operation) {
+        case 'export-cards':
+          return exportClassicCardBackup(
+            controller,
+            requireRevision(expectedRevision),
+            assertCurrent,
+            onProgress,
+            taurus,
+          );
+        case 'inspect-card': {
+          const { bytes, filename } = decodeFile(file);
+          return inspectClassicReceivingCard(bytes, filename);
+        }
+        case 'save-card':
+          if (typeof saveToken !== 'string' || !saveToken)
+            throw new TypeError('Сначала примените RCFGX');
+          return saveAppliedClassicCards(controller, saveToken, assertCurrent, onProgress, taurus);
+        case 'apply-card': {
+          if (
+            !Number.isSafeInteger(cabinetIndex) ||
+            !Array.isArray(targets) ||
+            typeof persist !== 'boolean'
+          ) {
+            throw new TypeError(
+              'Укажите конфигурацию кабинета, принимающие карты и режим сохранения',
+            );
+          }
+          const { bytes, filename } = decodeFile(file);
+          return applyClassicReceivingCard(
+            controller,
+            bytes,
+            filename,
+            cabinetIndex,
+            targets,
+            persist,
+            {
+              assertCurrent,
+              onProgress,
+              taurus,
+              confirmEmbeddedFlash: confirmEmbeddedFlash === true,
+              compatibilityConfirmation:
+                typeof compatibilityConfirmation === 'string'
+                  ? compatibilityConfirmation
+                  : undefined,
+            },
+          );
+        }
+        default:
+          throw new ScreenWriteTargetError(404, 'Операция конфигурации не найдена');
+      }
+    };
+    if (taurusRoute) {
+      const result = await master.withTaurusConfiguration<unknown>(
+        path,
+        connectionId,
+        (layout, withCards) => {
+          switch (operation) {
+            case 'read':
+              return layout.state;
+            case 'export-topology':
+              return layout.exportTopology(requireRevision(expectedRevision));
+            case 'restore-topology':
+              return layout.restore(requireRevision(expectedRevision));
+            case 'inspect-topology':
+            case 'apply-topology': {
+              const { bytes, filename } = decodeFile(file);
+              return operation === 'inspect-topology'
+                ? layout.preview(bytes, filename)
+                : layout.apply(bytes, filename, requireRevision(expectedRevision));
+            }
+            case 'inspect-card': {
+              const { bytes, filename } = decodeFile(file);
+              if (!/\.(?:rcfgx|oscfg)$/i.test(filename))
+                throw new TypeError('Выберите RCFGX или OSCFG');
+              return inspectClassicReceivingCard(bytes, filename);
+            }
+            case 'apply-card':
+            case 'export-cards':
+            case 'save-card':
+              if (operation === 'apply-card') layout.check(requireRevision(expectedRevision));
+              return withCards((controller, assertCurrent, report) =>
+                cards(controller, assertCurrent, report, layout),
+              );
+            default:
+              throw new ScreenWriteTargetError(404, 'Операция конфигурации не найдена');
+          }
+        },
+      );
+      res.json(result);
+      return;
+    }
     const result = await master.withClassicConfiguration<unknown>(
       path,
       connectionId,
@@ -117,13 +225,6 @@ api.post('/:operation', async (req, res) => {
             return readClassicTopology(controller);
           case 'export-topology':
             return exportClassicTopology(controller, requireRevision(expectedRevision));
-          case 'export-cards':
-            return exportClassicCardBackup(
-              controller,
-              requireRevision(expectedRevision),
-              assertCurrent,
-              onProgress,
-            );
           case 'restore-topology':
             return restoreClassicTopology(
               controller,
@@ -143,45 +244,8 @@ api.post('/:operation', async (req, res) => {
                   assertCurrent,
                 );
           }
-          case 'inspect-card': {
-            const { bytes, filename } = decodeFile(file);
-            return inspectClassicReceivingCard(bytes, filename);
-          }
-          case 'save-card':
-            if (typeof saveToken !== 'string' || !saveToken)
-              throw new TypeError('Сначала примените RCFGX');
-            return saveAppliedClassicCards(controller, saveToken, assertCurrent, onProgress);
-          case 'apply-card': {
-            if (
-              !Number.isSafeInteger(cabinetIndex) ||
-              !Array.isArray(targets) ||
-              typeof persist !== 'boolean'
-            ) {
-              throw new TypeError(
-                'Укажите конфигурацию кабинета, принимающие карты и режим сохранения',
-              );
-            }
-            const { bytes, filename } = decodeFile(file);
-            return applyClassicReceivingCard(
-              controller,
-              bytes,
-              filename,
-              cabinetIndex,
-              targets,
-              persist,
-              {
-                assertCurrent,
-                onProgress,
-                confirmEmbeddedFlash: confirmEmbeddedFlash === true,
-                compatibilityConfirmation:
-                  typeof compatibilityConfirmation === 'string'
-                    ? compatibilityConfirmation
-                    : undefined,
-              },
-            );
-          }
           default:
-            throw new ScreenWriteTargetError(404, 'Операция конфигурации не найдена');
+            return cards(controller, assertCurrent, onProgress);
         }
       },
       ['apply-topology', 'restore-topology', 'apply-card'].includes(operation),

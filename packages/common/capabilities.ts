@@ -4,6 +4,7 @@ export type FeatureName =
   | 'charonFirmware'
   | 'novastarMapping'
   | 'taurusMapping'
+  | 'taurusConfiguration'
   | 'novastarConfiguration'
   | 'novastarNcpPreflight'
   | 'novastarTopologyRevision'
@@ -47,6 +48,7 @@ const minimumVersions: Record<FeatureName, string> = {
   charonFirmware: '5.8.0',
   novastarMapping: '5.8.0',
   taurusMapping: '5.8.1',
+  taurusConfiguration: '5.8.1',
   novastarConfiguration: '5.8.0',
   novastarNcpPreflight: '5.8.1',
   novastarTopologyRevision: '5.8.1',

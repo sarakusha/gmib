@@ -167,6 +167,52 @@ it('limits TCP connection time without timing out a connected controller operati
   expect(closed.destroy).not.toHaveBeenCalled();
 });
 
+it.each([
+  [undefined, true, 404],
+  ['5.8.0', false, 404],
+  ['5.8.1', true, 204],
+  ['5.9.0', true, 204],
+] as const)(
+  'gates Taurus configuration and mapping at the master version %s',
+  async (version, shouldForward, expected) => {
+    const { default: router } = await import('../src/proxyMiddleware');
+    const forwarded: string[] = [];
+    const host = express().use(router);
+    host.use('/api/novastar', (req, res) => {
+      forwarded.push(req.path);
+      // Without a version the remote endpoint itself may return 404.
+      res.sendStatus(version === undefined ? 404 : 204);
+    });
+    const server = host.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      browser.emit('up', {
+        ...service,
+        addresses: ['127.0.0.1'],
+        port,
+        txt: { ...service.txt, version },
+      });
+      const paths = [
+        '/configuration/taurus/read',
+        '/configuration/taurus/apply-card',
+        '/taurus/mapping',
+      ];
+      for (const path of paths) {
+        const result = await fetch(`http://127.0.0.1:${port}/novastar${path}`, {
+          method: path === '/taurus/mapping' ? 'PUT' : 'POST',
+          signal: AbortSignal.timeout(2500),
+        });
+        expect(result.status).toBe(expected);
+      }
+      expect(forwarded).toEqual(shouldForward ? paths : []);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  },
+);
+
 it.each([false, true])(
   'finishes a failed search when the master has already changed: %s',
   async changed => {

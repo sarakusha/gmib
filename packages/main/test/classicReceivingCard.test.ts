@@ -1,6 +1,8 @@
 import AddressMapping from '@novastar/native/AddressMapping';
 import { ChipTypeEnum } from '@novastar/native/ChipType';
+import type * as screenSdk from '@novastar/screen';
 import type { NcpSendOptions } from '@novastar/screen';
+import type { ClassicCardProgress } from '/@common/classicReceivingCard';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,6 +12,7 @@ import {
   RcfgxCompatibilityError,
   saveAppliedClassicCards,
 } from '../src/classicReceivingCard';
+import type { TaurusLayout } from '../src/taurusLayout';
 
 const mocks = vi.hoisted(() => ({
   decodeNcp: vi.fn(),
@@ -17,11 +20,11 @@ const mocks = vi.hoisted(() => ({
   getParameters: vi.fn(),
   readTopology: vi.fn(),
   snapshot: vi.fn(),
-  encodeOscfg: vi.fn(),
+  encodeOscfg: vi.fn<typeof screenSdk.encodeOscfg>(),
   decodeOscfg: vi.fn(),
 }));
 vi.mock('@novastar/screen', async importOriginal => ({
-  ...(await importOriginal<typeof import('@novastar/screen')>()),
+  ...(await importOriginal<typeof screenSdk>()),
   decodeNcpConfig: mocks.decodeNcp,
   decodeReceivingCardConfig: mocks.decodeRcfgx,
   getReceivingCardParameters: mocks.getParameters,
@@ -61,15 +64,27 @@ const matched = { status: 'match', comparisons: [{}], skipped: [] };
 
 function fixture() {
   const hardware = {
-    onProgress: vi.fn(),
+    onProgress: vi.fn<(value: ClassicCardProgress) => void>(),
     session: {
       connection: {
-        send: vi.fn().mockImplementation(async ({ tag }) => ({
-          data:
-            tag === 'ReadScanCardModle'
-              ? Buffer.from([0x02, 0x48])
-              : Buffer.alloc(AddressMapping.ScannerFunctionTableOccupancy),
-        })),
+        send: vi.fn(
+          ({
+            tag,
+          }: {
+            tag: string;
+            address: number;
+            length: number;
+            destination: number;
+            port: number;
+            rcvIndex: number;
+          }) =>
+            Promise.resolve({
+              data:
+                tag === 'ReadScanCardModle'
+                  ? Buffer.from([0x02, 0x48])
+                  : Buffer.alloc(AddressMapping.ScannerFunctionTableOccupancy),
+            }),
+        ),
       },
     },
     applyReceivingCardConfig: vi.fn().mockResolvedValue(undefined),
@@ -122,6 +137,88 @@ beforeEach(() => {
   mocks.readTopology.mockResolvedValue({
     revision: 'initial',
     current: { targets: [first, second], screens: [] },
+  });
+});
+
+describe('Taurus receiving card configuration', () => {
+  const layout = () =>
+    ({
+      owner: {},
+      state: { current: { targets: [first], screens: [] }, revision: 'original' },
+      check: vi.fn(),
+      recheck: vi.fn(),
+      scr: vi.fn(() => ({ screens: [] })),
+    }) as unknown as TaurusLayout;
+
+  const apply = (hardware: ReturnType<typeof fixture>, taurus: TaurusLayout) =>
+    applyClassicReceivingCard(
+      hardware as unknown as Parameters<typeof applyClassicReceivingCard>[0],
+      bytes,
+      'cabinet.rcfgx',
+      0,
+      [first],
+      false,
+      { taurus },
+    );
+
+  it('binds delayed flash saving to the login, across short TCP connections, exactly once', async () => {
+    const session = layout();
+    const writer = fixture();
+    const { saveToken } = await apply(writer, session);
+    expect(saveToken).toBeTruthy();
+    expect(writer.applyReceivingCardConfig).toHaveBeenCalledOnce();
+    expect(writer.persistReceivingCardConfig).not.toHaveBeenCalled();
+    const saver = fixture();
+    const save = (taurus: TaurusLayout) =>
+      saveAppliedClassicCards(
+        saver as unknown as Parameters<typeof saveAppliedClassicCards>[0],
+        saveToken!,
+        vi.fn(),
+        undefined,
+        taurus,
+      );
+    await expect(save(layout())).rejects.toThrow('устарели');
+    const next = { ...layout(), owner: session.owner };
+    await expect(save({ ...next, state: { ...next.state, revision: 'changed' } })).rejects.toThrow(
+      'Топология изменилась',
+    );
+    expect(saver.persistReceivingCardConfig).not.toHaveBeenCalled();
+    await save(next);
+    await expect(save(next)).rejects.toThrow('устарели');
+    expect(next.recheck).toHaveBeenCalledOnce();
+    expect(saver.persistReceivingCardConfig).toHaveBeenCalledExactlyOnceWith(first);
+    expect(saver.applyReceivingCardConfig).not.toHaveBeenCalled();
+    expect(mocks.readTopology).not.toHaveBeenCalled();
+  });
+
+  it('stops after preflight if the layout changed before the write', async () => {
+    const hardware = fixture();
+    const taurus = layout();
+    vi.mocked(taurus.recheck).mockRejectedValueOnce(new Error('changed externally'));
+    await expect(apply(hardware, taurus)).rejects.toThrow('changed externally');
+    expect(hardware.applyReceivingCardConfig).not.toHaveBeenCalled();
+    expect(hardware.persistReceivingCardConfig).not.toHaveBeenCalled();
+  });
+
+  it('exports OSCFG with the player layout and discards a stale snapshot', async () => {
+    const taurus = layout();
+    const readReceivingCardConfig = vi.fn().mockResolvedValue({ ...rccb, binary: bytes });
+    const hardware = { readReceivingCardConfig } as unknown as Parameters<
+      typeof exportClassicCardBackup
+    >[0];
+    mocks.encodeOscfg.mockReturnValue(bytes);
+    mocks.decodeOscfg.mockImplementation(() => mocks.encodeOscfg.mock.calls.at(-1)?.[0]);
+    const backup = () => exportClassicCardBackup(hardware, 'original', vi.fn(), undefined, taurus);
+    await expect(backup()).resolves.toEqual({ content: bytes.toString('base64') });
+    expect(taurus.check).toHaveBeenCalledWith('original');
+    expect(readReceivingCardConfig).toHaveBeenCalledExactlyOnceWith(first);
+    expect(mocks.snapshot).not.toHaveBeenCalled();
+    expect(mocks.encodeOscfg.mock.calls[0][0].screen).toBe(
+      vi.mocked(taurus.scr).mock.results[0].value,
+    );
+    vi.mocked(taurus.recheck).mockRejectedValueOnce(new Error('changed externally'));
+    await expect(backup()).rejects.toThrow('changed externally');
+    expect(mocks.encodeOscfg).toHaveBeenCalledOnce();
   });
 });
 
@@ -365,7 +462,7 @@ describe('classic receiving card configuration', () => {
   });
 
   it('rejects bytes that are not a NovaLCT archive', async () => {
-    const screen = await vi.importActual<typeof import('@novastar/screen')>('@novastar/screen');
+    const screen = await vi.importActual<typeof screenSdk>('@novastar/screen');
     mocks.decodeNcp.mockImplementationOnce(screen.decodeNcpConfig);
     mocks.decodeRcfgx.mockImplementationOnce(screen.decodeReceivingCardConfig);
     await expect(inspectClassicReceivingCard(bytes, 'test.rcfgx')).rejects.toThrow();
@@ -490,9 +587,9 @@ describe('classic receiving card configuration', () => {
     const assertCurrent = () => {
       if (!current) throw new Error('Подключение изменилось');
     };
-    mocks.readTopology.mockImplementationOnce(async () => {
+    mocks.readTopology.mockImplementationOnce(() => {
       current = false;
-      return { current: { targets: [first, second] } };
+      return Promise.resolve({ current: { targets: [first, second] } });
     });
     await expect(controller.apply('test.ncp', 0, [first], false, assertCurrent)).rejects.toThrow(
       'Подключение изменилось',
@@ -506,8 +603,9 @@ describe('classic receiving card configuration', () => {
     const assertCurrent = () => {
       if (!current) throw new Error('Подключение изменилось');
     };
-    controller.applyReceivingCardConfig.mockImplementationOnce(async () => {
+    controller.applyReceivingCardConfig.mockImplementationOnce(() => {
       current = false;
+      return Promise.resolve();
     });
     await expect(
       controller.apply('test.rcfgx', 0, [first, second], true, assertCurrent),
@@ -587,8 +685,10 @@ describe('classic receiving card configuration', () => {
       ...matched,
       observedDriverChipType: ChipTypeEnum.Chip_MBI5153,
     });
-    const conflict = await controller.apply('test.rcfgx', 0, [first]).catch(error => error);
-    expect(conflict).toBeInstanceOf(RcfgxCompatibilityError);
+    const conflict = await controller
+      .apply('test.rcfgx', 0, [first])
+      .catch((error: unknown) => error);
+    if (!(conflict instanceof RcfgxCompatibilityError)) throw new Error('Expected RCFGX conflict');
     expect(conflict.warnings).toEqual([
       expect.stringMatching(/1\/1\/1.*40×40.*320×120.*MBI5153.*ICN2053/),
     ]);
@@ -654,7 +754,7 @@ describe('classic receiving card configuration', () => {
 
   it('reports the current card and total bytes across NCP transfers, finishing after readiness', async () => {
     const controller = fixture();
-    controller.sendClassicNcp.mockImplementation(async (_cfg, _target, options) => {
+    controller.sendClassicNcp.mockImplementation((_cfg, _target, options) => {
       options.onProgress?.({
         completed: 1,
         total: 2,
@@ -662,6 +762,7 @@ describe('classic receiving card configuration', () => {
         totalBytes: 50,
         address: 0,
       });
+      return Promise.resolve();
     });
     await controller.apply('test.ncp');
     expect(
@@ -682,7 +783,7 @@ describe('classic receiving card configuration', () => {
     const controller = fixture();
     controller.sendClassicNcp
       .mockResolvedValueOnce(undefined)
-      .mockImplementationOnce(async (_, __, options) => {
+      .mockImplementationOnce((_, __, options) => {
         options.onProgress?.({
           completed: 0,
           total: 1,
@@ -690,7 +791,7 @@ describe('classic receiving card configuration', () => {
           totalBytes: 1024,
           address: parameter.address,
         });
-        throw new Error('timeout');
+        return Promise.reject(new Error('timeout'));
       });
     await expect(controller.apply('test.ncp')).rejects.toThrow(
       /2\/2\/3.*timeout.*Завершено карт: 1 из 2.*512/,

@@ -144,6 +144,56 @@ describe('NovaStar event snapshot recovery', () => {
 
 describe('classic configuration transport', () => {
   it.each([
+    ['', '5.8.0', true],
+    ['?host=remote&version=5.8.1', '5.8.0', false],
+    ['?host=remote', '5.8.1', true],
+    ['?host=remote&version=5.9.0', undefined, true],
+  ])(
+    'gates shared Taurus configuration using the actual host %s (%s)',
+    async (search, version, supported) => {
+      const { api, store } = await load(true, search, version);
+      const { default: shared } = await import('./classicConfiguration');
+      const device = { path: 'taurus:123456', connectionId: 'session' };
+      const expectedRevision = 'a'.repeat(64);
+      transport.baseQuery.mockResolvedValue({ data: { content: 'AA==' } });
+      const results = [
+        store.dispatch(shared.endpoints.getClassicConfiguration.initiate(device)).unwrap(),
+        store
+          .dispatch(
+            shared.endpoints.exportClassicTopology.initiate({ ...device, expectedRevision }),
+          )
+          .unwrap(),
+        store
+          .dispatch(
+            shared.endpoints.applyClassicCard.initiate({
+              ...device,
+              expectedRevision,
+              targets: [{ sender: 0, port: 0, receivingCard: 0 }],
+              file: { filename: 'test.rcfgx', content: 'AA==' },
+              cabinetIndex: 0,
+              persist: false,
+            }),
+          )
+          .unwrap(),
+      ];
+      if (supported) {
+        await Promise.all(results);
+        expect(transport.baseQuery.mock.calls.map(([args]) => args.url)).toEqual([
+          'novastar/configuration/taurus/read',
+          'novastar/configuration/taurus/export-topology',
+          'novastar/configuration/taurus/apply-card',
+        ]);
+      } else {
+        await Promise.all(
+          results.map(result => expect(result).rejects.toMatchObject({ status: 404 })),
+        );
+        expect(transport.baseQuery).not.toHaveBeenCalled();
+      }
+      store.dispatch(api.util.resetApiState());
+    },
+  );
+
+  it.each([
     ['?host=remote&version=5.8.1', '5.8.0', false],
     ['?host=remote', '5.8.1', true],
     ['?host=remote&version=5.9.0', undefined, true],

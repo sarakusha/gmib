@@ -464,13 +464,15 @@ middleware.use('/novastar', async (req, res, next) => {
       req.path,
     )
       ? 'novastarEthernetDiagnostics'
-      : req.path.startsWith('/configuration/')
-        ? 'novastarConfiguration'
-        : req.method === 'PUT' && req.path === '/taurus/mapping'
-          ? 'taurusMapping'
-          : req.method === 'PUT' && req.path === '/mapping'
-            ? 'novastarMapping'
-            : undefined;
+      : req.path.startsWith('/configuration/taurus/')
+        ? 'taurusConfiguration'
+        : req.path.startsWith('/configuration/')
+          ? 'novastarConfiguration'
+          : req.method === 'PUT' && req.path === '/taurus/mapping'
+            ? 'taurusMapping'
+            : req.method === 'PUT' && req.path === '/mapping'
+              ? 'novastarMapping'
+              : undefined;
     if (feature && !supportsFeature(feature, masterProxy.version, true)) {
       res.sendStatus(404);
       return;

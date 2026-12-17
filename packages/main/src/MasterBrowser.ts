@@ -12,7 +12,7 @@ import {
 import { asyncSerial, delay, notEmpty, reIPv4 } from '/@common/helpers';
 import type { CabinetInfo, NovastarTelemetry } from '/@common/helpers';
 import type { ClassicTopologyState } from '/@common/classicTopology';
-import { taurusTopologyView } from '/@common/taurusConfiguration';
+import { readTaurusLayout, summarizeTaurus, type TaurusLayout } from './taurusLayout';
 import type { ClassicCardProgress } from '/@common/classicReceivingCard';
 import type {
   TaurusCalibrationProgress,
@@ -594,18 +594,54 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       async ({ client, host, assertCurrent, report }) => {
         const configuration = await client.getLedScreenConfiguration();
         assertCurrent();
-        const { screens } = taurusTopologyView(configuration);
-        const targets = screens.flatMap(screen => screen.cabinets);
+        const current = summarizeTaurus(configuration);
         const revision = createHash('sha256').update(JSON.stringify(configuration)).digest('hex');
         return withTaurusController(host, client, async controller => {
           assertCurrent();
           return operation(controller, assertCurrent, report, {
-            current: { screens, targets },
+            current,
             revision,
           });
         });
       },
     );
+  }
+
+  async withTaurusConfiguration<T>(
+    path: string,
+    connectionId: string,
+    operation: (
+      layout: TaurusLayout,
+      withCards: (
+        run: (
+          controller: ScreenConfigurator,
+          assertCurrent: () => void,
+          progress: (value: ClassicCardProgress) => void,
+        ) => Promise<T>,
+      ) => Promise<T>,
+    ) => Promise<T> | T,
+  ): Promise<T> {
+    return this.withTaurusSession(path, connectionId, async session => {
+      const { control, client, host, assertCurrent, report } = session;
+      const layout = await readTaurusLayout({
+        client,
+        assertCurrent,
+        getBackup: () => this.getTaurusConfigurationBackup(control),
+        setBackup: value => this.setTaurusConfigurationBackup(control, value),
+        updateDisplay: ({ screens }) => {
+          const width = Math.max(...screens.map(screen => screen.offset.x + screen.size.width));
+          const height = Math.max(...screens.map(screen => screen.offset.y + screen.size.height));
+          control.info = { ...control.info, width, height };
+          this.emit('change', path, { taurus: this.getTaurusState(control), error: undefined });
+        },
+      });
+      return operation(layout, run =>
+        withTaurusController(host, client, async controller => {
+          assertCurrent();
+          return run(controller, assertCurrent, report);
+        }),
+      );
+    });
   }
 
   async setTaurusMapping(path: string, connectionId: string, enabled: boolean) {

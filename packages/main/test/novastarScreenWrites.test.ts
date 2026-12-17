@@ -11,6 +11,7 @@ import type { ClassicTopologyInspection, ClassicTopologyState } from '/@common/c
 import type { ClassicCardTarget } from '/@common/classicReceivingCard';
 
 import master from '../src/MasterBrowser';
+import localConfig from '../src/localConfig';
 import NovastarLoader from '../src/NovastarLoader';
 import api from '../src/novastarApi';
 import { withTaurusController } from '../src/taurusController';
@@ -124,6 +125,7 @@ describe('NovaStar screen writes over HTTP', () => {
     const client = {
       connection: { stream: { destroyed: false, once: vi.fn() } },
       getLedScreenConfiguration: vi.fn(),
+      setLedScreenConfiguration: vi.fn(),
     };
     const player = {
       info: { sn: 'ABCD1234', address },
@@ -162,6 +164,78 @@ describe('NovaStar screen writes over HTTP', () => {
     afterEach(() => {
       master.telemetry.cache.delete(path);
       master['taurusControls'].delete(path);
+    });
+
+    it('re-reads and validates the player layout for SCR export, apply and rollback without TCP/5200', async () => {
+      const current = {
+        screens: [
+          {
+            ...screen,
+            id: 0,
+            type: 1,
+            source: 1,
+            columns: 2,
+            rows: 1,
+            portNumber: 2,
+            portOrder: [0, 1],
+            receivingCards: screen.receivingCards.map((card, column) => ({
+              ...card,
+              column,
+              row: 0,
+              connection: 0,
+              xInPort: 0,
+              yInPort: 0,
+            })),
+          },
+        ],
+      };
+      let active = current;
+      client.getLedScreenConfiguration.mockImplementation(() => active);
+      client.setLedScreenConfiguration.mockImplementation(layout => {
+        active = layout;
+      });
+      let backups: unknown;
+      vi.mocked(localConfig.get).mockImplementation(key =>
+        key === 'taurusConfigurationBackups' ? backups : undefined,
+      );
+      vi.mocked(localConfig.set).mockImplementation((key, value) => {
+        if (key === 'taurusConfigurationBackups') backups = value;
+      });
+      const run = (op: string, fields: object = {}) =>
+        configuration('taurus/' + op, { path, connectionId: 'login', ...fields });
+      const initial = (await (await run('read')).json()) as ClassicTopologyState;
+      expect(initial.backupAvailable).toBe(false);
+      const exported = (await (
+        await run('export-topology', { expectedRevision: initial.revision })
+      ).json()) as { content: string };
+      const file = { ...exported, filename: 'test.scr' };
+      const preview = (await (
+        await run('inspect-topology', { file })
+      ).json()) as ClassicTopologyInspection;
+      expect(preview.target).toEqual(initial.current);
+      expect(preview.sourceRevision).toEqual(initial.revision);
+      expect((await run('apply-topology', { file, expectedRevision: 'f'.repeat(64) })).status).toBe(
+        409,
+      );
+      expect((await run('apply-card', { file, expectedRevision: 'f'.repeat(64) })).status).toBe(
+        409,
+      );
+      expect(client.setLedScreenConfiguration).not.toHaveBeenCalled();
+      const applied = (await (
+        await run('apply-topology', { file, expectedRevision: initial.revision })
+      ).json()) as ClassicTopologyState;
+      expect(applied.backup?.layout).toEqual(initial.current);
+      expect((await run('restore-topology', { expectedRevision: initial.revision })).status).toBe(
+        409,
+      );
+      const restored = (await (
+        await run('restore-topology', { expectedRevision: applied.revision })
+      ).json()) as ClassicTopologyState;
+      expect(restored.current).toEqual(initial.current);
+      expect(restored.backupAvailable).toBe(false);
+      expect(client.setLedScreenConfiguration).toHaveBeenCalledTimes(2);
+      expect(controller.readTopology).not.toHaveBeenCalled();
+      expect(withTaurusController).not.toHaveBeenCalled();
     });
 
     it('toggles Taurus mapping only through the current authenticated session', async () => {
