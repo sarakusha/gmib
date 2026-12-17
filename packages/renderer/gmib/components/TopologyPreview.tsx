@@ -1,4 +1,5 @@
 import {
+  Alert,
   Box,
   Stack,
   Table,
@@ -62,6 +63,27 @@ export const TopologyTable: React.FC<{
     )}
   </Box>
 );
+
+export function TopologyWarning({ warning }: { warning: string }) {
+  const prefix = 'Текущая топология будет заменена. Отличия: ';
+  if (!warning.startsWith(prefix)) return <Alert severity="warning">{warning}</Alert>;
+  return (
+    <Box component="details" sx={{ typography: 'body2', '& summary': { cursor: 'pointer' } }}>
+      <summary>Отличия параметров SCR</summary>
+      <Box
+        component="ul"
+        sx={{ maxHeight: 160, overflow: 'auto', overflowWrap: 'anywhere', pl: 3, my: 1 }}
+      >
+        {warning
+          .slice(prefix.length)
+          .split('; ')
+          .map((line, i) => (
+            <li key={i}>{line}</li>
+          ))}
+      </Box>
+    </Box>
+  );
+}
 
 type Props = {
   current: TopologyView;
@@ -220,9 +242,6 @@ const TopologyPreview: React.FC<Props> = ({ current, target, targetTitle = 'Из
               />
               {target && <LayoutMap {...props} title={targetTitle} screen={b} />}
             </Box>
-            <Typography variant="caption" color="text.secondary">
-              Цвет — порт. П1 · 2 — вторая карта первого порта.
-            </Typography>
             {changes.size > 0 && (
               <Box
                 component="details"

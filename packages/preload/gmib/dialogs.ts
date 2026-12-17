@@ -1,10 +1,12 @@
 import { ipcRenderer } from 'electron';
 import type { Dialog, SaveDialogSyncOptions } from 'electron';
-import { readFileSync, writeFileSync } from 'fs';
+import { readFileSync, statSync, writeFileSync } from 'fs';
+import { basename, extname } from 'path';
 
 import { setActivateDialogOpen, setRemoteDialogOpen } from '/@renderer/store/currentSlice';
 import { setExternalMibs, updateExternalMibs } from '/@renderer/store/mibsSlice';
 import type { ExternalMibInfo } from '/@common/externalMib';
+import type { ClassicConfigurationFile } from '/@common/classicConfiguration';
 import { MAX_CLASSIC_BASE64_LENGTH, MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
 
 import ipcDispatch from '../common/ipcDispatch';
@@ -18,6 +20,32 @@ export const showErrorBox: Dialog['showErrorBox'] = (title, content): void => {
 
 export const showSaveDialogSync = (options: SaveDialogSyncOptions): string | undefined =>
   (ipcRenderer.sendSync('showSaveDialogSync', options) as string | undefined) ?? undefined;
+
+export function selectTaurusCardFile(): { ncpPath: string } | ClassicConfigurationFile | undefined {
+  const [filename] =
+    showOpenDialogSync({
+      title: 'Выбрать RCFGX, NCP или OSCFG',
+      filters: [{ name: 'Конфигурация приёмных карт', extensions: ['rcfgx', 'ncp', 'oscfg'] }],
+      properties: ['openFile'],
+    }) ?? [];
+  if (!filename) return undefined;
+  try {
+    const extension = extname(filename).toLowerCase();
+    if (extension === '.ncp') return { ncpPath: filename };
+    if (extension !== '.rcfgx' && extension !== '.oscfg')
+      throw new Error('Выберите файл RCFGX, NCP или OSCFG');
+    const stat = statSync(filename);
+    if (!stat.isFile() || !stat.size || stat.size > MAX_CLASSIC_FILE_BYTES)
+      throw new Error('Недопустимый размер файла конфигурации');
+    const bytes = readFileSync(filename);
+    if (!bytes.length || bytes.length > MAX_CLASSIC_FILE_BYTES)
+      throw new Error('Недопустимый размер файла конфигурации');
+    return { filename: basename(filename), content: bytes.toString('base64') };
+  } catch (error) {
+    showErrorBox('Ошибка загрузки', error instanceof Error ? error.message : String(error));
+    return undefined;
+  }
+}
 
 export function saveClassicConfiguration(content: string, extension: 'scr' | 'oscfg'): boolean {
   if (

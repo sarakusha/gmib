@@ -60,7 +60,9 @@ const render = (cards = [card(0, 0)], devicePath = path) => {
 const byLabel = (label: string) =>
   container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`);
 const button = (text: string) =>
-  [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === text);
+  [...container.querySelectorAll('button')].find(
+    item => item.textContent?.trim() === text || item.getAttribute('aria-label') === text,
+  );
 const checkbox = (text: string) =>
   [...container.querySelectorAll('label')]
     .find(item => item.textContent?.includes(text))

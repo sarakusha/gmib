@@ -36,6 +36,7 @@ import { ConfigurationFile } from './ConfigurationSection';
 import { portStripe } from './novastarPort';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
+import type { ClassicConfigurationFile } from '/@common/classicConfiguration';
 import type {
   TaurusFirmwareProgress,
   TaurusNcpInspection,
@@ -90,9 +91,19 @@ const TaurusNcpConfiguration: React.FC<{
   path: string;
   topologyKey?: string;
   disabled?: boolean;
+  onCardFile?: (file: ClassicConfigurationFile | undefined) => void;
+  cardFilename?: string;
   firmwareProgress?: TaurusFirmwareProgress;
   ncpProgress?: TaurusNcpProgress;
-}> = ({ path, topologyKey, disabled = false, firmwareProgress, ncpProgress }) => {
+}> = ({
+  path,
+  topologyKey,
+  disabled = false,
+  onCardFile,
+  cardFilename,
+  firmwareProgress,
+  ncpProgress,
+}) => {
   const savedSession = ncpSessions.get(path);
   const { enqueueSnackbar } = useSnackbar();
   const [filename, setFilename] = useState(savedSession?.filename ?? '');
@@ -171,7 +182,7 @@ const TaurusNcpConfiguration: React.FC<{
     setFirmwareConfirmed(false);
   };
 
-  const inspectFile = (selectedFile: string) => {
+  const resetSelection = (selectedFile: string) => {
     setFilename(selectedFile);
     setCabinetIndex(0);
     setConfirmed(false);
@@ -179,6 +190,10 @@ const TaurusNcpConfiguration: React.FC<{
     setPreview(undefined);
     setSelectedTargets(new Set());
     setDataGroupOrder([]);
+  };
+
+  const inspectFile = (selectedFile: string) => {
+    resetSelection(selectedFile);
     void inspect({ path, filename: selectedFile })
       .unwrap()
       .then(result => {
@@ -191,6 +206,19 @@ const TaurusNcpConfiguration: React.FC<{
   };
 
   const selectFile = () => {
+    if (onCardFile) {
+      const file = window.dialogs.selectTaurusCardFile();
+      if (!file) return;
+      if ('ncpPath' in file) {
+        onCardFile(undefined);
+        inspectFile(file.ncpPath);
+      } else {
+        ncpSessions.delete(path);
+        resetSelection('');
+        onCardFile(file);
+      }
+      return;
+    }
     const [selectedFile] =
       window.dialogs.showOpenDialogSync({
         title: 'Выбор конфигурации кабинета NovaLCT',
@@ -355,8 +383,8 @@ const TaurusNcpConfiguration: React.FC<{
   return (
     <Stack spacing={1.5}>
       <ConfigurationFile
-        filename={filename}
-        label="Выбрать NCP"
+        filename={cardFilename || filename}
+        label={onCardFile ? 'Выбрать RCFGX, NCP или OSCFG' : 'Выбрать NCP'}
         onClick={selectFile}
         disabled={busy}
       />
@@ -373,7 +401,7 @@ const TaurusNcpConfiguration: React.FC<{
           Топология изменилась. Повторите проверку NCP.
         </Alert>
       )}
-      {operationError && <Alert severity="error">{operationError}</Alert>}
+      {!cardFilename && operationError && <Alert severity="error">{operationError}</Alert>}
       <TaurusOperationDialog open={inspectionState.isLoading} title="Чтение файла NCP">
         Проверка конфигурации кабинета и приёмных карт…
       </TaurusOperationDialog>

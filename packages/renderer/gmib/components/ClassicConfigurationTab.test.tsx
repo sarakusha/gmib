@@ -24,6 +24,18 @@ const mock = vi.hoisted(() => ({
   enqueueSnackbar: vi.fn(),
 }));
 
+vi.mock('../api/novastar', () => {
+  const mutation = () => [vi.fn(), {}];
+  return {
+    useApplyTaurusFirmwareMutation: mutation,
+    useApplyTaurusNcpConfigurationMutation: mutation,
+    useInspectTaurusNcpConfigurationMutation: mutation,
+    useSaveTaurusNcpConfigurationMutation: mutation,
+    useApplyTaurusCalibrationMutation: mutation,
+    useInspectTaurusCalibrationMutation: mutation,
+  };
+});
+
 vi.mock('../api/classicConfiguration', () => ({
   readClassicConfigurationFile: mock.read,
   useGetClassicConfigurationQuery: mock.query,
@@ -83,7 +95,9 @@ describe('NovaStar Classic configuration', () => {
   const render = (novastar = device) => act(() => root.render(<NovastarTabs device={novastar} />));
   const buttons = (description: string) =>
     Array.from(document.querySelectorAll<HTMLButtonElement>('button')).filter(
-      button => button.textContent?.trim() === description,
+      button =>
+        button.textContent?.trim() === description ||
+        button.getAttribute('aria-label') === description,
     );
   const button = (description: string) => {
     const [match] = buttons(description);
@@ -286,7 +300,7 @@ describe('NovaStar Classic configuration', () => {
     await choose('.rcfgx,.ncp', 'panel.ncp');
     expect(container.textContent).toContain('Профиль NCP');
     expect(button('Применить к картам').disabled).toBe(true);
-    expect(button('Восстановить исходную схему').disabled).toBe(true);
+    expect(buttons('Восстановить исходную схему')).toHaveLength(0);
   });
 
   it('shows the error message returned by the host', async () => {
@@ -303,7 +317,23 @@ describe('NovaStar Classic configuration', () => {
     await click('Конфигурация');
     await choose('.scr', 'display.scr');
     expect(container.textContent).toContain('Контроллер занят');
-    expect(button('Применить SCR').disabled).toBe(true);
+    expect(buttons('Применить SCR')).toHaveLength(0);
+  });
+
+  it('falls back to the original Taurus controls when the shared endpoint is missing', async () => {
+    mock.remote = true;
+    mock.version = '5.8.1';
+    mock.query.mockReturnValue({ error: { status: 404 } });
+    render({
+      ...device,
+      path: 'taurus:123456',
+      configurationId: undefined,
+      taurus: { authenticated: true, ethernetConnectionId: 'login' } as Novastar['taurus'],
+    });
+    await click('Конфигурация');
+    expect(mock.query).toHaveBeenCalled();
+    expect(container.textContent).toContain('Taurus configuration');
+    expect(buttons('Сохранить текущую в SCR')).toHaveLength(0);
   });
 
   it('keeps Taurus configuration available on an older remote host', async () => {
@@ -314,6 +344,74 @@ describe('NovaStar Classic configuration', () => {
     expect(container.textContent).toContain('Taurus configuration');
     expect(mock.query).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [false, undefined, true],
+    [true, '5.8.0', false],
+    [true, '5.8.1', true],
+    [true, '5.9.0', true],
+  ] as const)(
+    'uses the shared Taurus controls on remote=%s version=%s',
+    async (remote, version, supported) => {
+      mock.remote = remote;
+      mock.version = version;
+      const player = {
+        ...device,
+        path: 'taurus:123456',
+        configurationId: undefined,
+        taurus: { authenticated: true, ethernetConnectionId: 'login' } as Novastar['taurus'],
+      };
+      const screen = {
+        ...state.current.screens[0],
+        cabinets: [{ ...target, width: 320, height: 128, x: 0, y: 0 }],
+      };
+      mock.query.mockReturnValue({
+        currentData: { ...state, current: { ...state.current, screens: [screen] } },
+      });
+      const file = { filename: 'sample.rcfgx', content: 'dGVzdA==' };
+      vi.stubGlobal('dialogs', { selectTaurusCardFile: () => file });
+      render(player);
+      await click('Конфигурация');
+      if (!supported) {
+        expect(mock.query).not.toHaveBeenCalled();
+        expect(container.textContent).toContain('Taurus configuration');
+        return;
+      }
+      const session = { path: player.path, connectionId: 'login' };
+      expect(mock.query.mock.calls.at(-1)).toMatchObject([session, { skip: false }]);
+      expect(button('Сохранить текущую в SCR').disabled).toBe(false);
+      expect(button('Сохранить все карты в OSCFG').disabled).toBe(false);
+      expect(button('Схема').textContent).toBe('');
+      expect(button('Сохранить текущую в SCR').textContent).toBe('');
+      expect(button('Сохранить все карты в OSCFG').textContent).toBe('');
+      await click('Схема');
+      expect(button('Скрыть схему').getAttribute('aria-expanded')).toBe('true');
+      expect(container.querySelector('svg[role="img"]')).not.toBeNull();
+      expect(container.textContent).toContain('Коррекция с плат');
+      const picker = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Выбрать RCFGX, NCP или OSCFG"]',
+      )!;
+      await act(async () => {
+        picker.click();
+        await Promise.resolve();
+      });
+      expect(mock.inspectCard).toHaveBeenCalledWith({ ...session, file });
+      const check = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Порт 2, карта 3"]',
+      )!;
+      act(() => check.click());
+      await click('Применить к картам');
+      await click('Подтвердить');
+      expect(mock.applyCard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ...session,
+          file,
+          expectedRevision: state.revision,
+          targets: [target],
+        }),
+      );
+    },
+  );
 
   it('saves an OSCFG for all cards without requiring an input file on supported hosts', async () => {
     mock.remote = true;
@@ -386,7 +484,7 @@ describe('NovaStar Classic configuration', () => {
     await click('Конфигурация');
     await choose('.rcfgx,.ncp,.oscfg', 'copy.oscfg');
     expect(container.textContent).toContain('Доступно карт в текущей схеме: 1 из 2');
-    expect(container.textContent).not.toContain('Контроллер 1, порт 3');
+    expect(container.querySelector('input[aria-label^="Порт 3,"]')).toBeNull();
     expect(button('Применить к картам').disabled).toBe(true);
     const [card, persist] = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(persist.checked).toBe(false);
@@ -678,7 +776,7 @@ describe('NovaStar Classic configuration', () => {
       expect(button('Применить к картам').disabled).toBe(true);
       const [card, persistCheckbox] =
         container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-      expect(card.closest('label')?.textContent).toContain('Контроллер 1, порт 2, карта 3');
+      expect(card.getAttribute('aria-label')).toBe('Порт 2, карта 3');
       if (format === 'ncp') expect(persistCheckbox).toBeUndefined();
       else expect(persistCheckbox.checked).toBe(false);
       await act(() => {
@@ -914,10 +1012,12 @@ describe('NovaStar Classic configuration', () => {
     render();
     await click('Конфигурация');
     await choose('.rcfgx,.ncp', 'cards.rcfgx');
-    const [, firstPort, firstCard, , secondPort] =
+    const [firstPort, firstCard, , secondPort] =
       container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     act(() => firstPort.click());
-    expect(container.textContent).toContain('Контроллер 1, порт 2 (2 из 2)');
+    expect(firstPort.getAttribute('aria-label')).toBe('Контроллер 1, порт 2');
+    expect(firstPort.checked).toBe(true);
+    expect(firstCard.checked).toBe(true);
     expect(secondPort.checked).toBe(false);
     act(() => firstCard.click());
     expect(firstPort.dataset.indeterminate).toBe('true');
@@ -937,7 +1037,7 @@ describe('NovaStar Classic configuration', () => {
     await choose('.rcfgx,.ncp', 'cabinet.rcfgx');
     const selectAll = () =>
       Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find(
-        input => input.closest('label')?.textContent === 'Выбрать все карты',
+        input => input.closest('label')?.textContent === 'Все карты',
       );
     expect(selectAll()?.checked).toBe(false);
     await act(() => {

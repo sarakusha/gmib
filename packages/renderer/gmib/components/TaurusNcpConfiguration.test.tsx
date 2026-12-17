@@ -239,3 +239,38 @@ it('preserves DATA on the same topology and requires inspection after an SCR cha
   expect(button('Применить NCP')?.disabled).toBe(true);
   expect(button('Сохранить новый NCP')).toBeUndefined();
 });
+
+it('switches card formats, keeps the NCP on cancel and clears its saved preview', async () => {
+  const card = { filename: 'card.OSCFG', content: 'AQ==' };
+  const select = vi
+    .fn()
+    .mockReturnValueOnce({ ncpPath: '/test.ncp' })
+    .mockReturnValueOnce(undefined)
+    .mockReturnValueOnce(card);
+  vi.stubGlobal('dialogs', { selectTaurusCardFile: select });
+  const onCardFile = vi.fn();
+  const render = (cardFilename?: string) =>
+    act(() =>
+      root.render(
+        <TaurusNcpConfiguration path={path} onCardFile={onCardFile} cardFilename={cardFilename} />,
+      ),
+    );
+  render('');
+  const pick = () => click(byLabel('Выбрать RCFGX, NCP или OSCFG'));
+  await pick();
+  expect(onCardFile).toHaveBeenCalledWith(undefined);
+  expect(container.textContent).toContain('test.ncp');
+  expect(api.inspect).toHaveBeenCalledWith({ path, filename: '/test.ncp' });
+  await click(byLabel('Порт 1, карта 1'));
+  await click(confirmation('Модель кабинета'));
+  await pick();
+  expect(onCardFile).toHaveBeenCalledTimes(1);
+  expect(button('Применить NCP')?.disabled).toBe(false);
+  await pick();
+  expect(onCardFile).toHaveBeenLastCalledWith(card);
+  expect(api.inspect).toHaveBeenCalledTimes(1);
+  act(() => root.render(null));
+  render(card.filename);
+  expect(container.textContent).toContain(card.filename);
+  expect(button('Применить NCP')).toBeUndefined();
+});

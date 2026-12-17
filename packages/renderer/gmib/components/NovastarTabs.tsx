@@ -37,7 +37,12 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
   const isTaurus = Boolean(device?.taurus);
   const currentTab = useSelector(selectCurrentTab);
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
-  const connectionId = device?.configurationId;
+  const useSharedTaurus = Boolean(
+    device?.taurus?.authenticated &&
+    device.taurus.ethernetConnectionId &&
+    supportsFeature('taurusConfiguration', version, isRemoteSession),
+  );
+  const connectionId = isTaurus ? device?.taurus?.ethernetConnectionId : device?.configurationId;
   const isClassicSupported =
     Boolean(connectionId) && supportsFeature('novastarConfiguration', version, isRemoteSession);
   const hasConfiguration = isTaurus || isClassicSupported;
@@ -64,17 +69,18 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
       <Container>
         <NovastarDeviceTab device={device} selected={value === 'props'} />
         <NovastarTelemetryTab device={device} selected={value === 'telemetry'} />
-        {isTaurus && (
+        {isTaurus && !useSharedTaurus && (
           <TaurusConfigurationTab
             key={device?.path}
             device={device}
             selected={value === 'configuration'}
           />
         )}
-        {!isTaurus && isClassicSupported && device && connectionId && (
+        {(isTaurus ? useSharedTaurus : isClassicSupported) && device && connectionId && (
           <ClassicConfigurationTab
             key={JSON.stringify([device.path, connectionId])}
             path={device.path}
+            taurus={device.taurus}
             connectionId={connectionId}
             progress={
               supportsFeature('novastarCardProgress', version, isRemoteSession)

@@ -7,13 +7,11 @@ import {
   useInspectTaurusCalibrationMutation,
 } from '../api/novastar';
 
-import type {
-  TaurusCalibrationProgress,
-  TaurusScreenConfiguration,
-} from '/@common/taurusConfiguration';
+import type { TaurusCalibrationProgress } from '/@common/taurusConfiguration';
+import type { ClassicCardTarget } from '/@common/classicReceivingCard';
 
 import { ConfigurationSection } from './ConfigurationSection';
-import { portStripe } from './novastarPort';
+import ReceivingCardSelection, { receivingCardSelectionKey } from './ReceivingCardSelection';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
 const errorText = (error: unknown): string | undefined => {
@@ -30,40 +28,21 @@ const stageText = {
 
 const TaurusCalibration: React.FC<{
   path: string;
-  configuration?: TaurusScreenConfiguration;
+  addresses: ClassicCardTarget[];
   disabled: boolean;
   progress?: TaurusCalibrationProgress;
-}> = ({ path, configuration, disabled, progress }) => {
+}> = ({ path, addresses, disabled, progress }) => {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [allowPartial, setAllowPartial] = useState(false);
   const [inspect, inspection] = useInspectTaurusCalibrationMutation();
   const [apply, operation] = useApplyTaurusCalibrationMutation();
   const cards = useMemo(
-    () => [
-      ...new Map(
-        (configuration?.screens.flatMap(screen => screen.receivingCards) ?? []).map(card => [
-          `${card.port}:${card.connection}`,
-          { port: card.port, receivingCard: card.connection },
-        ]),
-      ).entries(),
-    ],
-    [configuration],
+    () => [...new Map(addresses.map(card => [receivingCardSelectionKey(card), card])).values()],
+    [addresses],
   );
-  const { ports, columns } = useMemo(() => {
-    const rows = new Map<number, typeof cards>();
-    for (const entry of cards) {
-      const { port } = entry[1];
-      if (!rows.has(port)) rows.set(port, []);
-      rows.get(port)!.push(entry);
-    }
-    for (const row of rows.values()) row.sort((a, b) => a[1].receivingCard - b[1].receivingCard);
-    const indices = [...new Set(cards.map(([, card]) => card.receivingCard))].sort((a, b) => a - b);
-    return {
-      ports: [...rows].sort(([a], [b]) => a - b),
-      columns: new Map(indices.map((id, i) => [id, i + 2])),
-    };
-  }, [cards]);
-  const targets = cards.filter(([key]) => selected.has(key)).map(([, card]) => card);
+  const targets = cards
+    .filter(card => selected.has(receivingCardSelectionKey(card)))
+    .map(({ port, receivingCard }) => ({ port, receivingCard }));
   const busy = disabled || inspection.isLoading || operation.isLoading;
   const result = operation.data ?? inspection.data;
   const error = errorText(operation.error) ?? errorText(inspection.error);
@@ -105,90 +84,17 @@ const TaurusCalibration: React.FC<{
         )
       }
     >
-      <Box sx={{ overflowX: 'auto', scrollPaddingInlineStart: 80 }}>
-        <Stack spacing={0.5} sx={{ width: 'max-content', minWidth: '100%' }}>
-          {ports.map(([port, row]) => (
-            <Box
-              key={port}
-              role="group"
-              aria-label={`Порт ${port + 1}`}
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: `80px repeat(${columns.size}, 100px)`,
-                alignItems: 'start',
-              }}
-            >
-              <Typography
-                variant="subtitle2"
-                sx={{
-                  ...portStripe(port),
-                  pl: 1,
-                  lineHeight: '36px',
-                  position: 'sticky',
-                  left: 0,
-                  zIndex: 1,
-                  bgcolor: 'background.paper',
-                }}
-              >
-                Порт {port + 1}
-              </Typography>
-              {row.map(([key, card]) => (
-                <FormControlLabel
-                  key={key}
-                  sx={{
-                    gridColumn: columns.get(card.receivingCard),
-                    m: 0,
-                    whiteSpace: 'nowrap',
-                    minHeight: 36,
-                    '& .MuiFormControlLabel-label': { typography: 'body2' },
-                  }}
-                  label={`Карта ${card.receivingCard + 1}`}
-                  control={
-                    <Checkbox
-                      size="small"
-                      sx={{ p: 0.75 }}
-                      checked={selected.has(key)}
-                      disabled={busy}
-                      slotProps={{
-                        input: {
-                          'aria-label': `Порт ${port + 1}, карта ${card.receivingCard + 1}`,
-                        },
-                      }}
-                      onChange={event => {
-                        const next = new Set(selected);
-                        if (event.target.checked) next.add(key);
-                        else next.delete(key);
-                        setSelected(next);
-                        reset();
-                      }}
-                    />
-                  }
-                />
-              ))}
-            </Box>
-          ))}
-        </Stack>
-      </Box>
-      <Stack direction="row" useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
-        {cards.length > 1 && (
-          <FormControlLabel
-            sx={{ m: 0, '& .MuiFormControlLabel-label': { typography: 'body2' } }}
-            label="Все карты"
-            control={
-              <Checkbox
-                size="small"
-                sx={{ p: 0.75 }}
-                checked={targets.length === cards.length}
-                indeterminate={targets.length > 0 && targets.length < cards.length}
-                disabled={busy}
-                onChange={event => {
-                  setSelected(new Set(event.target.checked ? cards.map(([key]) => key) : []));
-                  reset();
-                }}
-              />
-            }
-          />
-        )}
+      <ReceivingCardSelection
+        targets={cards}
+        selected={selected}
+        onChange={selection => {
+          setSelected(selection);
+          reset();
+        }}
+        disabled={busy}
+        selectByPort
+      />
+      <Stack direction="row">
         <Button
           sx={{ ml: 'auto' }}
           variant="outlined"

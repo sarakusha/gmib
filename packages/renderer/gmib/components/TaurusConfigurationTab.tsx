@@ -1,7 +1,7 @@
 import GridIcon from '@mui/icons-material/GridView';
 import RestoreIcon from '@mui/icons-material/Restore';
 import SaveAltIcon from '@mui/icons-material/SaveAlt';
-import { Alert, Box, Button, Checkbox, FormControlLabel, Stack } from '@mui/material';
+import { Alert, Button, Checkbox, FormControlLabel, Stack } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 
@@ -15,8 +15,12 @@ import {
 import type { Novastar } from '/@common/novastar';
 import { type TaurusScreenConfiguration, taurusTopologyView } from '/@common/taurusConfiguration';
 
-import { ConfigurationFile, ConfigurationSection } from './ConfigurationSection';
-import TopologyPreview, { TopologyTable } from './TopologyPreview';
+import {
+  ConfigurationAction,
+  ConfigurationFile,
+  ConfigurationSection,
+} from './ConfigurationSection';
+import TopologyPreview, { TopologyTable, TopologyWarning } from './TopologyPreview';
 import TaurusNcpConfiguration from './TaurusNcpConfiguration';
 import TaurusCalibration from './TaurusCalibration';
 import TaurusOperationDialog from './TaurusOperationDialog';
@@ -43,7 +47,7 @@ const totalSize = (configuration?: TaurusScreenConfiguration): string => {
 };
 
 const TaurusConfigurationTab: React.FC<{
-  device: Novastar | undefined;
+  device: Pick<Novastar, 'path' | 'taurus' | 'isBusy'> | undefined;
   selected?: boolean;
 }> = ({ device, selected = false }) => {
   const path = device?.path ?? '';
@@ -152,14 +156,13 @@ const TaurusConfigurationTab: React.FC<{
         action={
           hasCards &&
           !target && (
-            <Button
-              size="small"
-              startIcon={<GridIcon />}
-              aria-expanded={showLayout}
+            <ConfigurationAction
+              label={showLayout ? 'Скрыть схему' : 'Схема'}
+              expanded={showLayout}
               onClick={() => setShowLayout(!showLayout)}
             >
-              {showLayout ? 'Скрыть схему' : 'Схема'}
-            </Button>
+              <GridIcon fontSize="small" />
+            </ConfigurationAction>
           )
         }
       >
@@ -194,35 +197,9 @@ const TaurusConfigurationTab: React.FC<{
         />
         {target && <TopologyTable title="Топология из SCR" heading={null} topology={target} />}
         {target && current && <TopologyPreview current={current} target={target} />}
-        {inspection?.warnings.map(warning => {
-          const prefix = 'Текущая топология будет заменена. Отличия: ';
-          if (!warning.startsWith(prefix))
-            return (
-              <Alert severity="warning" key={warning}>
-                {warning}
-              </Alert>
-            );
-          return (
-            <Box
-              component="details"
-              key={warning}
-              sx={{ typography: 'body2', '& summary': { cursor: 'pointer' } }}
-            >
-              <summary>Отличия параметров SCR</summary>
-              <Box
-                component="ul"
-                sx={{ maxHeight: 160, overflow: 'auto', overflowWrap: 'anywhere', pl: 3, my: 1 }}
-              >
-                {warning
-                  .slice(prefix.length)
-                  .split('; ')
-                  .map((line, i) => (
-                    <li key={i}>{line}</li>
-                  ))}
-              </Box>
-            </Box>
-          );
-        })}
+        {inspection?.warnings.map(warning => (
+          <TopologyWarning key={warning} warning={warning} />
+        ))}
         {Boolean(inspection?.warnings.length) && (
           <FormControlLabel
             control={
@@ -248,7 +225,7 @@ const TaurusConfigurationTab: React.FC<{
                 disabled={busy || device?.isBusy}
                 onClick={restoreConfiguration}
               >
-                Восстановить предыдущую схему
+                Восстановить исходную схему
               </Button>
             )}
             {inspection && (
@@ -282,11 +259,11 @@ const TaurusConfigurationTab: React.FC<{
           ncpProgress={device?.taurus?.ncpProgress}
         />
       </ConfigurationSection>
-      {hasCards && (
+      {hasCards && current && (
         <TaurusCalibration
           key={`${path}:${topologyKey}`}
           path={path}
-          configuration={state?.current}
+          addresses={current.screens.flatMap(screen => screen.cabinets)}
           disabled={cardsDisabled}
           progress={device?.taurus?.calibrationProgress}
         />

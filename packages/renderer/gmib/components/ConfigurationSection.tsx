@@ -1,10 +1,41 @@
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import HelpOutlinedIcon from '@mui/icons-material/HelpOutlined';
-import { Box, IconButton, Popover, Stack, Typography } from '@mui/material';
+import { Box, IconButton, Popover, Stack, Tooltip, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import React, { useId, useState } from 'react';
 
 import FilenameEllipsis from './FilenameEllipsis';
+
+export function ConfigurationAction({
+  label,
+  expanded,
+  disabled,
+  onClick,
+  children,
+}: React.PropsWithChildren<{
+  label: string;
+  expanded?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}>) {
+  return (
+    <Tooltip title={label} enterDelay={400} describeChild>
+      <span>
+        <IconButton
+          aria-label={label}
+          aria-expanded={expanded}
+          disabled={disabled}
+          color={expanded ? 'primary' : 'default'}
+          sx={{ ...(expanded && { bgcolor: 'action.selected' }) }}
+          onClick={onClick}
+          size="small"
+        >
+          {children}
+        </IconButton>
+      </span>
+    </Tooltip>
+  );
+}
 
 export function ConfigurationHelp({ label, children }: React.PropsWithChildren<{ label: string }>) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);

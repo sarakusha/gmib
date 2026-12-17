@@ -1,3 +1,4 @@
+import GridIcon from '@mui/icons-material/GridView';
 import RestoreIcon from '@mui/icons-material/Restore';
 import SaveAltIcon from '@mui/icons-material/SaveAlt';
 import SaveAsIcon from '@mui/icons-material/SaveAs';
@@ -39,8 +40,19 @@ import { selectSessionVersion } from '../store/selectors';
 import { supportsFeature } from '/@common/capabilities';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
-import TopologyPreview, { TopologyTable } from './TopologyPreview';
-import { ConfigurationFile, ConfigurationSection } from './ConfigurationSection';
+import ReceivingCardSelection, {
+  receivingCardSelectionKey as targetKey,
+} from './ReceivingCardSelection';
+import TaurusConfigurationTab from './TaurusConfigurationTab';
+import TaurusCalibration from './TaurusCalibration';
+import TaurusNcpConfiguration from './TaurusNcpConfiguration';
+import type { Novastar } from '/@common/novastar';
+import TopologyPreview, { TopologyTable, TopologyWarning } from './TopologyPreview';
+import {
+  ConfigurationAction,
+  ConfigurationFile,
+  ConfigurationSection,
+} from './ConfigurationSection';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
 import type {
@@ -70,9 +82,6 @@ const errorMessage = (error: unknown): string => {
   }
   return 'Не удалось выполнить операцию.';
 };
-
-const targetKey = ({ sender, port, receivingCard }: ClassicTopologyTarget): string =>
-  [sender, port, receivingCard].join(':');
 
 const FilePicker: React.FC<{
   accept: string;
@@ -157,9 +166,10 @@ const ClassicConfigurationTab: React.FC<{
   path: string;
   connectionId: string;
   deviceBusy: boolean;
+  taurus?: Novastar['taurus'];
   progress?: ClassicCardProgress | null;
   selected: boolean;
-}> = ({ path, connectionId, deviceBusy, selected, progress }) => {
+}> = ({ path, connectionId, deviceBusy, selected, progress, taurus }) => {
   const address = { path, connectionId };
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const { enqueueSnackbar } = useSnackbar();
@@ -191,6 +201,7 @@ const ClassicConfigurationTab: React.FC<{
     file: ClassicConfigurationFile;
     inspection: ClassicCardInspection;
   }>();
+  const [showLayout, setShowLayout] = useState(false);
   const [topologyFilename, setTopologyFilename] = useState('');
   const [cardFilename, setCardFilename] = useState('');
   const [cabinetIndex, setCabinetIndex] = useState<number | ''>('');
@@ -226,9 +237,7 @@ const ClassicConfigurationTab: React.FC<{
   const showSave =
     pendingSave?.targets === selection &&
     supportsFeature('novastarSaveAppliedCards', version, isRemoteSession);
-  const portGroups = Map.groupBy(knownTargets, target => `${target.sender}:${target.port}`);
-  const selectByPort =
-    portGroups.size > 1 && supportsFeature('novastarCardPortSelection', version, isRemoteSession);
+  const selectByPort = supportsFeature('novastarCardPortSelection', version, isRemoteSession);
   const unsupportedNcp =
     card?.inspection.format === 'ncp' &&
     (!supportsFeature('novastarNcpPreflight', version, isRemoteSession) ||
@@ -257,6 +266,10 @@ const ClassicConfigurationTab: React.FC<{
     hasTopology &&
     state?.canWriteTopology !== false &&
     Boolean(state?.revision);
+  const hasLayout =
+    !topology &&
+    state?.current.screens.some(screen => screen.cabinets?.length) &&
+    supportsFeature('novastarCabinetLayout', version, isRemoteSession);
   const supportsBackup = supportsFeature('novastarTopologyBackup', version, isRemoteSession);
   const supportsCardBackup = supportsFeature('novastarCardBackup', version, isRemoteSession);
   const canConfirm = {
@@ -413,6 +426,7 @@ const ClassicConfigurationTab: React.FC<{
         const result = await applyCard({
           ...address,
           file: card.file,
+          ...(taurus ? { expectedRevision: state?.revision } : {}),
           cabinetIndex: cabinet.index,
           targets,
           persist: card.inspection.format !== 'ncp' && persist,
@@ -468,7 +482,10 @@ const ClassicConfigurationTab: React.FC<{
           setConfirmation('card');
         } else if (confirmation === 'topology' && topology && detail?.code === 'stale_topology') {
           setTopology({ ...topology, stale: true });
-        } else setError(errorMessage(reason));
+        } else {
+          setError(errorMessage(reason));
+          if (detail?.code === 'stale_topology') void refetch();
+        }
       }
     } finally {
       if (request === generation.current) {
@@ -501,13 +518,10 @@ const ClassicConfigurationTab: React.FC<{
       'GMIB восстановит схему, сохранённую перед первой заменой. Параметры приёмных карт из RCFGX и NCP останутся без изменений.',
     card: `Выбрано карт: ${targets.length}. ${fromBackup ? 'Схема экрана останется без изменений. ' : ''}${cardConfirmationText}`,
   };
-  const toggleTarget = (key: string, checked: boolean) =>
-    setSelectedTargets(previous =>
-      checked ? [...previous, key] : previous.filter(target => target !== key),
-    );
-
   if (!selected) return null;
   if (unavailable) {
+    if (taurus)
+      return <TaurusConfigurationTab device={{ path, taurus, isBusy: deviceBusy }} selected />;
     return <Alert severity="info">Конфигурация недоступна на этом узле GMIB.</Alert>;
   }
 
@@ -536,17 +550,26 @@ const ClassicConfigurationTab: React.FC<{
       <ConfigurationSection
         title="Топология"
         action={
-          !unsupportedTopology &&
-          supportsBackup && (
-            <Button
-              size="small"
-              startIcon={<SaveAsIcon />}
-              disabled={busy || !writable}
-              onClick={() => void saveConfiguration('scr')}
-            >
-              Сохранить текущую в SCR
-            </Button>
-          )
+          <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap', gap: 0.5 }}>
+            {hasLayout && (
+              <ConfigurationAction
+                label={showLayout ? 'Скрыть схему' : 'Схема'}
+                expanded={showLayout}
+                onClick={() => setShowLayout(!showLayout)}
+              >
+                <GridIcon fontSize="small" />
+              </ConfigurationAction>
+            )}
+            {!unsupportedTopology && supportsBackup && (
+              <ConfigurationAction
+                label="Сохранить текущую в SCR"
+                disabled={busy || !writable}
+                onClick={() => void saveConfiguration('scr')}
+              >
+                <SaveAsIcon fontSize="small" />
+              </ConfigurationAction>
+            )}
+          </Stack>
         }
       >
         {state && (
@@ -556,6 +579,7 @@ const ClassicConfigurationTab: React.FC<{
             topology={state.current}
           />
         )}
+        {hasLayout && showLayout && state && <TopologyPreview current={state.current} />}
         <FilePicker
           accept=".scr"
           heading={topology && 'Из SCR'}
@@ -600,11 +624,7 @@ const ClassicConfigurationTab: React.FC<{
                     !legacyPreviewNotices.has(warning) &&
                     (isFetching || queryError || warning !== readWarning),
                 )
-                .map(warning => (
-                  <Alert severity="warning" key={warning}>
-                    {warning}
-                  </Alert>
-                ))
+                .map(warning => <TopologyWarning warning={warning} key={warning} />)
             )}
           </>
         )}
@@ -613,42 +633,55 @@ const ClassicConfigurationTab: React.FC<{
             Для записи и восстановления схемы обновите удалённый GMIB до 5.8.1 или новее.
           </Alert>
         ) : (
-          <Stack
-            direction="row"
-            spacing={1}
-            useFlexGap
-            sx={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}
-          >
-            <Button
-              startIcon={<RestoreIcon />}
-              disabled={busy || !canConfirm.restore}
-              onClick={() => setConfirmation('restore')}
+          (state?.backupAvailable || topology) && (
+            <Stack
+              direction="row"
+              spacing={1}
+              useFlexGap
+              sx={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}
             >
-              Восстановить исходную схему
-            </Button>
-            <Button
-              variant="contained"
-              startIcon={<SaveAltIcon />}
-              disabled={busy || !canConfirm.topology}
-              onClick={() => setConfirmation('topology')}
-            >
-              Применить SCR
-            </Button>
-          </Stack>
+              {state?.backupAvailable && (
+                <Button
+                  startIcon={<RestoreIcon />}
+                  disabled={busy || !canConfirm.restore}
+                  onClick={() => setConfirmation('restore')}
+                >
+                  Восстановить исходную схему
+                </Button>
+              )}
+              {topology && (
+                <Button
+                  variant="contained"
+                  startIcon={<SaveAltIcon />}
+                  disabled={busy || !canConfirm.topology}
+                  onClick={() => setConfirmation('topology')}
+                >
+                  Применить SCR
+                </Button>
+              )}{' '}
+            </Stack>
+          )
         )}
       </ConfigurationSection>
       <ConfigurationSection
         title="Приёмные карты"
+        help={
+          taurus && (
+            <p>
+              Прошивка из NCP устанавливается отдельно. Восстановление схемы не отменяет запись в
+              карты.
+            </p>
+          )
+        }
         action={
           supportsCardBackup && (
-            <Button
-              size="small"
-              startIcon={<SaveAsIcon />}
+            <ConfigurationAction
+              label="Сохранить все карты в OSCFG"
               disabled={busy || !writable || !state?.current.targets.length}
               onClick={() => void saveConfiguration('oscfg')}
             >
-              Сохранить все карты в OSCFG
-            </Button>
+              <SaveAsIcon fontSize="small" />
+            </ConfigurationAction>
           )
         }
       >
@@ -666,13 +699,35 @@ const ClassicConfigurationTab: React.FC<{
             </Box>
           </Alert>
         )}
-        <FilePicker
-          accept={supportsCardBackup ? '.rcfgx,.ncp,.oscfg' : '.rcfgx,.ncp'}
-          label={supportsCardBackup ? 'Выбрать RCFGX, NCP или OSCFG' : 'Выбрать RCFGX или NCP'}
-          filename={cardFilename}
-          disabled={blocked || Boolean(operation || confirmation) || reading === 'topology'}
-          onSelect={file => void loadFile('card', file)}
-        />
+        {taurus ? (
+          <TaurusNcpConfiguration
+            path={path}
+            topologyKey={state?.revision}
+            disabled={busy || !hasTopology || Boolean(confirmation)}
+            firmwareProgress={taurus.firmwareProgress}
+            ncpProgress={taurus.ncpProgress}
+            cardFilename={cardFilename}
+            onCardFile={file => {
+              if (file) void loadFile('card', file);
+              else {
+                setCard(undefined);
+                setCardFilename('');
+                setSelectedTargets([]);
+                setPendingSave(undefined);
+                setError(undefined);
+                setCompatibility(undefined);
+              }
+            }}
+          />
+        ) : (
+          <FilePicker
+            accept={supportsCardBackup ? '.rcfgx,.ncp,.oscfg' : '.rcfgx,.ncp'}
+            label={supportsCardBackup ? 'Выбрать RCFGX, NCP или OSCFG' : 'Выбрать RCFGX или NCP'}
+            filename={cardFilename}
+            disabled={blocked || Boolean(operation || confirmation) || reading === 'topology'}
+            onSelect={file => void loadFile('card', file)}
+          />
+        )}
         {reading === 'card' && <LinearProgress aria-label="Чтение файла" />}
         {card && (
           <>
@@ -724,74 +779,14 @@ const ClassicConfigurationTab: React.FC<{
               </Typography>
             )}
             <Typography variant="subtitle1">Карты для записи</Typography>
-            {knownTargets.length > 1 && (
-              <FormControlLabel
-                control={
-                  <Checkbox
-                    disabled={busy || unsupportedNcp}
-                    checked={targets.length === knownTargets.length}
-                    indeterminate={targets.length > 0 && targets.length < knownTargets.length}
-                    onChange={event => {
-                      setSelectedTargets(event.target.checked ? knownTargets.map(targetKey) : []);
-                    }}
-                  />
-                }
-                label="Выбрать все карты"
-              />
-            )}
             {knownTargets.length ? (
-              <Stack sx={{ maxHeight: 240, overflowY: 'auto', px: 1 }}>
-                {Array.from(portGroups, ([portKey, group]) => {
-                  const portLabel = `Контроллер ${group[0].sender + 1}, порт ${group[0].port + 1}`;
-                  const keys = group.map(targetKey);
-                  const count = keys.filter(key => selectedKeys.has(key)).length;
-                  return (
-                    <React.Fragment key={portKey}>
-                      {selectByPort && (
-                        <FormControlLabel
-                          label={`${portLabel} (${count} из ${group.length})`}
-                          control={
-                            <Checkbox
-                              disabled={busy || unsupportedNcp}
-                              checked={count === group.length}
-                              indeterminate={count > 0 && count < group.length}
-                              onChange={event => {
-                                const next = new Set(selectedKeys);
-                                for (const key of keys) {
-                                  if (event.target.checked) next.add(key);
-                                  else next.delete(key);
-                                }
-                                setSelectedTargets([...next]);
-                              }}
-                            />
-                          }
-                        />
-                      )}
-                      {group.map(target => {
-                        const key = targetKey(target);
-                        return (
-                          <FormControlLabel
-                            key={key}
-                            sx={selectByPort ? { pl: 3 } : undefined}
-                            control={
-                              <Checkbox
-                                checked={selectedKeys.has(key)}
-                                disabled={busy || unsupportedNcp}
-                                onChange={event => toggleTarget(key, event.target.checked)}
-                              />
-                            }
-                            label={
-                              selectByPort
-                                ? `Карта ${target.receivingCard + 1}`
-                                : `${portLabel}, карта ${target.receivingCard + 1}`
-                            }
-                          />
-                        );
-                      })}
-                    </React.Fragment>
-                  );
-                })}
-              </Stack>
+              <ReceivingCardSelection
+                targets={knownTargets}
+                selected={selectedKeys}
+                disabled={busy || unsupportedNcp}
+                selectByPort={selectByPort}
+                onChange={next => setSelectedTargets([...next])}
+              />
             ) : (
               <Typography color="text.secondary">
                 {fromBackup && !cabinet
@@ -843,6 +838,15 @@ const ClassicConfigurationTab: React.FC<{
         )}
       </ConfigurationSection>
 
+      {taurus && allTargets.length > 0 && (
+        <TaurusCalibration
+          key={state?.revision}
+          path={path}
+          addresses={allTargets}
+          progress={taurus.calibrationProgress}
+          disabled={busy || !hasTopology || Boolean(confirmation)}
+        />
+      )}
       <Dialog
         open={Boolean(confirmation)}
         maxWidth={confirmation === 'restore' ? 'md' : 'sm'}
