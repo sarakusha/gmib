@@ -1,9 +1,10 @@
-import { isIPv4, Socket } from 'node:net';
+import { Socket } from 'node:net';
 import type { MibDescription, PortArg } from '@nibus/core';
 import { type Client, IPCClient } from '@nibus/core/ipc/Client';
 import { loadDetection } from '@nibus/detection';
 import type { NibusService } from '@nibus/service';
 import debugFactory from 'debug';
+import { isCharonAddress } from '/@common/charon';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:charon`);
 const retryMs = 3000;
@@ -11,9 +12,11 @@ const retryMs = 3000;
 type Server = NibusService['server'];
 export type NibusTarget = { host: string; port: number };
 
+export const charonPath = (address: string): string => `Charon ${address}:9761`;
+
 // Only a master's physical Charon port can be a target. A relay has a different
 // preamble so even an in-flight connection cannot loop after a change of role.
-function directPath({ portInfo, description }: PortArg): string | undefined {
+function directAddress({ portInfo, description }: PortArg): string | undefined {
   if (
     portInfo.category !== 'charon' ||
     description.category !== 'charon' ||
@@ -22,7 +25,7 @@ function directPath({ portInfo, description }: PortArg): string | undefined {
     return undefined;
   const { path } = portInfo;
   const match = /^Charon ([0-9.]+):9761$/.exec(path);
-  return match && isIPv4(match[1]) ? path : undefined;
+  return match && isCharonAddress(match[1]) ? match[1] : undefined;
 }
 
 class RelayPort {
@@ -82,7 +85,7 @@ class RelayPort {
 /** Subscribe to the master's existing NiBUS port list, without starting a
  * NibusSession (which would probe unrelated serial devices on that computer). */
 export class CharonRelay {
-  private readonly available = new Map<string, string>();
+  private readonly available = new Set<string>();
   private readonly ports = new Map<string, RelayPort>();
   private readonly retries = new Map<string, NodeJS.Timeout>();
   private socket?: IPCClient;
@@ -91,23 +94,27 @@ export class CharonRelay {
 
   constructor(
     private readonly server: Server,
-    private readonly target: NibusTarget,
+    readonly target: NibusTarget,
     private gateways: ReadonlySet<string>,
+    private readonly changed: (address: string, available: boolean) => void,
   ) {
     this.open();
   }
 
-  select(names: ReadonlySet<string>): void {
-    this.gateways = names;
-    for (const path of [...this.ports.keys(), ...this.retries.keys()]) {
-      const gateway = this.available.get(path);
-      if (!gateway || !names.has(gateway)) this.remove(path);
+  addresses(): IterableIterator<string> {
+    return this.ports.keys();
+  }
+
+  select(addresses: ReadonlySet<string>): void {
+    this.gateways = addresses;
+    for (const address of [...this.ports.keys(), ...this.retries.keys()]) {
+      if (!this.available.has(address) || !addresses.has(address)) this.remove(address);
     }
   }
 
   publish(): void {
-    for (const [path, name] of this.available) {
-      if (this.gateways.has(name)) this.add(path);
+    for (const address of this.available) {
+      if (this.gateways.has(address)) this.add(address);
     }
   }
 
@@ -127,9 +134,8 @@ export class CharonRelay {
     watch();
     client.on('online', watch);
     const remember = (info: PortArg) => {
-      const path = directPath(info);
-      const name = info.portInfo.device?.toLowerCase();
-      if (path && name) this.available.set(path, name);
+      const address = directAddress(info);
+      if (address) this.available.add(address);
     };
     client.on('ports', ports => {
       if (this.socket !== socket) return;
@@ -148,10 +154,10 @@ export class CharonRelay {
     });
     client.on('remove', info => {
       if (!ready || this.socket !== socket) return;
-      const path = directPath(info);
-      if (path) {
-        this.available.delete(path);
-        this.remove(path);
+      const address = directAddress(info);
+      if (address) {
+        this.available.delete(address);
+        this.remove(address);
       }
     });
     socket.once('error', error => debug(`Master NiBUS: ${error.message}`));
@@ -162,40 +168,42 @@ export class CharonRelay {
     });
   }
 
-  private add(path: string): void {
-    if (this.ports.has(path) || this.retries.has(path)) return;
+  private add(address: string): void {
+    if (this.ports.has(address) || this.retries.has(address)) return;
     const description = loadDetection()?.mibCategories.charon;
     if (!description) return;
-    const port = new RelayPort(path, this.target, description, () => {
-      if (this.ports.get(path) !== port) return;
-      this.remove(path);
+    const port = new RelayPort(charonPath(address), this.target, description, () => {
+      if (this.ports.get(address) !== port) return;
+      this.remove(address);
       this.retries.set(
-        path,
+        address,
         setTimeout(() => {
-          this.retries.delete(path);
-          this.add(path);
+          this.retries.delete(address);
+          this.add(address);
         }, retryMs).unref(),
       );
     });
     const info = port.toJSON();
     if (this.server.ports[info.portInfo.path]) return;
-    this.ports.set(path, port);
+    this.ports.set(address, port);
     this.server.ports[info.portInfo.path] = port;
     void this.server.broadcast('add', info).catch(error => debug('%s', error));
+    this.changed(address, true);
   }
 
-  private remove(path: string): void {
-    clearTimeout(this.retries.get(path));
-    this.retries.delete(path);
-    const port = this.ports.get(path);
+  private remove(address: string): void {
+    clearTimeout(this.retries.get(address));
+    this.retries.delete(address);
+    const port = this.ports.get(address);
     if (!port) return;
-    this.ports.delete(path);
+    this.ports.delete(address);
     const info = port.toJSON();
     if (this.server.ports[info.portInfo.path] === port) {
       delete this.server.ports[info.portInfo.path];
       void this.server.broadcast('remove', info).catch(error => debug('%s', error));
     }
     port.close();
+    this.changed(address, false);
   }
 
   close(): void {
@@ -204,6 +212,6 @@ export class CharonRelay {
     this.socket?.destroy();
     this.socket = undefined;
     this.available.clear();
-    for (const path of [...this.ports.keys(), ...this.retries.keys()]) this.remove(path);
+    for (const address of [...this.ports.keys(), ...this.retries.keys()]) this.remove(address);
   }
 }

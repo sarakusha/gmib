@@ -1,0 +1,84 @@
+diff --git a/build/index.cjs b/build/index.cjs
+--- a/build/index.cjs
++++ b/build/index.cjs
+@@ -525,4 +525,5 @@
+ 		this.info = info;
+ 		this.socket.on("data", (data) => {
++			if (this.filter && !this.filter(data)) return;
+ 			this.clients.forEach((client) => {
+ 				if (client.writableLength + data.length > CLIENT_BUFFER_LIMIT) client.destroy();
+@@ -647,5 +648,5 @@
+ 			this.remove(address, port, reconnect);
+ 		});
+-		socket.once("connect", () => {
++		const publish = () => {
+ 			if (this.ports.get(address) !== port || socket.destroyed) return;
+ 			connectedAt = Date.now();
+@@ -653,4 +654,9 @@
+ 			this.server.ports[path] = port;
+ 			this.server.broadcast("add", port.toJSON()).catch((error) => debug$3("%s", error));
++		};
++		socket.once("connect", () => {
++			if (this.ports.get(address) !== port || socket.destroyed) return;
++			if (this.prepare) port.filter = this.prepare(socket, address, publish);
++			else publish();
+ 		});
+ 		socket.connect(PORT, address);
+@@ -892,4 +898,5 @@
+ 		if (this.charonDiscovery) throw new Error("Disable built-in Charon discovery first");
+ 		if (!this.gateways) throw new Error("NiBUS service is not running");
++		this.gateways.prepare = this.prepareCharon;
+ 		this.gateways.sync(services);
+ 	}
+diff --git a/build/index.mjs b/build/index.mjs
+--- a/build/index.mjs
++++ b/build/index.mjs
+@@ -494,4 +494,5 @@
+ 		this.info = info;
+ 		this.socket.on("data", (data) => {
++			if (this.filter && !this.filter(data)) return;
+ 			this.clients.forEach((client) => {
+ 				if (client.writableLength + data.length > CLIENT_BUFFER_LIMIT) client.destroy();
+@@ -616,5 +617,5 @@
+ 			this.remove(address, port, reconnect);
+ 		});
+-		socket.once("connect", () => {
++		const publish = () => {
+ 			if (this.ports.get(address) !== port || socket.destroyed) return;
+ 			connectedAt = Date.now();
+@@ -622,4 +623,9 @@
+ 			this.server.ports[path] = port;
+ 			this.server.broadcast("add", port.toJSON()).catch((error) => debug$2("%s", error));
++		};
++		socket.once("connect", () => {
++			if (this.ports.get(address) !== port || socket.destroyed) return;
++			if (this.prepare) port.filter = this.prepare(socket, address, publish);
++			else publish();
+ 		});
+ 		socket.connect(PORT, address);
+@@ -861,4 +867,5 @@
+ 		if (this.charonDiscovery) throw new Error("Disable built-in Charon discovery first");
+ 		if (!this.gateways) throw new Error("NiBUS service is not running");
++		this.gateways.prepare = this.prepareCharon;
+ 		this.gateways.sync(services);
+ 	}
+diff --git a/build/index.d.cts b/build/index.d.cts
+--- a/build/index.d.cts
++++ b/build/index.d.cts
+@@ -80,4 +80,6 @@
+   get path(): string;
+   start(token?: string): Promise<void>;
++  /** Optionally defer publication of an externally discovered gateway and filter its greeting. */
++  prepareCharon?: (socket: Socket, address: string, publish: () => void) => (data: Buffer) => boolean;
+   /** Supply a full _nibus._tcp browser snapshot when using an external browser. */
+   syncCharonGateways(services: readonly NibusAdvertisement[]): void;
+diff --git a/build/index.d.mts b/build/index.d.mts
+--- a/build/index.d.mts
++++ b/build/index.d.mts
+@@ -80,4 +80,6 @@
+   get path(): string;
+   start(token?: string): Promise<void>;
++  /** Optionally defer publication of an externally discovered gateway and filter its greeting. */
++  prepareCharon?: (socket: Socket, address: string, publish: () => void) => (data: Buffer) => boolean;
+   /** Supply a full _nibus._tcp browser snapshot when using an external browser. */
+   syncCharonGateways(services: readonly NibusAdvertisement[]): void;
