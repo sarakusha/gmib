@@ -392,11 +392,15 @@ jobs:
         if:
           ${{ steps.platform_check.outputs.selected == 'true' && matrix.platform == 'windows' &&
           steps.release_check.outputs.skip_build != 'true' }}
+        env:
+          FFMPEG_VERSION: '9.1'
+          FFMPEG_SHA256: '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c'
         run: |
           mkdir -p ffmpeg/win32-x64
           curl --fail --location --retry 5 \
-            https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z \
+            "https://github.com/GyanD/codexffmpeg/releases/download/${FFMPEG_VERSION}/ffmpeg-${FFMPEG_VERSION}-essentials_build.7z" \
             --output ffmpeg/win32-x64/ffmpeg.7z
+          echo "${FFMPEG_SHA256}  ffmpeg/win32-x64/ffmpeg.7z" | sha256sum --check -
           7z x ffmpeg/win32-x64/ffmpeg.7z -offmpeg/win32-x64/extracted
           mv ffmpeg/win32-x64/extracted/ffmpeg-*-essentials_build/bin/ffmpeg.exe ffmpeg/win32-x64/
           mv ffmpeg/win32-x64/extracted/ffmpeg-*-essentials_build/bin/ffprobe.exe ffmpeg/win32-x64/
