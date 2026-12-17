@@ -118,7 +118,7 @@ describe('NovaStar screen writes over HTTP', () => {
     const config = decodeScreenConfig(bytes);
     controller.devices = [{ model: 20, mac: '00:12:34:56:78:9a', portCount: 4 }];
     controller.readTopology.mockResolvedValue(config);
-    for (const operation of ['apply-topology', 'restore-topology']) {
+    for (const operation of ['apply-topology', 'restore-topology', 'export-cards']) {
       expect((await configuration(operation, { file })).status).toBe(400);
       expect((await configuration(operation, { file, expectedRevision: 42 })).status).toBe(400);
     }
@@ -128,7 +128,7 @@ describe('NovaStar screen writes over HTTP', () => {
     expect(preview.sourceRevision).toMatch(/^[a-f0-9]{64}$/);
     expect(preview.sourceRevision).toBe(revision);
     controller.devices = [{ model: 20, mac: '00:12:34:56:78:9b', portCount: 4 }];
-    for (const operation of ['apply-topology', 'restore-topology']) {
+    for (const operation of ['apply-topology', 'restore-topology', 'export-cards']) {
       const conflict = await configuration(operation, { file, expectedRevision: revision });
       expect(conflict.status).toBe(409);
       expect(await conflict.json()).toMatchObject({ code: 'stale_topology' });

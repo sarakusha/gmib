@@ -9,7 +9,9 @@ import createGetScanerFunctionTable from '@novastar/native/api/GetScanerFunction
 import createReadScanCardModle from '@novastar/native/api/ReadScanCardModle';
 import {
   decodeNcpConfig,
+  decodeOscfg,
   decodeReceivingCardConfig,
+  encodeOscfg,
   getReceivingCardParameters,
   type NcpCabinetConfig,
   type NcpSendOptions,
@@ -27,7 +29,7 @@ import type {
   ClassicCardTarget,
 } from '/@common/classicReceivingCard';
 
-import { readClassicTopology } from './classicTopology';
+import { assertSameScrLayout, readClassicSnapshot, readClassicTopology } from './classicTopology';
 
 const flashRegisters = {
   ParameterStore2SpiFlashAddr: 'store',
@@ -279,6 +281,76 @@ function progressReporter(total: number, onProgress?: (progress: ClassicCardProg
       percent: Math.floor(((index + fraction) * 100) / total),
     });
   };
+}
+
+export async function exportClassicCardBackup(
+  controller: ScreenConfigurator,
+  expectedRevision: string,
+  assertCurrent: () => void,
+  onProgress?: (progress: ClassicCardProgress) => void,
+) {
+  const { config: screen, targets } = await readClassicSnapshot(controller, expectedRevision);
+  if (!targets.length) throw new Error('В текущей схеме нет приёмных карт');
+  const selected = validateTargets(targets);
+  const report = progressReporter(selected.length, onProgress);
+  // Use the controller queue for each card. A failed read must never produce a partial backup.
+  const groups = new Map<
+    string,
+    {
+      filename: string;
+      targets: ClassicCardTarget[];
+      config: ReceivingCardConfig;
+    }
+  >();
+  for (const [index, target] of selected.entries()) {
+    assertCurrent();
+    report('read', index);
+    try {
+      const config = await controller.readReceivingCardConfig(target);
+      rcfgxParameters(config);
+      const binary = config.binary;
+      if (!binary) throw new Error('Нет параметров RCCB');
+      const hash = createHash('sha256')
+        .update(binary)
+        .update(JSON.stringify(config.property))
+        .digest('hex');
+      const group = groups.get(hash);
+      if (group) group.targets.push(target);
+      else
+        groups.set(hash, {
+          filename: `${target.sender}_${target.port}_${target.receivingCard}.rcfgx`,
+          targets: [target],
+          config,
+        });
+    } catch (error) {
+      throw new Error(
+        `Карта ${targetLabel(target)} — ${describeError(error)}. Резервная копия не создана.`,
+        { cause: error },
+      );
+    }
+    report('read', index, 1);
+  }
+  assertCurrent();
+  // Reading all cards over USB can take minutes. Verify the same physical layout again.
+  await readClassicSnapshot(controller, expectedRevision);
+  assertCurrent();
+  const bytes = encodeOscfg({ screen, receivingCards: [...groups.values()], readFailures: [] });
+  if (bytes.length > MAX_CLASSIC_FILE_BYTES)
+    throw new RangeError('Размер OSCFG превышает допустимый');
+  const backup = decodeOscfg(bytes);
+  assertSameScrLayout(screen, backup.screen);
+  const saved = new Map(backup.receivingCards.map(group => [group.filename, group]));
+  for (const { filename, targets: mapped, config } of groups.values()) {
+    const restored = saved.get(filename);
+    const binary = config.binary;
+    if (
+      !binary ||
+      !restored?.config.binary?.equals(binary) ||
+      restored.targets.map(targetKey).sort().join(',') !== mapped.map(targetKey).sort().join(',')
+    )
+      throw new Error('Не удалось проверить параметры и адреса карт в OSCFG');
+  }
+  return { content: bytes.toString('base64') };
 }
 
 async function verifyApplied(

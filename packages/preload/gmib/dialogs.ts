@@ -19,9 +19,9 @@ export const showErrorBox: Dialog['showErrorBox'] = (title, content): void => {
 export const showSaveDialogSync = (options: SaveDialogSyncOptions): string | undefined =>
   (ipcRenderer.sendSync('showSaveDialogSync', options) as string | undefined) ?? undefined;
 
-export function saveClassicConfiguration(content: string, extension: 'scr'): boolean {
+export function saveClassicConfiguration(content: string, extension: 'scr' | 'oscfg'): boolean {
   if (
-    extension !== 'scr' ||
+    (extension !== 'scr' && extension !== 'oscfg') ||
     typeof content !== 'string' ||
     !content ||
     content.length > MAX_CLASSIC_BASE64_LENGTH

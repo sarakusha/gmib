@@ -34,7 +34,7 @@ export interface ClassicCardApplyResult {
 }
 
 export type ClassicCardProgress = {
-  phase: 'check' | 'write' | 'save';
+  phase: 'read' | 'check' | 'write' | 'save';
   card: number;
   total: number;
   percent: number;

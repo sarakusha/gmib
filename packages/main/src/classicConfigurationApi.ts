@@ -5,6 +5,7 @@ import { MAX_CLASSIC_BASE64_LENGTH, MAX_CLASSIC_FILE_BYTES } from '/@common/clas
 import master, { ScreenWriteTargetError } from './MasterBrowser';
 import {
   applyClassicReceivingCard,
+  exportClassicCardBackup,
   inspectClassicReceivingCard,
   RcfgxCompatibilityError,
   saveAppliedClassicCards,
@@ -83,6 +84,13 @@ api.post('/:operation', async (req, res) => {
             return readClassicTopology(controller);
           case 'export-topology':
             return exportClassicTopology(controller, requireRevision(expectedRevision));
+          case 'export-cards':
+            return exportClassicCardBackup(
+              controller,
+              requireRevision(expectedRevision),
+              assertCurrent,
+              onProgress,
+            );
           case 'restore-topology':
             return restoreClassicTopology(
               controller,

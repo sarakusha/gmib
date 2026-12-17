@@ -62,6 +62,11 @@ function request<Result>(operation: string) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
     }
     if (
+      operation === 'export-cards' &&
+      !supportsFeature('novastarCardBackup', version, isRemoteSession)
+    )
+      return { error: { status: 404, data: 'Резервная копия OSCFG недоступна на этом хосте' } };
+    if (
       operation === 'save-card' &&
       !supportsFeature('novastarSaveAppliedCards', version, isRemoteSession)
     )
@@ -130,6 +135,9 @@ const classicApi = novastarApi
       exportClassicTopology: build.mutation<{ content: string }, TopologyWrite>({
         queryFn: request<{ content: string }>('export-topology'),
       }),
+      exportClassicCards: build.mutation<{ content: string }, TopologyWrite>({
+        queryFn: request<{ content: string }>('export-cards'),
+      }),
       applyClassicTopology: build.mutation<ClassicTopologyState, WithFile & TopologyWrite>({
         queryFn: request<ClassicTopologyState>('apply-topology'),
         invalidatesTags: topologyTag,
@@ -157,6 +165,7 @@ export const {
   useGetClassicConfigurationQuery,
   useInspectClassicTopologyMutation,
   useExportClassicTopologyMutation,
+  useExportClassicCardsMutation,
   useApplyClassicTopologyMutation,
   useRestoreClassicTopologyMutation,
   useInspectClassicCardMutation,

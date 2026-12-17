@@ -16,6 +16,7 @@ const mock = vi.hoisted(() => ({
   inspectTopology: vi.fn(),
   applyTopology: vi.fn(),
   exportTopology: vi.fn(),
+  exportCards: vi.fn(),
   restore: vi.fn(),
   inspectCard: vi.fn(),
   applyCard: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('../api/classicConfiguration', () => ({
   useGetClassicConfigurationQuery: mock.query,
   useInspectClassicTopologyMutation: () => [mock.inspectTopology],
   useExportClassicTopologyMutation: () => [mock.exportTopology],
+  useExportClassicCardsMutation: () => [mock.exportCards],
   useApplyClassicTopologyMutation: () => [mock.applyTopology],
   useRestoreClassicTopologyMutation: () => [mock.restore],
   useInspectClassicCardMutation: () => [mock.inspectCard],
@@ -290,6 +292,23 @@ describe('NovaStar Classic configuration', () => {
     await click('Конфигурация');
     expect(container.textContent).toContain('Taurus configuration');
     expect(mock.query).not.toHaveBeenCalled();
+  });
+
+  it('saves an OSCFG for all cards without requiring an input file on supported hosts', async () => {
+    mock.remote = true;
+    mock.version = '5.8.0';
+    const saveClassicConfiguration = vi.fn().mockReturnValue(true);
+    vi.stubGlobal('dialogs', { saveClassicConfiguration });
+    mock.exportCards.mockReturnValue(unwrap({ content: 'YWJj' }));
+    render();
+    await click('Конфигурация');
+    expect(buttons('Сохранить все карты в OSCFG')).toHaveLength(0);
+    mock.version = '5.8.1';
+    render();
+    await click('Сохранить все карты в OSCFG');
+    expect(mock.exportCards).toHaveBeenCalledWith({ ...address, expectedRevision: state.revision });
+    expect(saveClassicConfiguration).toHaveBeenCalledWith('YWJj', 'oscfg');
+    expect(mock.applyCard).not.toHaveBeenCalled();
   });
 
   it('saves the inspected current revision locally and previews the original before restore', async () => {

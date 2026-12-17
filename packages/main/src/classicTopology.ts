@@ -223,16 +223,18 @@ function readBackup(value: string) {
   };
 }
 
-function encodeCheckedScr(current: ScrConfig) {
-  const bytes = encodeScreenConfig(current);
+export function assertSameScrLayout(current: ScrConfig, saved: ScrConfig | undefined) {
   if (
-    !isDeepStrictEqual(
-      describeTopology(current.screens),
-      describeTopology(decodeScreenConfig(bytes).screens),
-    )
+    !saved ||
+    !isDeepStrictEqual(describeTopology(current.screens), describeTopology(saved.screens))
   ) {
     throw new Error('Текущая топология не сохраняется в резервной копии SCR без изменений');
   }
+}
+
+function encodeCheckedScr(current: ScrConfig) {
+  const bytes = encodeScreenConfig(current);
+  assertSameScrLayout(current, decodeScreenConfig(bytes));
   return bytes;
 }
 
@@ -455,13 +457,21 @@ export async function readClassicTopology(
   return topologyState(controller, config, warning);
 }
 
-export async function exportClassicTopology(
+export async function readClassicSnapshot(
   controller: TopologyController,
   expectedRevision: string,
 ) {
   const { config, warning } = await readTopology(controller);
   if (!config) throw new Error(warning);
   assertRevision(controller, config, expectedRevision);
+  return { config, targets: summarize(config.screens).targets };
+}
+
+export async function exportClassicTopology(
+  controller: TopologyController,
+  expectedRevision: string,
+) {
+  const { config } = await readClassicSnapshot(controller, expectedRevision);
   const bytes = encodeCheckedScr(config);
   if (bytes.length > MAX_CLASSIC_FILE_BYTES)
     throw new RangeError('Размер SCR превышает допустимый');

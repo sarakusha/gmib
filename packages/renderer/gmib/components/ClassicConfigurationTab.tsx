@@ -34,6 +34,7 @@ import {
   readClassicConfigurationFile,
   useApplyClassicCardMutation,
   useApplyClassicTopologyMutation,
+  useExportClassicCardsMutation,
   useExportClassicTopologyMutation,
   useGetClassicConfigurationQuery,
   useInspectClassicCardMutation,
@@ -168,6 +169,7 @@ const confirmationTitles = {
 const operationTitles = {
   inspectTopology: 'Проверка файла SCR',
   exportTopology: 'Чтение схемы для сохранения',
+  exportCards: 'Создание резервной копии OSCFG',
   inspectCard: 'Проверка файла приёмных карт',
   topology: 'Запись топологии SCR',
   restore: 'Восстановление топологии',
@@ -176,6 +178,7 @@ const operationTitles = {
 };
 
 const phaseTitles = {
+  read: 'Чтение параметров для OSCFG',
   check: 'Проверка карт',
   write: 'Запись параметров',
   save: 'Сохранение во флеш-память',
@@ -207,6 +210,7 @@ const ClassicConfigurationTab: React.FC<{
   const [inspectTopology] = useInspectClassicTopologyMutation();
   const [applyTopology] = useApplyClassicTopologyMutation();
   const [exportTopology] = useExportClassicTopologyMutation();
+  const [exportCards] = useExportClassicCardsMutation();
   const [restoreTopology] = useRestoreClassicTopologyMutation();
   const [inspectCard] = useInspectClassicCardMutation();
   const [applyCard] = useApplyClassicCardMutation();
@@ -228,7 +232,10 @@ const ClassicConfigurationTab: React.FC<{
   const [persist, setPersist] = useState(false);
   const [reading, setReading] = useState<FileKind>();
   const [operation, setOperation] = useState<keyof typeof operationTitles>();
-  const cardProgress = operation === 'card' || operation === 'save' ? progress : undefined;
+  const cardProgress =
+    operation === 'card' || operation === 'save' || operation === 'exportCards'
+      ? progress
+      : undefined;
   const [error, setError] = useState<string>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [compatibility, setCompatibility] = useState<{
@@ -283,6 +290,7 @@ const ClassicConfigurationTab: React.FC<{
     state?.canWriteTopology !== false &&
     Boolean(state?.revision);
   const supportsBackup = supportsFeature('novastarTopologyBackup', version, isRemoteSession);
+  const supportsCardBackup = supportsFeature('novastarCardBackup', version, isRemoteSession);
   const canConfirm = {
     save: hasTopology && showSave,
     topology:
@@ -376,19 +384,33 @@ const ClassicConfigurationTab: React.FC<{
     }
   };
 
-  const saveTopology = async () => {
-    if (busy || locked.current || !state?.revision || !supportsBackup) return;
+  const saveConfiguration = async (format: 'scr' | 'oscfg') => {
+    const cards = format === 'oscfg';
+    if (
+      busy ||
+      locked.current ||
+      !state?.revision ||
+      !(cards ? supportsCardBackup : supportsBackup)
+    )
+      return;
     const request = ++generation.current;
     locked.current = true;
     setError(undefined);
-    setOperation('exportTopology');
+    setOperation(cards ? 'exportCards' : 'exportTopology');
     try {
-      const { content } = await exportTopology({
+      const read = cards ? exportCards : exportTopology;
+      const { content } = await read({
         ...address,
         expectedRevision: state.revision,
       }).unwrap();
-      if (request === generation.current && window.dialogs.saveClassicConfiguration(content, 'scr'))
-        enqueueSnackbar('Схема сохранена в SCR', { variant: 'success' });
+      if (
+        request === generation.current &&
+        window.dialogs.saveClassicConfiguration(content, format)
+      )
+        enqueueSnackbar(
+          cards ? 'Схема и параметры карт сохранены в OSCFG' : 'Схема сохранена в SCR',
+          { variant: 'success' },
+        );
     } catch (reason) {
       if (request === generation.current) {
         setError(errorMessage(reason));
@@ -604,7 +626,7 @@ const ClassicConfigurationTab: React.FC<{
               <Button
                 startIcon={<SaveAsIcon />}
                 disabled={busy || !writable}
-                onClick={() => void saveTopology()}
+                onClick={() => void saveConfiguration('scr')}
                 sx={{ mr: 'auto' }}
               >
                 Сохранить текущую в SCR
@@ -629,7 +651,23 @@ const ClassicConfigurationTab: React.FC<{
         )}
 
         <Divider />
-        <Typography variant="h6">Приёмные карты</Typography>
+        <Stack
+          direction="row"
+          spacing={1}
+          useFlexGap
+          sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+        >
+          <Typography variant="h6">Приёмные карты</Typography>
+          {supportsCardBackup && (
+            <Button
+              startIcon={<SaveAsIcon />}
+              disabled={busy || !writable || !state?.current.targets.length}
+              onClick={() => void saveConfiguration('oscfg')}
+            >
+              Сохранить все карты в OSCFG
+            </Button>
+          )}
+        </Stack>
         <FilePicker
           accept=".rcfgx,.ncp"
           label="Выбрать RCFGX или NCP"

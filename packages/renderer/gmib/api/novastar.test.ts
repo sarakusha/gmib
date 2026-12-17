@@ -128,6 +128,45 @@ describe('NovaStar event snapshot recovery', () => {
 
 describe('classic configuration transport', () => {
   it.each([
+    ['?host=remote&version=5.8.1', '5.8.0', false],
+    ['?host=remote', '5.8.1', true],
+    ['?host=remote&version=5.9.0', undefined, true],
+    ['', '5.8.0', true],
+  ])(
+    'gates exports and deferred saves on %s and session %s',
+    async (search, sessionVersion, supported) => {
+      const { api, store } = await load(true, search, sessionVersion);
+      const { default: classic } = await import('./classicConfiguration');
+      const address = { path: 'COM4', connectionId: 'current' };
+      const request = { ...address, expectedRevision: 'a'.repeat(64) };
+      transport.baseQuery.mockResolvedValue({ data: { content: 'AA==' } });
+      const results = [
+        store.dispatch(classic.endpoints.exportClassicCards.initiate(request)).unwrap(),
+        store.dispatch(classic.endpoints.exportClassicTopology.initiate(request)).unwrap(),
+        store
+          .dispatch(
+            classic.endpoints.saveClassicCard.initiate({ ...address, saveToken: 'pending' }),
+          )
+          .unwrap(),
+      ];
+      if (supported) {
+        await Promise.all(results);
+        expect(transport.baseQuery.mock.calls.map(([args]) => args.url)).toEqual([
+          'novastar/configuration/export-cards',
+          'novastar/configuration/export-topology',
+          'novastar/configuration/save-card',
+        ]);
+      } else {
+        await Promise.all(
+          results.map(result => expect(result).rejects.toMatchObject({ status: 404 })),
+        );
+        expect(transport.baseQuery).not.toHaveBeenCalled();
+      }
+      store.dispatch(api.util.resetApiState());
+    },
+  );
+
+  it.each([
     ['?host=remote&version=5.8.0', undefined, false],
     ['?host=remote&version=5.8.1', '5.8.0', false],
     ['?host=remote', '5.8.1', true],

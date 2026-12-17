@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyClassicReceivingCard,
+  exportClassicCardBackup,
   inspectClassicReceivingCard,
   RcfgxCompatibilityError,
   saveAppliedClassicCards,
@@ -15,14 +16,23 @@ const mocks = vi.hoisted(() => ({
   decodeRcfgx: vi.fn(),
   getParameters: vi.fn(),
   readTopology: vi.fn(),
+  snapshot: vi.fn(),
+  encodeOscfg: vi.fn(),
+  decodeOscfg: vi.fn(),
 }));
 vi.mock('@novastar/screen', async importOriginal => ({
   ...(await importOriginal<typeof import('@novastar/screen')>()),
   decodeNcpConfig: mocks.decodeNcp,
   decodeReceivingCardConfig: mocks.decodeRcfgx,
   getReceivingCardParameters: mocks.getParameters,
+  encodeOscfg: mocks.encodeOscfg,
+  decodeOscfg: mocks.decodeOscfg,
 }));
-vi.mock('../src/classicTopology', () => ({ readClassicTopology: mocks.readTopology }));
+vi.mock('../src/classicTopology', () => ({
+  readClassicTopology: mocks.readTopology,
+  readClassicSnapshot: mocks.snapshot,
+  assertSameScrLayout: vi.fn(),
+}));
 
 const first = { sender: 0, port: 0, receivingCard: 0 };
 const second = { sender: 1, port: 1, receivingCard: 2 };
@@ -116,6 +126,53 @@ beforeEach(() => {
 });
 
 describe('classic receiving card configuration', () => {
+  it('exports identical cards as a single profile, rechecks the layout and verifies the archive', async () => {
+    const config = { ...rccb, binary: bytes };
+    const readReceivingCardConfig = vi.fn().mockResolvedValue(config);
+    const controller = { readReceivingCardConfig } as unknown as Parameters<
+      typeof exportClassicCardBackup
+    >[0];
+    mocks.snapshot.mockResolvedValue({ config: { screens: [] }, targets: [first, second] });
+    mocks.encodeOscfg.mockReturnValue(bytes);
+    mocks.decodeOscfg.mockImplementation(() => mocks.encodeOscfg.mock.calls.at(-1)?.[0]);
+    const progress = vi.fn();
+    const run = () => exportClassicCardBackup(controller, 'rev', vi.fn(), progress);
+    await expect(run()).resolves.toEqual({ content: bytes.toString('base64') });
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    expect(readReceivingCardConfig.mock.calls).toEqual([[first], [second]]);
+    expect(mocks.encodeOscfg).toHaveBeenCalledWith({
+      screen: { screens: [] },
+      readFailures: [],
+      receivingCards: [{ filename: '0_0_0.rcfgx', targets: [first, second], config }],
+    });
+    expect(progress).toHaveBeenLastCalledWith({ phase: 'read', card: 2, total: 2, percent: 100 });
+    mocks.decodeOscfg.mockReturnValueOnce({ receivingCards: [] });
+    await expect(run()).rejects.toThrow('проверить параметры');
+  });
+
+  it('never exports partial card data, a changed topology or an empty map', async () => {
+    const config = { ...rccb, binary: bytes };
+    const readReceivingCardConfig = vi
+      .fn()
+      .mockResolvedValue(config)
+      .mockResolvedValueOnce(config)
+      .mockRejectedValueOnce(new Error('offline'));
+    const controller = { readReceivingCardConfig } as unknown as Parameters<
+      typeof exportClassicCardBackup
+    >[0];
+    const snapshot = { config: { screens: [] }, targets: [first, second] };
+    mocks.snapshot
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(snapshot)
+      .mockRejectedValueOnce(new Error('stale'))
+      .mockResolvedValueOnce({ ...snapshot, targets: [] });
+    const run = () => exportClassicCardBackup(controller, 'rev', vi.fn());
+    await expect(run()).rejects.toThrow(/2\/2\/3.*offline/);
+    await expect(run()).rejects.toThrow('stale');
+    await expect(run()).rejects.toThrow('нет приёмных карт');
+    expect(mocks.encodeOscfg).not.toHaveBeenCalled();
+  });
+
   it('inspects file type, cabinet model and writable records', async () => {
     await expect(inspectClassicReceivingCard(bytes, 'test.NCP')).resolves.toEqual({
       format: 'ncp',
