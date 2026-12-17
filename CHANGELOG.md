@@ -2,6 +2,54 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [5.8.1](https://github.com/sarakusha/gmib/compare/v5.8.0...v5.8.1) (2026-12-17)
+
+### Features
+
+* add Ethernet diagnostics for NovaStar receiving cards ([75f3183](https://github.com/sarakusha/gmib/commit/75f31830119bf73daba9b98e0fc76c1d09c82666))
+* align Taurus configuration and card selection with NovaStar Classic ([8d243a3](https://github.com/sarakusha/gmib/commit/8d243a32a9b90b338b71a34be4182c943b2b0222))
+* back up NovaStar receiving cards and topology to OSCFG ([8ea3629](https://github.com/sarakusha/gmib/commit/8ea3629e23cca6ef387424863bb437f31ece2197))
+* compare NovaStar cabinet layouts in SCR previews ([04b6248](https://github.com/sarakusha/gmib/commit/04b6248a98ba88f582e867947ec4f16c73249316))
+* confirm NovaStar RCFGX size and driver mismatches ([98d7d9e](https://github.com/sarakusha/gmib/commit/98d7d9ef0c3de421de016c737a5606e63f7ef885))
+* enable cabinet mapping on authenticated Taurus players ([e0b41d9](https://github.com/sarakusha/gmib/commit/e0b41d91613d47b319e3fc803250ea17f55843a2))
+* enable Ethernet diagnostics for authenticated Taurus players ([5477a72](https://github.com/sarakusha/gmib/commit/5477a721d608891189f794ab72e906e93e676c57))
+* follow Charon BUSY replies through the GMIB holding the gateway ([c6ee5a2](https://github.com/sarakusha/gmib/commit/c6ee5a2a8f9211d618849c5a8f42656d417729f2))
+* manage manual Charon IPv4 addresses from Devices ([77862e3](https://github.com/sarakusha/gmib/commit/77862e3a63349f29f01a1b3b6dedd92f7d471c56))
+* move Ethernet diagnostics to the telemetry toolbar ([af16d50](https://github.com/sarakusha/gmib/commit/af16d503278dead5678aea211ab01e3cf3270f45))
+* preview and save module calibration separately on MCTRL and Taurus ([e4f002f](https://github.com/sarakusha/gmib/commit/e4f002f8d2a7b861db969ff90ee050cea372b334))
+* preview original NovaStar topology and export current SCR ([74d5782](https://github.com/sarakusha/gmib/commit/74d57828e15da41c0fe36495d1854aad86451299))
+* report progress for NovaStar receiving card operations ([faabda6](https://github.com/sarakusha/gmib/commit/faabda685346430125e3d12c3d86252d4a68fa55))
+* restore mapped NovaStar card profiles from OSCFG ([706a1ce](https://github.com/sarakusha/gmib/commit/706a1ce33750756ab562cbe80cc96edabaae7703))
+* save verified NovaStar card settings without retransmitting RCFGX ([03ba642](https://github.com/sarakusha/gmib/commit/03ba6424fc702b7b84a1cc711218114905a95596))
+* select NovaStar receiving cards by sender port ([29bfac9](https://github.com/sarakusha/gmib/commit/29bfac902c48fc6495917dc78f36a36e2166f52c))
+* share Charon gateways through the elected GMIB master ([f8dbfe8](https://github.com/sarakusha/gmib/commit/f8dbfe812ddf58656256ec4dc7747b12baf66548))
+* share port-colored telemetry across NovaStar devices ([b363842](https://github.com/sarakusha/gmib/commit/b363842bfc56313b69bc348cc3b4695330622eef))
+* show Charon connection help on demand ([60de875](https://github.com/sarakusha/gmib/commit/60de875765033ba023d7a68f04ac17c940a6f1a9))
+* show Taurus telemetry with consistent NovaStar port colors ([a4a92cf](https://github.com/sarakusha/gmib/commit/a4a92cf6bed6a50d1df4daefdef535ed835d3f32))
+* support Taurus configuration through the NovaStar master ([b078725](https://github.com/sarakusha/gmib/commit/b0787253456004c1ed2be4308cc5d285917ca0f7))
+* unify NovaStar configuration actions and card selection ([3dd7cd8](https://github.com/sarakusha/gmib/commit/3dd7cd82b18d40d3e4ad31a39d724554e8b8eaeb))
+* verify Taurus SCR round trips ([fef6b35](https://github.com/sarakusha/gmib/commit/fef6b3554415676140042bd1a1da57ff400034a7))
+
+### Bug Fixes
+
+* bound NovaStar discovery and list requests ([66c2666](https://github.com/sarakusha/gmib/commit/66c266661b24949b3cd60b98a659135edfad743b))
+* clarify NiBUS device search in the toolbar and dialog ([c28e4ae](https://github.com/sarakusha/gmib/commit/c28e4ae2f18198aaeb7889b19070a54eb9c07954))
+* improve Ethernet help readability and table spacing ([2d1e358](https://github.com/sarakusha/gmib/commit/2d1e358b88b0609a852da99e29a15c84658a0796))
+* keep connection icons clear of device labels ([c74696a](https://github.com/sarakusha/gmib/commit/c74696a6c8ddee6994a4d305ac5fe856a1010c60))
+* keep long filenames within the file picker ([63aed65](https://github.com/sarakusha/gmib/commit/63aed65928f2782adcfa3d7236d48d6b83ad24cf))
+* omit echoed NovaStar tables from OSCFG and report affected cards ([59fdfd9](https://github.com/sarakusha/gmib/commit/59fdfd960b1bbc119e30ddf84c28c98708d04acb))
+* preflight all selected NovaStar cards before NCP writes ([cab3e57](https://github.com/sarakusha/gmib/commit/cab3e574ef13be5a2238446947b68324aa8991f2))
+* reconnect USB NovaStar controllers after power loss ([ac3e24e](https://github.com/sarakusha/gmib/commit/ac3e24ebd37d6d0f654f4f92f76df511c419ce53))
+* recover NovaStar discovery when the master disappears ([4a7fcdc](https://github.com/sarakusha/gmib/commit/4a7fcdcdb68f006d0d3d8cd8b879a84b6535c244))
+* register existing USB controllers with the new NovaStar master ([1f56543](https://github.com/sarakusha/gmib/commit/1f565439c927d58f94830fb14abf9eeb81849510))
+* reject stale NovaStar topology writes and restores ([ff47283](https://github.com/sarakusha/gmib/commit/ff47283f466d438da534835fe3dc45ae85845727))
+* separate topology and receiving card controls in NovaStar configuration ([efda7bc](https://github.com/sarakusha/gmib/commit/efda7bcb49e5553d4aac735275605566da2e330f))
+* show excluded card notice only when confirming topology changes ([367e0de](https://github.com/sarakusha/gmib/commit/367e0def5f3a2b74bd3dc9b009d8dc9c9cd71a0d))
+* show NCP flash saves only at confirmation and preview erasure ([dd99282](https://github.com/sarakusha/gmib/commit/dd99282be83d83f0d8e5aa836f175bc9ef845d0c))
+* show network icons for Charon and Taurus ([53bfc1d](https://github.com/sarakusha/gmib/commit/53bfc1dde2c97b71b7da99184f21b4c400599b9c))
+* use the advertised GMIB master address behind mDNS reflectors ([3b0cad9](https://github.com/sarakusha/gmib/commit/3b0cad994e054e9f531ec50c35570a2222e1f310))
+* warn about MCTRL300 virtual mode only for incompatible SCR files ([83eff21](https://github.com/sarakusha/gmib/commit/83eff21de11848399ffbe38cb1742138a0f4e578))
+
 ## [5.8.0](https://github.com/sarakusha/gmib/compare/v5.7.8...v5.8.0) (2026-12-16)
 
 ### Features
