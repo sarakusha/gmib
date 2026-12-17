@@ -1,6 +1,6 @@
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
-import LanIcon from '@mui/icons-material/Lan';
+import LanIcon from '@mui/icons-material/LanOutlined';
 import LinkIcon from '@mui/icons-material/Link';
 import ReloadIcon from '@mui/icons-material/Refresh';
 import UsbIcon from '@mui/icons-material/Usb';
@@ -92,20 +92,19 @@ const getItems = (addresses: string[], devices: DeviceStateWithParent[]): Device
 const noWrap = { noWrap: true };
 
 const Wrapper = styled('div')`
-  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
 `;
 
 const kindStyle: Interpolation<{ theme: Theme }> = ({ theme }) =>
   css({
     color: theme.palette.primary.light,
-    position: 'absolute',
-    bottom: 0,
-    right: -16,
-    fontSize: '1em',
+    fontSize: 14,
   });
 
 const StyledLinkIcon = styled(LinkIcon)(kindStyle);
-
 const StyledUsbIcon = styled(UsbIcon)(kindStyle);
 const StyledLanIcon = styled(LanIcon)(kindStyle);
 

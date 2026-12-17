@@ -93,7 +93,7 @@ describe('Devices refresh', () => {
     act(() => root.render(<Devices />));
     const icon = (id: string) => container.querySelector(`[data-id="${id}"] svg:last-child`);
     for (const id of ['gateway', 'relay', 'taurus:123', '192.168.0.11:5200']) {
-      expect(icon(id)?.getAttribute('data-testid')).toBe('LanIcon');
+      expect(icon(id)?.getAttribute('data-testid')).toBe('LanOutlinedIcon');
     }
     expect(icon('taurus:123')?.getAttribute('aria-label')).toContain('192.168.0.10:16606');
     expect(icon('child')?.getAttribute('data-testid')).toBe('LinkIcon');
