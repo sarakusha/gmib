@@ -363,11 +363,14 @@ const localTransportTimer = setInterval(() => {
   if (useLocalNovastar || !hasLocalNovastarTransport()) return;
   useLocalNovastar = true;
   clearTimeout(timeout);
-  void stopMasterService().finally(async () => {
+  void stopMasterService().finally(() => {
+    if (isClosing) return;
     masterProxy = undefined;
-    await master.close();
     isMaster = true;
-    master.open();
+    // A new Taurus network interface must not drop an existing NiBUS serial bridge.
+    if (!master.open()) {
+      void master.discover().catch(error => debug(`Local NovaStar discovery failed: ${error}`));
+    }
     ready.resolve();
     debug('using local NovaStar transport');
   });

@@ -23,7 +23,7 @@ import type {
 import debugFactory from 'debug';
 
 import { createHash, randomUUID } from 'crypto';
-import { connect } from 'net';
+import { connect, type Socket as TcpSocket } from 'net';
 import dgram, { type Socket } from 'dgram';
 import { networkInterfaces } from 'os';
 import pathModule from 'node:path';
@@ -178,6 +178,13 @@ class SafeScreenConfigurator extends ScreenConfigurator {
   timeout: NodeJS.Timeout | undefined;
 }
 
+type SerialPort = {
+  socket: TcpSocket;
+  connection?: Connection<TcpSocket>;
+  timer?: NodeJS.Timeout;
+  checking?: Promise<void>;
+};
+
 type TaurusControl = {
   info: TaurusPlayerInfo;
   client?: TaurusClient;
@@ -200,6 +207,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   private gmibAddressSources = new Map<string, Set<string>>();
 
   private novastarControls = new Map<string, SafeScreenConfigurator>();
+
+  // The USB bridge can stay connected while the sender has no power.
+  private serialPorts = new Map<string, SerialPort>();
 
   private taurusControls = new Map<string, TaurusControl>();
 
@@ -234,7 +244,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       return undefined;
     }
     const clearTelemetry = () => this.telemetry.cache.delete(address);
-    if (controller) controller.session.connection.once('close', clearTelemetry);
+    if (controller && !controller.isSerial)
+      controller.session.connection.once('close', clearTelemetry);
     else taurusClient?.connection.stream.once('close', clearTelemetry);
     const loader = controller
       ? new NovastarLoader(controller)
@@ -350,20 +361,37 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     this.novastarControls.delete(address);
   };
 
+  private removeSerialController(address: string): void {
+    const controller = this.novastarControls.get(address);
+    if (!controller?.isSerial) return;
+    clearTimeout(controller.timeout);
+    const telemetry: NovastarTelemetry | undefined = this.telemetry.cache.get(address);
+    void telemetry?.cancel();
+    this.telemetry.cache.delete(address);
+    this.sensors.delete(address);
+    this.novastarControls.delete(address);
+    this.emit('remove', address);
+  }
+
+  private handleTimeout(address: string, controller: SafeScreenConfigurator): void {
+    if (controller.isSerial) this.removeSerialController(address);
+    else controller.session.close();
+  }
+
   private async updateState(address: string): Promise<void> {
     const controller = this.novastarControls.get(address);
-    if (!controller) return;
+    if (!controller || (controller.isSerial && controller.isBusy)) return;
     const hasDVISignalIn = await controller.ReadHasDVISignalIn();
+    if (this.novastarControls.get(address) !== controller) return;
     if (hasDVISignalIn == null) {
-      controller.session.close();
-    } else {
-      this.emit('change', address, {
-        hasDVISignalIn,
-      });
+      this.handleTimeout(address, controller);
+      return;
     }
+    this.emit('change', address, { hasDVISignalIn });
     let attempts = this.sensors.get(address) ?? 3;
     if (attempts > 0) {
       const value = await controller.ReadFirstFuncCardLightSensor();
+      if (this.novastarControls.get(address) !== controller) return;
       if (value != null) {
         this.emit('illuminance', address, value);
         attempts = 3;
@@ -373,9 +401,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     if (attempts <= -5) attempts = 1;
     this.sensors.set(address, attempts);
 
-    setTimeout(() => {
-      void this.updateState(address);
-    }, 30000).unref();
+    if (!controller.isSerial) {
+      setTimeout(() => {
+        void this.updateState(address);
+      }, 30000).unref();
+    }
   }
 
   async getNovastar(address: string, first = false): Promise<Novastar | undefined> {
@@ -383,8 +413,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     if (!controller) return undefined;
     try {
       const hasDVISignalIn = await controller.ReadHasDVISignalIn();
+      if (this.novastarControls.get(address) !== controller) return undefined;
       if (hasDVISignalIn == null) {
-        controller.session.close();
+        this.handleTimeout(address, controller);
         return undefined;
       }
       if (first) {
@@ -406,7 +437,13 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           chipType: await controller.ReadFirstChipType(index),
         };
         return screen;
-      }).then(scrs => this.emit('change', address, { screens: scrs, isBusy: controller.isBusy }));
+      })
+        .then(scrs => {
+          if (this.novastarControls.get(address) === controller) {
+            this.emit('change', address, { screens: scrs, isBusy: controller.isBusy });
+          }
+        })
+        .catch(error => debug(`Screen properties unavailable for ${address}: ${error}`));
       return {
         path: address,
         info: controller.devices[0],
@@ -446,7 +483,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     if (controller.configurationBusy) return;
     this.emit('change', address, { isBusy: true });
     await controller.safeReload();
+    if (this.novastarControls.get(address) !== controller) return;
     const novastar = await this.getNovastar(address, first);
+    if (this.novastarControls.get(address) !== controller) return;
     if (novastar) this.emit('update', novastar);
     else this.emit('change', address, { isBusy: controller.isBusy });
   }
@@ -1350,6 +1389,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   async discover(): Promise<void> {
+    const pending = [...this.serialPorts.keys()].filter(id => !this.novastarControls.has(id));
+    await Promise.all([this.discoverNetwork(), ...pending.map(id => this.checkSerial(id))]);
+  }
+
+  private async discoverNetwork(): Promise<void> {
     if (!this.running) return;
     clearTimeout(this.finder);
     if (this.discovery) return this.discovery;
@@ -1362,7 +1406,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       if (this.running) {
         this.finder = setTimeout(
           () =>
-            void this.discover().catch(error =>
+            void this.discoverNetwork().catch(error =>
               debug(`NovaStar discovery failed: ${(error as Error).message}`),
             ),
           this.discoveryOptions.interval ?? 30000,
@@ -1380,7 +1424,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     net.on('disconnect', this.disconnectHandler);
     net.on('close', this.closeHandler);
 
-    void this.discover().catch(error =>
+    void this.discoverNetwork().catch(error =>
       debug(`Initial NovaStar discovery failed: ${(error as Error).message}`),
     );
     this.emit('open');
@@ -1389,6 +1433,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   async close(): Promise<boolean> {
+    for (const port of this.serialPorts.values()) {
+      port.connection?.close();
+      port.socket.destroy();
+    }
+    this.serialPorts.clear();
     if (!this.running) return false;
     this.running = false;
     clearTimeout(this.finder);
@@ -1419,6 +1468,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     const controllers = Promise.all(
       [...this.novastarControls.entries()].map(async ([address, controller]) => {
         const novastar = await this.getNovastar(address, true);
+        if (this.novastarControls.get(address) !== controller) return undefined;
         return (
           novastar ?? {
             path: address,
@@ -1432,7 +1482,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       }),
     );
     return controllers.then(items => [
-      ...items,
+      ...items.filter(notEmpty),
       ...[...this.taurusControls.entries()].map(([path, control]) => ({
         path,
         isBusy: Boolean(control.connecting),
@@ -1442,52 +1492,75 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     ]);
   };
 
-  /**
-   * Connect to shared serial connection
-   * @param path
-   * @param port
-   * @param host
-   */
-  createSerialConnection(path: string, port: number, host = ''): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const id = `${isLocalhost(host) ? '' : host}${path.startsWith('/') ? '' : '/'}${path}`;
-      if (this.novastarControls.has(id)) resolve();
-      const socket = connect(port, host, () => {
-        socket.write(path);
-        setTimeout(() => {
-          const connection = new Connection(socket);
-          const ctrl = new SafeScreenConfigurator(connection);
-          ctrl.isSerial = true;
-          // console.log('SESSION', Object.keys(ctrl.session));
-          this.novastarControls.get(id)?.session.close();
-          this.novastarControls.set(id, ctrl);
-          this.emit('add', {
-            path: id,
-            isBusy: ctrl.isBusy,
-            connected: true,
-            mappingEnabled: ctrl.mappingEnabled,
-            configurationId: ctrl.configurationId,
-          });
-          setTimeout(() => {
-            void this.reload(id, true);
-          }, 1000);
-          setTimeout(() => {
-            void this.updateState(id);
-          }, 30000).unref();
-          socket.once('close', () => {
-            connection.close();
-          });
-          connection.once('close', () => {
-            if (this.novastarControls.get(id) === ctrl) {
-              this.emit('remove', id);
-              this.novastarControls.delete(id);
-            }
-            if (!socket.destroyed) socket.destroy();
-          });
-          resolve();
-        }, 100);
+  private async probeSerial(id: string, connection: Connection<TcpSocket>): Promise<void> {
+    const controller = new SafeScreenConfigurator(connection);
+    controller.isSerial = true;
+    // A reply without DVI input is valid. Only enumerate the screen once the sender responds.
+    const signal = await controller.ReadHasDVISignalIn();
+    if (signal == null || !connection.isConnected) return;
+    this.novastarControls.set(id, controller);
+    this.emit('add', {
+      path: id,
+      isSerial: true,
+      isBusy: true,
+      connected: true,
+      hasDVISignalIn: signal,
+      mappingEnabled: controller.mappingEnabled,
+      configurationId: controller.configurationId,
+    });
+    await this.reload(id, true);
+  }
+
+  private checkSerial(id: string): Promise<void> {
+    const port = this.serialPorts.get(id);
+    if (!port?.connection?.isConnected) return Promise.resolve();
+    if (port.checking) return port.checking;
+    clearTimeout(port.timer);
+    const check = this.novastarControls.has(id)
+      ? this.updateState(id)
+      : this.probeSerial(id, port.connection);
+    port.checking = check
+      .catch(error => debug(`Serial check failed for ${id}: ${error}`))
+      .finally(() => {
+        port.checking = undefined;
+        if (port.connection?.isConnected) {
+          port.timer = setTimeout(() => void this.checkSerial(id), 30000).unref();
+        }
       });
+    return port.checking;
+  }
+
+  createSerialConnection(path: string, port: number, host = ''): Promise<void> {
+    const id = `${isLocalhost(host) ? '' : host}${path.startsWith('/') ? '' : '/'}${path}`;
+    if (this.serialPorts.has(id)) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const socket = connect(port, host);
+      const serial: SerialPort = { socket };
+      this.serialPorts.set(id, serial);
       socket.once('error', reject);
+      socket.once('close', () => {
+        if (serial.connection) {
+          serial.connection.close();
+        } else {
+          if (this.serialPorts.get(id) === serial) this.serialPorts.delete(id);
+          reject(new Error(`Serial port closed: ${id}`));
+        }
+      });
+      socket.once('connect', () => {
+        socket.write(path);
+        const connection = new Connection(socket);
+        serial.connection = connection;
+        connection.once('close', () => {
+          clearTimeout(serial.timer);
+          if (this.serialPorts.get(id) === serial) {
+            this.serialPorts.delete(id);
+            this.removeSerialController(id);
+          }
+          socket.destroy();
+        });
+        serial.timer = setTimeout(() => void this.checkSerial(id), 1000).unref();
+        resolve();
+      });
     });
   }
 }
