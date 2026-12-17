@@ -113,15 +113,7 @@ export default function TaurusTelemetry({ screens, selectors, loading, failed, r
           </Typography>
         )
       }
-      help={
-        <>
-          <p>Положение карт соответствует схеме экрана. Цвет полосы обозначает порт.</p>
-          <p>
-            Показания относятся к последнему опросу. Выберите параметры на панели инструментов и
-            повторите опрос.
-          </p>
-        </>
-      }
+      help={cards.length > 0 && <p>После смены параметров повторите опрос.</p>}
     >
       {!ready ? (
         <Alert severity="info">Войдите в Taurus на вкладке «Свойства».</Alert>
