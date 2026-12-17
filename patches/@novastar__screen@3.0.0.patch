@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 705db7a092207204143942a179ffbaba28a66737..8d9c580272a7f471cf7d9d9830696e1b86ce64b6 100644
+index 705db7a092207204143942a179ffbaba28a66737..200dcc4be6ca70a147766f3ed61664ab28947872 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -91,6 +91,8 @@ let _novastar_native_SubpixelLightPointLayout = require("@novastar/native/Subpix
@@ -211,7 +211,57 @@ index 705db7a092207204143942a179ffbaba28a66737..8d9c580272a7f471cf7d9d9830696e1b
  		const entry = {
  			sender,
  			controller,
-@@ -5383,10 +5467,29 @@ var ScreenConfigurator = class {
+@@ -4715,6 +4799,21 @@ async function transferCoefficients(session, target, request, stage) {
+ 		throw new Error(`Could not confirm calibration ${stage} on ${target.sender}/${target.port}/${target.receivingCard}`, { cause });
+ 	}
+ }
++async function saveActiveCoefficients(session, target) {
++	const { sender, port, receivingCard } = target;
++	await transferCoefficients(session, target, (0, _novastar_native_api_SetCoefficientStore2SpiFlash.default)(sender, port, receivingCard, false, normalBrightnessAndChroma), "save to receiving-card flash");
++}
++/**
++* Save the active normal brightness/chroma coefficients from RAM to SPI flash on one
++* zero-based receiving card. Resolves after acknowledgement and readiness. Issues
++* the save once and leaves the LED modules untouched.
++* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++*/
++async function persistReceivingCardCalibration(session, target) {
++	const selected = { ...target };
++	assertReceivingCardTarget(selected);
++	return queueCalibration(session, () => saveActiveCoefficients(session, selected));
++}
+ /**
+ * Recheck one receiving card and load normal brightness/chroma coefficients from its
+ * installed LED modules into RAM. With `persist: true`, also save them to that card's
+@@ -4734,10 +4833,7 @@ async function restoreReceivingCardCalibration(session, target, options = {}) {
+ 		if (inspection.flash.status !== "ready") throw new Error(`Cannot restore calibration on ${sender}/${port}/${receivingCard}: ${inspection.flash.status}`);
+ 		const load = (0, _novastar_native_api_SetCoefficientReloadFromIIcFlash.default)(sender, port, receivingCard, false, normalBrightnessAndChroma);
+ 		await transferCoefficients(session, selected, load, "load from module flash");
+-		if (persist) {
+-			const save = (0, _novastar_native_api_SetCoefficientStore2SpiFlash.default)(sender, port, receivingCard, false, normalBrightnessAndChroma);
+-			await transferCoefficients(session, selected, save, "save to receiving-card flash");
+-		}
++		if (persist) await saveActiveCoefficients(session, selected);
+ 		return {
+ 			...inspection,
+ 			persisted: persist
+@@ -5366,6 +5462,15 @@ var ScreenConfigurator = class {
+ 	}
+ 	#inspectCalibration = this.queue((target) => inspectReceivingCardCalibration(this.session, target));
+ 	/**
++	* Save active normal brightness/chroma coefficients in the selected receiving card's
++	* RAM to its SPI flash. Resolves after acknowledgement and readiness.
++	* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++	*/
++	persistReceivingCardCalibration(target) {
++		return this.#persistCalibration({ ...target });
++	}
++	#persistCalibration = this.queue((target) => persistReceivingCardCalibration(this.session, target));
++	/**
+ 	* Check all installed module flash slots and load their normal brightness/chroma coefficients
+ 	* into the selected card's RAM. Pass `{ persist: true }` to save them in the card's SPI flash.
+ 	* Returns the preflight report and whether the save completed. A failed transfer rejects.
+@@ -5383,10 +5488,29 @@ var ScreenConfigurator = class {
  	*/
  	setMapping = this.queue((enabled) => setMapping(this.session, enabled));
  	/**
@@ -242,7 +292,7 @@ index 705db7a092207204143942a179ffbaba28a66737..8d9c580272a7f471cf7d9d9830696e1b
  	*/
  	diagnoseScreen(options = {}) {
  		return this.#diagnose(cloneConfigValue(options));
-@@ -5497,7 +5600,8 @@ var ScreenConfigurator = class {
+@@ -5497,7 +5621,8 @@ var ScreenConfigurator = class {
  	/**
  	* Read the active register configuration of one zero-based physical target for RCFGX export.
  	* See observed for decoded XML fields and registers for the data returned by hardware.
@@ -252,7 +302,7 @@ index 705db7a092207204143942a179ffbaba28a66737..8d9c580272a7f471cf7d9d9830696e1b
  	*/
  	readReceivingCardConfig = (target) => this.#readCard({ ...target });
  	#readCard = this.queue((target) => readReceivingCardConfig(this.session, target));
-@@ -6559,6 +6663,7 @@ exports.decodeReceivingCardConfig = decodeReceivingCardConfig;
+@@ -6559,6 +6684,7 @@ exports.decodeReceivingCardConfig = decodeReceivingCardConfig;
  exports.decodeReceivingCardFirmware = decodeReceivingCardFirmware;
  exports.decodeScreenConfig = decodeScreenConfig;
  exports.decodeSystemConfig = decodeSystemConfig;
@@ -260,7 +310,15 @@ index 705db7a092207204143942a179ffbaba28a66737..8d9c580272a7f471cf7d9d9830696e1b
  exports.diagnoseScreen = diagnoseScreen;
  exports.encodeOscfg = encodeOscfg;
  exports.encodeReceivingCardConfig = encodeReceivingCardConfig;
-@@ -6603,5 +6708,6 @@ exports.saveScreenConfig = saveScreenConfig;
+@@ -6587,6 +6713,7 @@ exports.loadReceivingCardConfig = loadReceivingCardConfig;
+ exports.loadScanBoardConfig = loadScanBoardConfig;
+ exports.loadScreenConfig = loadScreenConfig;
+ exports.loadSystemConfig = loadSystemConfig;
++exports.persistReceivingCardCalibration = persistReceivingCardCalibration;
+ exports.persistReceivingCardConfig = persistReceivingCardConfig;
+ exports.preflightOscfgRestore = preflightOscfgRestore;
+ exports.readCalibrationSource = readCalibrationSource;
+@@ -6603,5 +6730,6 @@ exports.saveScreenConfig = saveScreenConfig;
  exports.saveSystemConfig = saveSystemConfig;
  exports.sendNcpCabinetConfig = sendNcpCabinetConfig;
  exports.setMapping = setMapping;
@@ -269,7 +327,7 @@ index 705db7a092207204143942a179ffbaba28a66737..8d9c580272a7f471cf7d9d9830696e1b
  //# sourceMappingURL=index.cjs.map
 \ No newline at end of file
 diff --git a/dist/index.d.cts b/dist/index.d.cts
-index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d05320c23b4e 100644
+index 2161aaf3d8b70462fe1d57b2284efff164128c4f..409d184d5ae7fb8153f5fdd31d5ebe9184896032 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
 @@ -34,6 +34,8 @@ import "@novastar/native/api/ReadAllStatus";
@@ -281,7 +339,21 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
  import "@novastar/native/api/ReadScanerCountOfSenderCard";
  import "@novastar/native/api/WriteSenderCardToGetScanerCount";
  import { SenderRedundancyInfo, SenderRedundancyInfo as SenderRedundancyInfo$1 } from "@novastar/native/SenderRedundancyInfo";
-@@ -199,7 +201,16 @@ type DiagnosticProbe<T> = {
+@@ -135,6 +137,13 @@ interface CalibrationRestoreResult extends ReceivingCardCalibrationInspection {
+  * @see Nova.LCT.GigabitSystem.CorrectionConfig.dll — FlashCheckSyncService.ExecuteLightPlankVerifyPipeline
+  */
+ export declare function inspectReceivingCardCalibration(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardCalibrationInspection>;
++/**
++ * Save the active normal brightness/chroma coefficients from RAM to SPI flash on one
++ * zero-based receiving card. Resolves after acknowledgement and readiness. Issues
++ * the save once and leaves the LED modules untouched.
++ * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++ */
++export declare function persistReceivingCardCalibration(session: SessionAPI, target: ReceivingCardTarget): Promise<void>;
+ /**
+  * Recheck one receiving card and load normal brightness/chroma coefficients from its
+  * installed LED modules into RAM. With `persist: true`, also save them to that card's
+@@ -199,7 +208,16 @@ type DiagnosticProbe<T> = {
    readonly expectedBytes: number;
    readonly actualBytes: number;
  };
@@ -299,7 +371,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
    /** Zero-based sender addresses. If neither list supplies addresses, probes sender 0. */
    readonly senders?: readonly number[];
    /** Expected physical addresses. Probes each listed card and adds its sender to the report. */
-@@ -214,6 +225,8 @@ interface ReceivingCardDiagnostic {
+@@ -214,6 +232,8 @@ interface ReceivingCardDiagnostic {
    readonly target: Readonly<ReceivingCardTarget>;
    /** A successful reply carries monitor telemetry. Sensor readings have individual validity flags. */
    readonly status: DiagnosticProbe<ReturnType<HWStatus['toJSON']>>;
@@ -308,7 +380,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
  }
  /** Receiver total reported by a sender for one zero-based output port. */
  interface ReceiverPortCount {
-@@ -245,6 +258,23 @@ interface SenderDiagnostic {
+@@ -245,6 +265,23 @@ interface SenderDiagnostic {
  interface ScreenDiagnosticsReport {
    readonly senders: readonly SenderDiagnostic[];
  }
@@ -332,7 +404,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
  /**
   * Diagnose the specified senders and expected receiving cards on an open session. Addresses are
   * zero-based and deduplicated. By default, reads sender 0 if no addresses are supplied.
-@@ -253,10 +283,11 @@ interface ScreenDiagnosticsReport {
+@@ -253,10 +290,11 @@ interface ScreenDiagnosticsReport {
   * Timeout, negative ACK and invalid payload length are reported per probe. Transport failures
   * such as a closed connection reject the operation. Only receiverCounts: 'refresh' writes, to
   * start a volatile measurement on an addressed sender. Counts carry no cabinet mapping.
@@ -346,7 +418,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
  type PortCount = 1 | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 20 | 24 | 32 | 40;
  type DeviceInfo = {
    model: number;
-@@ -581,6 +612,8 @@ interface ReceivingCardRegisters {
+@@ -581,6 +619,8 @@ interface ReceivingCardRegisters {
    readonly registers: ReadonlyMap<number, Buffer>;
    /** Blocks whose read timed out or received a negative ACK and for which NovaLCT requires XML regeneration. */
    readonly missingRegisters: readonly number[];
@@ -355,7 +427,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
  }
  /** The recognized subset of the XML model and its original live register data remain available to the caller. */
  interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegisters {
-@@ -590,7 +623,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
+@@ -590,7 +630,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
   * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
   * The irregular point table comes from the running card. Optional block failures are reported in
   * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
@@ -365,7 +437,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
   */
  export declare function readReceivingCardRegisters(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardRegisters>;
  /**
-@@ -598,7 +632,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
+@@ -598,7 +639,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
   * properties. Check observed to distinguish those fields from native XML defaults in property.
   * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
   * to inspect those raw captures. Takes no flash action and does not change any card registers.
@@ -375,7 +447,20 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
   */
  export declare function readReceivingCardConfig(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardReadback>;
  /**
-@@ -723,11 +758,24 @@ declare class ScreenConfigurator {
+@@ -709,6 +751,12 @@ declare class ScreenConfigurator {
+    * @see Nova.LCT.GigabitSystem.CorrectionConfig.dll — FlashCheckSyncService.ExecuteLightPlankVerifyPipeline
+    */
+   inspectReceivingCardCalibration(target: ReceivingCardTarget): Promise<ReceivingCardCalibrationInspection>;
++  /**
++   * Save active normal brightness/chroma coefficients in the selected receiving card's
++   * RAM to its SPI flash. Resolves after acknowledgement and readiness.
++   * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++   */
++  persistReceivingCardCalibration(target: ReceivingCardTarget): Promise<void>;
+   /**
+    * Check all installed module flash slots and load their normal brightness/chroma coefficients
+    * into the selected card's RAM. Pass `{ persist: true }` to save them in the card's SPI flash.
+@@ -723,11 +771,24 @@ declare class ScreenConfigurator {
     * @see Nova.LCT.GigabitSystem.LEDConfigAccessor.dll — ScreenMappingAccessor.SetMapping
     */
    setMapping: (enabled: boolean) => Promise<void>;
@@ -401,7 +486,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
     */
    diagnoseScreen(options?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
    private readTopologyImpl;
-@@ -769,7 +817,8 @@ declare class ScreenConfigurator {
+@@ -769,7 +830,8 @@ declare class ScreenConfigurator {
    /**
     * Read the active register configuration of one zero-based physical target for RCFGX export.
     * See observed for decoded XML fields and registers for the data returned by hardware.
@@ -411,7 +496,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
     */
    readReceivingCardConfig: (target: ReceivingCardTarget) => Promise<ReceivingCardReadback>;
    /**
-@@ -1109,4 +1158,4 @@ export declare const sendNcpCabinetConfig: (session: SessionAPI, cabinet: NcpCab
+@@ -1109,4 +1171,4 @@ export declare const sendNcpCabinetConfig: (session: SessionAPI, cabinet: NcpCab
   * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.SetRcfgxKillMode and WriteCorrectionDataToScan
   */
  export declare const applyReceivingCardConfig: (session: SessionAPI, target: ReceivingCardTarget, config: ReceivingCardConfig) => Promise<void>;
@@ -420,7 +505,7 @@ index 2161aaf3d8b70462fe1d57b2284efff164128c4f..5946f070146eb74bf499799f5c94d053
 +export { type API, AudioControlModeEnum, type BitErrorProbe, type BrightnessRGBV, type CabinetPosition, type CalibrationRestoreOptions, type CalibrationRestoreResult, type CalibrationSource, type DeviceInfo, type DiagnosticProbe, DviSelectModeEnum, HDEnableModeEnum, type LEDDisplayInfo, type ModuleFlashInspection, type ModuleFlashSlot, type NcpCabinetBaseInfo, type NcpCabinetConfig, type NcpConfig, type NcpConfigInfo, type NcpDataGroupBlock, type NcpDataGroupMapping, type NcpReceivingCardFirmware, type NcpSendOptions, type NcpSendProgress, type NcpTarget, type OscfgConfig, type OscfgController, type OscfgExportOptions, type OscfgExportResult, type OscfgReceivingCardGroup, type OscfgRestoreOptions, type OscfgRestorePlan, type OscfgSenderConfig, type OscfgVersion, type PortCount, type ReceiverCountDiagnostic, type ReceiverCountStatus, type ReceiverPortCount, type ReceivingCardCalibrationInspection, type ReceivingCardComparison, type ReceivingCardConfigSaveOptions, type ReceivingCardDiagnostic, type ReceivingCardDiagnosticsOptions, type ReceivingCardFirmwareFile, type ReceivingCardFirmwareInfo, type ReceivingCardReadback, type ReceivingCardReadbackProperty, type ReceivingCardRegisters, type ReceivingCardSkippedRange, type ReceivingCardTarget, type ReceivingCardVerification, ScanBoardConnectTypeEnum, type ScrConfig, ScreenConfigurator, type ScreenDiagnosticsOptions, type ScreenDiagnosticsReport, type ScreenReadAsyncGenerator, type ScreenWriter, type SendParam, type SenderDiagnostic, type SenderModulationInfo, type SenderRedundancyInfo, type SessionAPI, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, type SystemParameterConfig, VedioSelectModeEnum, ZoomTypeEnum, getCabinetPosition, getScreenLocation, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull };
 \ No newline at end of file
 diff --git a/dist/index.d.mts b/dist/index.d.mts
-index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08a3f5a760 100644
+index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..e9ac75b88d881bb09e35434eb2e8782c870f4da7 100644
 --- a/dist/index.d.mts
 +++ b/dist/index.d.mts
 @@ -34,6 +34,8 @@ import "@novastar/native/api/ReadAllStatus";
@@ -432,7 +517,21 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
  import "@novastar/native/api/ReadScanerCountOfSenderCard";
  import "@novastar/native/api/WriteSenderCardToGetScanerCount";
  import { SenderRedundancyInfo, SenderRedundancyInfo as SenderRedundancyInfo$1 } from "@novastar/native/SenderRedundancyInfo";
-@@ -199,7 +201,16 @@ type DiagnosticProbe<T> = {
+@@ -135,6 +137,13 @@ interface CalibrationRestoreResult extends ReceivingCardCalibrationInspection {
+  * @see Nova.LCT.GigabitSystem.CorrectionConfig.dll — FlashCheckSyncService.ExecuteLightPlankVerifyPipeline
+  */
+ export declare function inspectReceivingCardCalibration(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardCalibrationInspection>;
++/**
++ * Save the active normal brightness/chroma coefficients from RAM to SPI flash on one
++ * zero-based receiving card. Resolves after acknowledgement and readiness. Issues
++ * the save once and leaves the LED modules untouched.
++ * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++ */
++export declare function persistReceivingCardCalibration(session: SessionAPI, target: ReceivingCardTarget): Promise<void>;
+ /**
+  * Recheck one receiving card and load normal brightness/chroma coefficients from its
+  * installed LED modules into RAM. With `persist: true`, also save them to that card's
+@@ -199,7 +208,16 @@ type DiagnosticProbe<T> = {
    readonly expectedBytes: number;
    readonly actualBytes: number;
  };
@@ -450,7 +549,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
    /** Zero-based sender addresses. If neither list supplies addresses, probes sender 0. */
    readonly senders?: readonly number[];
    /** Expected physical addresses. Probes each listed card and adds its sender to the report. */
-@@ -214,6 +225,8 @@ interface ReceivingCardDiagnostic {
+@@ -214,6 +232,8 @@ interface ReceivingCardDiagnostic {
    readonly target: Readonly<ReceivingCardTarget>;
    /** A successful reply carries monitor telemetry. Sensor readings have individual validity flags. */
    readonly status: DiagnosticProbe<ReturnType<HWStatus['toJSON']>>;
@@ -459,7 +558,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
  }
  /** Receiver total reported by a sender for one zero-based output port. */
  interface ReceiverPortCount {
-@@ -245,6 +258,23 @@ interface SenderDiagnostic {
+@@ -245,6 +265,23 @@ interface SenderDiagnostic {
  interface ScreenDiagnosticsReport {
    readonly senders: readonly SenderDiagnostic[];
  }
@@ -483,7 +582,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
  /**
   * Diagnose the specified senders and expected receiving cards on an open session. Addresses are
   * zero-based and deduplicated. By default, reads sender 0 if no addresses are supplied.
-@@ -253,10 +283,11 @@ interface ScreenDiagnosticsReport {
+@@ -253,10 +290,11 @@ interface ScreenDiagnosticsReport {
   * Timeout, negative ACK and invalid payload length are reported per probe. Transport failures
   * such as a closed connection reject the operation. Only receiverCounts: 'refresh' writes, to
   * start a volatile measurement on an addressed sender. Counts carry no cabinet mapping.
@@ -497,7 +596,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
  type PortCount = 1 | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 20 | 24 | 32 | 40;
  type DeviceInfo = {
    model: number;
-@@ -581,6 +612,8 @@ interface ReceivingCardRegisters {
+@@ -581,6 +619,8 @@ interface ReceivingCardRegisters {
    readonly registers: ReadonlyMap<number, Buffer>;
    /** Blocks whose read timed out or received a negative ACK and for which NovaLCT requires XML regeneration. */
    readonly missingRegisters: readonly number[];
@@ -506,7 +605,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
  }
  /** The recognized subset of the XML model and its original live register data remain available to the caller. */
  interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegisters {
-@@ -590,7 +623,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
+@@ -590,7 +630,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
   * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
   * The irregular point table comes from the running card. Optional block failures are reported in
   * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
@@ -516,7 +615,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
   */
  export declare function readReceivingCardRegisters(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardRegisters>;
  /**
-@@ -598,7 +632,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
+@@ -598,7 +639,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
   * properties. Check observed to distinguish those fields from native XML defaults in property.
   * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
   * to inspect those raw captures. Takes no flash action and does not change any card registers.
@@ -526,7 +625,20 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
   */
  export declare function readReceivingCardConfig(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardReadback>;
  /**
-@@ -723,11 +758,24 @@ declare class ScreenConfigurator {
+@@ -709,6 +751,12 @@ declare class ScreenConfigurator {
+    * @see Nova.LCT.GigabitSystem.CorrectionConfig.dll — FlashCheckSyncService.ExecuteLightPlankVerifyPipeline
+    */
+   inspectReceivingCardCalibration(target: ReceivingCardTarget): Promise<ReceivingCardCalibrationInspection>;
++  /**
++   * Save active normal brightness/chroma coefficients in the selected receiving card's
++   * RAM to its SPI flash. Resolves after acknowledgement and readiness.
++   * @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++   */
++  persistReceivingCardCalibration(target: ReceivingCardTarget): Promise<void>;
+   /**
+    * Check all installed module flash slots and load their normal brightness/chroma coefficients
+    * into the selected card's RAM. Pass `{ persist: true }` to save them in the card's SPI flash.
+@@ -723,11 +771,24 @@ declare class ScreenConfigurator {
     * @see Nova.LCT.GigabitSystem.LEDConfigAccessor.dll — ScreenMappingAccessor.SetMapping
     */
    setMapping: (enabled: boolean) => Promise<void>;
@@ -552,7 +664,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
     */
    diagnoseScreen(options?: ScreenDiagnosticsOptions): Promise<ScreenDiagnosticsReport>;
    private readTopologyImpl;
-@@ -769,7 +817,8 @@ declare class ScreenConfigurator {
+@@ -769,7 +830,8 @@ declare class ScreenConfigurator {
    /**
     * Read the active register configuration of one zero-based physical target for RCFGX export.
     * See observed for decoded XML fields and registers for the data returned by hardware.
@@ -562,7 +674,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
     */
    readReceivingCardConfig: (target: ReceivingCardTarget) => Promise<ReceivingCardReadback>;
    /**
-@@ -1109,4 +1158,4 @@ export declare const sendNcpCabinetConfig: (session: SessionAPI, cabinet: NcpCab
+@@ -1109,4 +1171,4 @@ export declare const sendNcpCabinetConfig: (session: SessionAPI, cabinet: NcpCab
   * @see Nova.Equipment.Protocol.TGProtocol.dll — TGProtocolParser.SetRcfgxKillMode and WriteCorrectionDataToScan
   */
  export declare const applyReceivingCardConfig: (session: SessionAPI, target: ReceivingCardTarget, config: ReceivingCardConfig) => Promise<void>;
@@ -571,7 +683,7 @@ index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..78805fefbdb2212340994dd8523a3a08
 +export { type API, AudioControlModeEnum, type BitErrorProbe, type BrightnessRGBV, type CabinetPosition, type CalibrationRestoreOptions, type CalibrationRestoreResult, type CalibrationSource, type DeviceInfo, type DiagnosticProbe, DviSelectModeEnum, HDEnableModeEnum, type LEDDisplayInfo, type ModuleFlashInspection, type ModuleFlashSlot, type NcpCabinetBaseInfo, type NcpCabinetConfig, type NcpConfig, type NcpConfigInfo, type NcpDataGroupBlock, type NcpDataGroupMapping, type NcpReceivingCardFirmware, type NcpSendOptions, type NcpSendProgress, type NcpTarget, type OscfgConfig, type OscfgController, type OscfgExportOptions, type OscfgExportResult, type OscfgReceivingCardGroup, type OscfgRestoreOptions, type OscfgRestorePlan, type OscfgSenderConfig, type OscfgVersion, type PortCount, type ReceiverCountDiagnostic, type ReceiverCountStatus, type ReceiverPortCount, type ReceivingCardCalibrationInspection, type ReceivingCardComparison, type ReceivingCardConfigSaveOptions, type ReceivingCardDiagnostic, type ReceivingCardDiagnosticsOptions, type ReceivingCardFirmwareFile, type ReceivingCardFirmwareInfo, type ReceivingCardReadback, type ReceivingCardReadbackProperty, type ReceivingCardRegisters, type ReceivingCardSkippedRange, type ReceivingCardTarget, type ReceivingCardVerification, ScanBoardConnectTypeEnum, type ScrConfig, ScreenConfigurator, type ScreenDiagnosticsOptions, type ScreenDiagnosticsReport, type ScreenReadAsyncGenerator, type ScreenWriter, type SendParam, type SenderDiagnostic, type SenderModulationInfo, type SenderRedundancyInfo, type SessionAPI, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, type SystemParameterConfig, VedioSelectModeEnum, ZoomTypeEnum, getCabinetPosition, getScreenLocation, hasProps, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull };
 \ No newline at end of file
 diff --git a/dist/index.mjs b/dist/index.mjs
-index 97e062615c46b0391c9e6606bdde4b97c187818f..41464de84fd66b72cc818932e2ec513b56b4c73d 100644
+index 97e062615c46b0391c9e6606bdde4b97c187818f..005d5966ebdb8faf4d9d659da9b61c7af67a3524 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
 @@ -89,6 +89,8 @@ import { SubpixelLightPointLayoutEnum } from "@novastar/native/SubpixelLightPoin
@@ -783,7 +895,57 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..41464de84fd66b72cc818932e2ec513b
  		const entry = {
  			sender,
  			controller,
-@@ -5322,10 +5406,29 @@ var ScreenConfigurator = class {
+@@ -4654,6 +4738,21 @@ async function transferCoefficients(session, target, request, stage) {
+ 		throw new Error(`Could not confirm calibration ${stage} on ${target.sender}/${target.port}/${target.receivingCard}`, { cause });
+ 	}
+ }
++async function saveActiveCoefficients(session, target) {
++	const { sender, port, receivingCard } = target;
++	await transferCoefficients(session, target, createSetCoefficientStore2SpiFlash(sender, port, receivingCard, false, normalBrightnessAndChroma), "save to receiving-card flash");
++}
++/**
++* Save the active normal brightness/chroma coefficients from RAM to SPI flash on one
++* zero-based receiving card. Resolves after acknowledgement and readiness. Issues
++* the save once and leaves the LED modules untouched.
++* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++*/
++async function persistReceivingCardCalibration(session, target) {
++	const selected = { ...target };
++	assertReceivingCardTarget(selected);
++	return queueCalibration(session, () => saveActiveCoefficients(session, selected));
++}
+ /**
+ * Recheck one receiving card and load normal brightness/chroma coefficients from its
+ * installed LED modules into RAM. With `persist: true`, also save them to that card's
+@@ -4673,10 +4772,7 @@ async function restoreReceivingCardCalibration(session, target, options = {}) {
+ 		if (inspection.flash.status !== "ready") throw new Error(`Cannot restore calibration on ${sender}/${port}/${receivingCard}: ${inspection.flash.status}`);
+ 		const load = createSetCoefficientReloadFromIIcFlash(sender, port, receivingCard, false, normalBrightnessAndChroma);
+ 		await transferCoefficients(session, selected, load, "load from module flash");
+-		if (persist) {
+-			const save = createSetCoefficientStore2SpiFlash(sender, port, receivingCard, false, normalBrightnessAndChroma);
+-			await transferCoefficients(session, selected, save, "save to receiving-card flash");
+-		}
++		if (persist) await saveActiveCoefficients(session, selected);
+ 		return {
+ 			...inspection,
+ 			persisted: persist
+@@ -5305,6 +5401,15 @@ var ScreenConfigurator = class {
+ 	}
+ 	#inspectCalibration = this.queue((target) => inspectReceivingCardCalibration(this.session, target));
+ 	/**
++	* Save active normal brightness/chroma coefficients in the selected receiving card's
++	* RAM to its SPI flash. Resolves after acknowledgement and readiness.
++	* @see NovaLCT 5.9.4, Nova.LCT.GigabitSystem.CorrectionController.dll — CoefficientOperateController.SendCoefficientStore2SpiFlashCmd
++	*/
++	persistReceivingCardCalibration(target) {
++		return this.#persistCalibration({ ...target });
++	}
++	#persistCalibration = this.queue((target) => persistReceivingCardCalibration(this.session, target));
++	/**
+ 	* Check all installed module flash slots and load their normal brightness/chroma coefficients
+ 	* into the selected card's RAM. Pass `{ persist: true }` to save them in the card's SPI flash.
+ 	* Returns the preflight report and whether the save completed. A failed transfer rejects.
+@@ -5322,10 +5427,29 @@ var ScreenConfigurator = class {
  	*/
  	setMapping = this.queue((enabled) => setMapping(this.session, enabled));
  	/**
@@ -814,7 +976,7 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..41464de84fd66b72cc818932e2ec513b
  	*/
  	diagnoseScreen(options = {}) {
  		return this.#diagnose(cloneConfigValue(options));
-@@ -5436,7 +5539,8 @@ var ScreenConfigurator = class {
+@@ -5436,7 +5560,8 @@ var ScreenConfigurator = class {
  	/**
  	* Read the active register configuration of one zero-based physical target for RCFGX export.
  	* See observed for decoded XML fields and registers for the data returned by hardware.
@@ -824,7 +986,8 @@ index 97e062615c46b0391c9e6606bdde4b97c187818f..41464de84fd66b72cc818932e2ec513b
  	*/
  	readReceivingCardConfig = (target) => this.#readCard({ ...target });
  	#readCard = this.queue((target) => readReceivingCardConfig(this.session, target));
-@@ -6442,2 +6546,2 @@ const sendNcpCabinetConfig = async (session, cabinet, target, options = {}) => {
+@@ -6442,2 +6567,2 @@ const sendNcpCabinetConfig = async (session, cabinet, target, options = {}) => {
 -export { AudioControlModeEnum, DviSelectModeEnum, HDEnableModeEnum, HWStatus, ReceivingCardConfig, ScanBoardConnectTypeEnum, ScreenConfigurator, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, VedioSelectModeEnum, ZoomTypeEnum, applyReceivingCardConfig, compileReceivingCardConfig, decodeNcpConfig, decodeOscfg, decodeReceivingCardConfig, decodeReceivingCardFirmware, decodeScreenConfig, decodeSystemConfig, diagnoseScreen, encodeOscfg, encodeReceivingCardConfig, encodeScreenConfig, encodeSystemConfig, exportOscfg, getCabinetPosition, getNcpDataGroupMapping, getReceivingCardParameters, getScreenLocation, hasProps, inspectNcpConfig, inspectReceivingCardCalibration, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull, loadNcpConfig, loadNcpConfigInfo, loadOscfg, loadReceivingCardConfig, loadScanBoardConfig, loadScreenConfig, loadSystemConfig, persistReceivingCardConfig, preflightOscfgRestore, readCalibrationSource, readReceivingCardConfig, readReceivingCardRegisters, reorderNcpDataGroupBlocks, restoreOscfg, restoreReceivingCardCalibration, rewriteNcpDataGroupOrder, saveNcpDataGroupOrder, saveOscfg, saveReceivingCardConfig, saveScreenConfig, saveSystemConfig, sendNcpCabinetConfig, setMapping, verifyReceivingCardConfig };
-+export { AudioControlModeEnum, DviSelectModeEnum, HDEnableModeEnum, HWStatus, ReceivingCardConfig, ScanBoardConnectTypeEnum, ScreenConfigurator, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, VedioSelectModeEnum, ZoomTypeEnum, applyReceivingCardConfig, compileReceivingCardConfig, decodeNcpConfig, decodeOscfg, decodeReceivingCardConfig, decodeReceivingCardFirmware, decodeScreenConfig, decodeSystemConfig, diagnoseReceivingCard, diagnoseScreen, encodeOscfg, encodeReceivingCardConfig, encodeScreenConfig, encodeSystemConfig, exportOscfg, getCabinetPosition, getNcpDataGroupMapping, getReceivingCardParameters, getScreenLocation, hasProps, inspectNcpConfig, inspectReceivingCardCalibration, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull, loadNcpConfig, loadNcpConfigInfo, loadOscfg, loadReceivingCardConfig, loadScanBoardConfig, loadScreenConfig, loadSystemConfig, persistReceivingCardConfig, preflightOscfgRestore, readCalibrationSource, readReceivingCardConfig, readReceivingCardRegisters, reorderNcpDataGroupBlocks, restoreOscfg, restoreReceivingCardCalibration, rewriteNcpDataGroupOrder, saveNcpDataGroupOrder, saveOscfg, saveReceivingCardConfig, saveScreenConfig, saveSystemConfig, sendNcpCabinetConfig, setMapping, startBitErrorMeasurement, verifyReceivingCardConfig };
++export { AudioControlModeEnum, DviSelectModeEnum, HDEnableModeEnum, HWStatus, ReceivingCardConfig, ScanBoardConnectTypeEnum, ScreenConfigurator, SimpleLEDDisplayInfo, StandardLEDDisplayInfo, VedioSelectModeEnum, ZoomTypeEnum, applyReceivingCardConfig, compileReceivingCardConfig, decodeNcpConfig, decodeOscfg, decodeReceivingCardConfig, decodeReceivingCardFirmware, decodeScreenConfig, decodeSystemConfig, diagnoseReceivingCard, diagnoseScreen, encodeOscfg, encodeReceivingCardConfig, encodeScreenConfig, encodeSystemConfig, exportOscfg, getCabinetPosition, getNcpDataGroupMapping, getReceivingCardParameters, getScreenLocation, hasProps, inspectNcpConfig, inspectReceivingCardCalibration, isComplexScreen, isHorizontalConnection, isLeftConnection, isSimpleScreen, isStandardScreen, isTopConnection, itAll, itFirstNotNull, loadNcpConfig, loadNcpConfigInfo, loadOscfg, loadReceivingCardConfig, loadScanBoardConfig, loadScreenConfig, loadSystemConfig, persistReceivingCardCalibration, persistReceivingCardConfig, preflightOscfgRestore, readCalibrationSource, readReceivingCardConfig, readReceivingCardRegisters, reorderNcpDataGroupBlocks, restoreOscfg, restoreReceivingCardCalibration, rewriteNcpDataGroupOrder, saveNcpDataGroupOrder, saveOscfg, saveReceivingCardConfig, saveScreenConfig, saveSystemConfig, sendNcpCabinetConfig, setMapping, startBitErrorMeasurement, verifyReceivingCardConfig };
  //# sourceMappingURL=index.mjs.map
+\ No newline at end of file

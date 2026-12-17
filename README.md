@@ -1687,9 +1687,12 @@ USB-транспорт `@nibus/service` использует совместим�
 а также обработку `BUSY` в тестах `charonGreeting` и `charonMaster`.
 
 Патч `patches/@novastar__screen@3.0.0.patch` переносит из репозитория `novastar` проверку
-повторных ответов при экспорте OSCFG (`55464cc`) и диагностику Ethernet (`2af6cd9`).
-При обновлении до версии с обоими изменениями удалите патч и проверьте поле `echoedRegisters`,
-`diagnoseReceivingCard` и `startBitErrorMeasurement`. Источники в NovaLCT 5.9.4 —
+повторных ответов при экспорте OSCFG (`55464cc`), диагностику Ethernet (`2af6cd9`) и отдельное
+сохранение активной коррекции из оперативной памяти карты (`7c1a5d1`). После обновления пакета
+до версии со всеми тремя изменениями удалите патч и проверьте поле `echoedRegisters`, методы
+`diagnoseReceivingCard`, `startBitErrorMeasurement` и `persistReceivingCardCalibration`.
+Команде сохранения в NovaLCT 5.9.4 соответствует `CoefficientOperateController.SendCoefficientStore2SpiFlashCmd`
+из `Nova.LCT.GigabitSystem.CorrectionController.dll`. Источники остальных изменений —
 `ScanBoardFormatPainter.dll` (`FormatPainter.ReadFormatPainterData`),
 `Nova.Equipment.Protocol.TGProtocol.dll` (`TGProtocolParser.ParseBitErrorRateData`) и
 `Nova.LCT.GigabitSystem.UI.BitErrorRateDetection.dll`
