@@ -196,6 +196,7 @@ const ClassicConfigurationTab: React.FC<{
   const [topology, setTopology] = useState<{
     file: ClassicConfigurationFile;
     inspection: ClassicTopologyInspection;
+    stale?: boolean;
   }>();
   const [card, setCard] = useState<{
     file: ClassicConfigurationFile;
@@ -238,9 +239,23 @@ const ClassicConfigurationTab: React.FC<{
   const busy = blocked || Boolean(operation || reading);
   const hasTopology = !queryError && Boolean(state);
   const readWarning = state?.warning === legacyRgbNotice ? undefined : state?.warning;
-  const writable = hasTopology && state?.canWriteTopology !== false;
+  const unsupportedTopology =
+    !supportsFeature('novastarTopologyRevision', version, isRemoteSession) ||
+    (isRemoteSession && hasTopology && state?.canWriteTopology !== false && !state?.revision);
+  const stalePreview =
+    topology?.stale ||
+    (topology?.inspection.sourceRevision && topology.inspection.sourceRevision !== state?.revision);
+  const writable =
+    !unsupportedTopology &&
+    hasTopology &&
+    state?.canWriteTopology !== false &&
+    Boolean(state?.revision);
   const canConfirm = {
-    topology: writable && Boolean(topology) && topology?.inspection.canApply !== false,
+    topology:
+      writable &&
+      !stalePreview &&
+      Boolean(topology?.inspection.sourceRevision) &&
+      topology?.inspection.canApply !== false,
     restore: writable && Boolean(state?.backupAvailable),
     card: hasTopology && !unsupportedNcp && Boolean(cabinet && targets.length),
   };
@@ -261,11 +276,10 @@ const ClassicConfigurationTab: React.FC<{
 
   useLayoutEffect(() => {
     if (!state?.current || isFetching) return;
-    const currentTopology = JSON.stringify(state.current);
+    const currentTopology = state.revision ?? JSON.stringify(state.current);
     if (lastTopology.current && lastTopology.current !== currentTopology) {
       setSelectedTargets([]);
-      setTopology(undefined);
-      setTopologyFilename('');
+      setConfirmation(undefined);
     }
     lastTopology.current = currentTopology;
   }, [state, isFetching]);
@@ -277,31 +291,37 @@ const ClassicConfigurationTab: React.FC<{
     [],
   );
 
-  const loadFile = async (kind: FileKind, selectedFile: File) => {
+  const loadFile = async (kind: FileKind, selectedFile: File | ClassicConfigurationFile) => {
     if (blocked || locked.current || (reading && reading !== kind)) return;
     const request = ++generation.current;
     setError(undefined);
     setReading(kind);
+    const filename = 'content' in selectedFile ? selectedFile.filename : selectedFile.name;
     if (kind === 'topology') {
       setTopology(undefined);
-      setTopologyFilename(selectedFile.name);
+      setTopologyFilename(filename);
     } else {
       setCard(undefined);
-      setCardFilename(selectedFile.name);
+      setCardFilename(filename);
       setCabinetIndex('');
       setSelectedTargets([]);
       setPersist(false);
     }
 
     try {
-      const file = await readClassicConfigurationFile(selectedFile);
+      const file =
+        'content' in selectedFile ? selectedFile : await readClassicConfigurationFile(selectedFile);
       if (request !== generation.current || blockedRef.current) return;
       locked.current = true;
       setOperation(kind === 'topology' ? 'inspectTopology' : 'inspectCard');
       const args = { ...address, file };
       if (kind === 'topology') {
         const inspection = await inspectTopology(args).unwrap();
-        if (request === generation.current) setTopology({ file, inspection });
+        if (request === generation.current) {
+          setTopology({ file, inspection });
+          if (inspection.sourceRevision && inspection.sourceRevision !== state?.revision)
+            void refetch();
+        }
       } else {
         const inspection = await inspectCard(args).unwrap();
         if (request === generation.current) {
@@ -340,16 +360,20 @@ const ClassicConfigurationTab: React.FC<{
         if (request === generation.current) {
           enqueueSnackbar(result.message, { variant: 'success' });
         }
-      } else if (confirmation === 'topology' && topology) {
-        await applyTopology({ ...address, file: topology.file }).unwrap();
+      } else if (confirmation === 'topology' && topology?.inspection.sourceRevision) {
+        await applyTopology({
+          ...address,
+          file: topology.file,
+          expectedRevision: topology.inspection.sourceRevision,
+        }).unwrap();
         if (request === generation.current) {
           enqueueSnackbar('Топология записана, сохранена и проверена', { variant: 'success' });
           setTopology(undefined);
           setTopologyFilename('');
           setSelectedTargets([]);
         }
-      } else if (confirmation === 'restore' && state?.backupAvailable) {
-        await restoreTopology(address).unwrap();
+      } else if (confirmation === 'restore' && state?.backupAvailable && state.revision) {
+        await restoreTopology({ ...address, expectedRevision: state.revision }).unwrap();
         if (request === generation.current) {
           enqueueSnackbar('Предыдущая топология восстановлена', { variant: 'success' });
           setTopology(undefined);
@@ -358,7 +382,15 @@ const ClassicConfigurationTab: React.FC<{
         }
       }
     } catch (reason) {
-      if (request === generation.current) setError(errorMessage(reason));
+      if (request === generation.current) {
+        if (
+          confirmation === 'topology' &&
+          topology &&
+          (reason as { data?: { code?: string } } | undefined)?.data?.code === 'stale_topology'
+        ) {
+          setTopology({ ...topology, stale: true });
+        } else setError(errorMessage(reason));
+      }
     } finally {
       if (request === generation.current) {
         locked.current = false;
@@ -434,36 +466,59 @@ const ClassicConfigurationTab: React.FC<{
         {topology && (
           <>
             <TopologyTable title="Топология из SCR" topology={topology.inspection.target} />
-            {topology.inspection.warnings
-              .filter(
-                warning =>
-                  warning !== legacyRgbNotice &&
-                  (isFetching || queryError || warning !== readWarning),
-              )
-              .map(warning => (
-                <Alert severity="warning" key={warning}>
-                  {warning}
-                </Alert>
-              ))}
+            {stalePreview && !isFetching && !queryError ? (
+              <Alert
+                severity="warning"
+                action={
+                  <Button
+                    color="inherit"
+                    disabled={busy}
+                    onClick={() => void loadFile('topology', topology.file)}
+                  >
+                    Проверить заново
+                  </Button>
+                }
+              >
+                Топология или резервная копия изменилась. Повторите проверку SCR перед записью.
+              </Alert>
+            ) : (
+              topology.inspection.warnings
+                .filter(
+                  warning =>
+                    warning !== legacyRgbNotice &&
+                    (isFetching || queryError || warning !== readWarning),
+                )
+                .map(warning => (
+                  <Alert severity="warning" key={warning}>
+                    {warning}
+                  </Alert>
+                ))
+            )}
           </>
         )}
-        <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
-          <Button
-            startIcon={<RestoreIcon />}
-            disabled={busy || !canConfirm.restore}
-            onClick={() => setConfirmation('restore')}
-          >
-            Восстановить
-          </Button>
-          <Button
-            variant="contained"
-            startIcon={<SaveAltIcon />}
-            disabled={busy || !canConfirm.topology}
-            onClick={() => setConfirmation('topology')}
-          >
-            Применить SCR
-          </Button>
-        </Stack>
+        {unsupportedTopology ? (
+          <Alert severity="info">
+            Для записи и восстановления схемы обновите удалённый GMIB до 5.8.1 или новее.
+          </Alert>
+        ) : (
+          <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+            <Button
+              startIcon={<RestoreIcon />}
+              disabled={busy || !canConfirm.restore}
+              onClick={() => setConfirmation('restore')}
+            >
+              Восстановить
+            </Button>
+            <Button
+              variant="contained"
+              startIcon={<SaveAltIcon />}
+              disabled={busy || !canConfirm.topology}
+              onClick={() => setConfirmation('topology')}
+            >
+              Применить SCR
+            </Button>
+          </Stack>
+        )}
 
         <Divider />
         <Typography variant="h6">Приёмные карты</Typography>

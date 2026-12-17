@@ -130,6 +130,46 @@ describe('classic configuration transport', () => {
   it.each([
     ['?host=remote&version=5.8.0', undefined, false],
     ['?host=remote&version=5.8.1', '5.8.0', false],
+    ['?host=remote', '5.8.1', true],
+    ['?host=remote&version=5.9.0', undefined, true],
+    ['', '5.8.0', true],
+  ])(
+    'only sends guarded topology writes to capable hosts %s %s',
+    async (search, sessionVersion, supported) => {
+      const { api, store } = await load(true, search, sessionVersion);
+      const { default: classic } = await import('./classicConfiguration');
+      const request = {
+        path: 'COM4',
+        connectionId: 'connection',
+        expectedRevision: 'b'.repeat(64),
+      };
+      const file = { filename: 'file.scr', content: 'AA==' };
+      transport.baseQuery.mockResolvedValue({ data: { backupAvailable: true } });
+      const apply = store
+        .dispatch(classic.endpoints.applyClassicTopology.initiate({ ...request, file }))
+        .unwrap();
+      const restore = store
+        .dispatch(classic.endpoints.restoreClassicTopology.initiate(request))
+        .unwrap();
+      if (supported) {
+        await Promise.all([apply, restore]);
+        expect(transport.baseQuery.mock.calls.map(([args]) => args.body)).toEqual([
+          { ...request, file },
+          request,
+        ]);
+      } else {
+        await Promise.all(
+          [apply, restore].map(result => expect(result).rejects.toMatchObject({ status: 409 })),
+        );
+        expect(transport.baseQuery).not.toHaveBeenCalled();
+      }
+      store.dispatch(api.util.resetApiState());
+    },
+  );
+
+  it.each([
+    ['?host=remote&version=5.8.0', undefined, false],
+    ['?host=remote&version=5.8.1', '5.8.0', false],
     ['?host=remote&version=5.8.1', undefined, true],
     ['?host=remote', '5.9.0', true],
     ['', '5.8.0', true],
@@ -186,7 +226,14 @@ describe('classic configuration transport', () => {
     } else {
       await expect(result).rejects.toMatchObject({ status: 404 });
       await expect(
-        store.dispatch(classic.endpoints.restoreClassicTopology.initiate(request)).unwrap(),
+        store
+          .dispatch(
+            classic.endpoints.restoreClassicTopology.initiate({
+              ...request,
+              expectedRevision: 'a'.repeat(64),
+            }),
+          )
+          .unwrap(),
       ).rejects.toMatchObject({ status: 404 });
       expect(transport.baseQuery).not.toHaveBeenCalled();
     }

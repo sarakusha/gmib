@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import debugFactory from 'debug';
@@ -174,6 +175,38 @@ function hardwareKey(controller: ScreenConfigurator): string | undefined {
 }
 
 const getBackups = () => localConfig.get('classicTopologyBackups') ?? {};
+
+// Use physical routes and geometry, not the abbreviated UI table or regenerated SCR metadata.
+// Include the rollback so a stale confirmation cannot restore a different snapshot.
+function topologyRevision(key: string, config: ScrConfig, backup: string | undefined) {
+  const layout = {
+    key,
+    screens: describeTopology(config.screens),
+    virtual: config.screens.map(screen => [
+      screen.ScrAdjustParams?.VirtualMap,
+      screen.VirtualModeParams,
+    ]),
+    modulations: config.modulations,
+  };
+  return createHash('sha256')
+    .update(JSON.stringify(layout))
+    .update(backup ?? '')
+    .digest('hex');
+}
+
+export class ClassicTopologyChangedError extends Error {
+  constructor() {
+    super('Топология или резервная копия изменилась. Проверьте схему ещё раз перед записью.');
+  }
+}
+
+function assertRevision(controller: ScreenConfigurator, config: ScrConfig, expected: string) {
+  const key = hardwareKey(controller);
+  if (!key || topologyRevision(key, config, getBackups()[key]) !== expected) {
+    throw new ClassicTopologyChangedError();
+  }
+  return key;
+}
 
 function readBackup(value: string) {
   const { scr, virtualModes, storedOnly } = JSON.parse(value) as {
@@ -377,21 +410,32 @@ async function writeAndVerify(
   if (!isDeepStrictEqual(describeTopology(current.screens), expected)) {
     throw new Error('Сохранённая топология отличается от ожидаемой после записи');
   }
-  return { current: summarize(current.screens), warning };
+  return { config: current, warning };
+}
+
+function topologyState(
+  controller: TopologyController,
+  config: ScrConfig | undefined,
+  warning?: string,
+): ClassicTopologyState {
+  const current = summarize(config?.screens ?? controller.screens);
+  const key = hardwareKey(controller);
+  const backup = key && getBackups()[key];
+  return {
+    current,
+    revision: config && key ? topologyRevision(key, config, backup) : undefined,
+    backupAvailable: Boolean(backup),
+    warning:
+      warning ?? (!key ? 'Не удалось определить аппаратный идентификатор контроллера' : undefined),
+    ...(config && key ? {} : { canWriteTopology: false }),
+  };
 }
 
 export async function readClassicTopology(
   controller: TopologyController,
 ): Promise<ClassicTopologyState> {
   const { config, warning } = await readTopology(controller);
-  const current = summarize(config?.screens ?? controller.screens);
-  const key = hardwareKey(controller);
-  return {
-    current,
-    backupAvailable: Boolean(key && getBackups()[key]),
-    warning,
-    ...(config ? {} : { canWriteTopology: false }),
-  };
+  return topologyState(controller, config, warning);
 }
 
 export async function inspectClassicTopology(
@@ -409,13 +453,14 @@ export async function inspectClassicTopology(
     };
   }
   try {
-    const { warnings } = await prepare(
+    const { key, warnings } = await prepare(
       controller,
       { ...read, config: read.config },
       target,
       targetSummary,
     );
-    return { target: targetSummary, warnings };
+    const sourceRevision = topologyRevision(key, read.config, getBackups()[key]);
+    return { target: targetSummary, warnings, sourceRevision };
   } catch (error) {
     return {
       target: targetSummary,
@@ -432,11 +477,13 @@ export async function applyClassicTopology(
   controller: TopologyController,
   bytes: Buffer,
   filename: string,
+  expectedRevision: string,
   assertCurrent?: () => void,
 ): Promise<ClassicTopologyState> {
   const { target, targetSummary } = inspectFile(bytes, filename);
   const read = await readTopology(controller);
   if (!read.config) throw new Error(read.warning);
+  assertRevision(controller, read.config, expectedRevision);
   const { key, backup } = await prepare(
     controller,
     { ...read, config: read.config },
@@ -447,23 +494,24 @@ export async function applyClassicTopology(
   const backups = getBackups();
   if (!backups[key]) localConfig.set('classicTopologyBackups', { ...backups, [key]: backup });
   const result = await writeAndVerify(controller, key, target, assertCurrent);
-  return { ...result, warning: result.warning ?? read.warning, backupAvailable: true };
+  return topologyState(controller, result.config, result.warning ?? read.warning);
 }
 
 export async function restoreClassicTopology(
   controller: TopologyController,
+  expectedRevision: string,
   assertCurrent?: () => void,
 ): Promise<ClassicTopologyState> {
   const read = await readTopology(controller);
   if (!read.config) throw new Error(read.warning);
-  const key = hardwareKey(controller);
-  const backup = key && getBackups()[key];
-  if (!key || !backup) throw new Error('Резервная копия для этого контроллера отсутствует');
+  const key = assertRevision(controller, read.config, expectedRevision);
+  const backup = getBackups()[key];
+  if (!backup) throw new Error('Резервная копия для этого контроллера отсутствует');
   const { topology: baseline, storedOnly } = readBackup(backup);
   if (read.storedOnly || storedOnly) assertOrdinaryRgb(read.config, baseline);
   assertSameSenders(summarize(baseline.screens), summarize(read.config.screens));
   const result = await writeAndVerify(controller, key, baseline, assertCurrent);
   const { [key]: _removed, ...backups } = getBackups();
   localConfig.set('classicTopologyBackups', backups);
-  return { ...result, warning: result.warning ?? read.warning, backupAvailable: false };
+  return topologyState(controller, result.config, result.warning ?? read.warning);
 }

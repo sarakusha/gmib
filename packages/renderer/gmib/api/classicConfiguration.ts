@@ -17,6 +17,7 @@ import type { RootState } from '../store';
 import novastarApi from './novastar';
 
 type WithFile = ClassicConfigurationDevice & { file: ClassicConfigurationFile };
+type TopologyWrite = ClassicConfigurationDevice & { expectedRevision: string };
 type ApplyCard = WithFile & {
   cabinetIndex: number;
   targets: ClassicCardTarget[];
@@ -57,6 +58,17 @@ function request<Result>(operation: string) {
       return { error: { status: 404, data: 'Конфигурация недоступна на этом хосте' } };
     }
     if (
+      (operation === 'apply-topology' || operation === 'restore-topology') &&
+      !supportsFeature('novastarTopologyRevision', version, isRemoteSession)
+    ) {
+      return {
+        error: {
+          status: 409,
+          data: 'Для записи схемы обновите удалённый GMIB до 5.8.1 или новее.',
+        },
+      };
+    }
+    if (
       operation === 'apply-card' &&
       body.file?.filename.toLowerCase().endsWith('.ncp') &&
       !supportsFeature('novastarNcpPreflight', version, isRemoteSession)
@@ -94,11 +106,11 @@ const classicApi = novastarApi
       inspectClassicTopology: build.mutation<ClassicTopologyInspection, WithFile>({
         queryFn: request<ClassicTopologyInspection>('inspect-topology'),
       }),
-      applyClassicTopology: build.mutation<ClassicTopologyState, WithFile>({
+      applyClassicTopology: build.mutation<ClassicTopologyState, WithFile & TopologyWrite>({
         queryFn: request<ClassicTopologyState>('apply-topology'),
         invalidatesTags: topologyTag,
       }),
-      restoreClassicTopology: build.mutation<ClassicTopologyState, ClassicConfigurationDevice>({
+      restoreClassicTopology: build.mutation<ClassicTopologyState, TopologyWrite>({
         queryFn: request<ClassicTopologyState>('restore-topology'),
         invalidatesTags: topologyTag,
       }),

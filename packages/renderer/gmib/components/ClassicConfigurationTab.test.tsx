@@ -61,6 +61,7 @@ const address = { path: device.path, connectionId: device.configurationId };
 const target = { sender: 0, port: 1, receivingCard: 2 };
 const state = {
   current: { screens: [{ width: 320, height: 128, cards: 1, ports: [1] }], targets: [target] },
+  revision: 'a'.repeat(64),
   backupAvailable: true,
 };
 const incoming = {
@@ -114,7 +115,7 @@ describe('NovaStar Classic configuration', () => {
     );
     mock.query.mockReturnValue({ currentData: state });
     mock.inspectTopology.mockReturnValue(
-      unwrap({ target: incoming, warnings: ['Проверьте порты'] }),
+      unwrap({ target: incoming, warnings: ['Проверьте порты'], sourceRevision: state.revision }),
     );
     mock.applyTopology.mockReturnValue(unwrap({ current: incoming, backupAvailable: true }));
     mock.restore.mockReturnValue(unwrap(state));
@@ -201,11 +202,13 @@ describe('NovaStar Classic configuration', () => {
     await choose('.scr', 'virtual.scr');
     expect(container.textContent).not.toContain(notice);
     expect(container.textContent).toContain(reason);
-    expect(button('Применить SCR').disabled).toBe(true);
+    expect(buttons('Применить SCR')).toHaveLength(0);
     await choose('.scr', 'rgb.scr');
     expect(container.textContent).not.toContain(notice);
     expect(container.textContent).not.toContain(reason);
-    expect(button('Применить SCR').disabled).toBe(false);
+    expect(buttons('Применить SCR')).toHaveLength(0);
+    expect(buttons('Восстановить')).toHaveLength(0);
+    expect(container.textContent).toContain('Для записи и восстановления схемы обновите');
   });
 
   it('previews SCR and card files when only saved topology is available', async () => {
@@ -298,10 +301,82 @@ describe('NovaStar Classic configuration', () => {
     expect(mock.applyTopology).toHaveBeenCalledWith({
       ...address,
       file: { filename: 'display.scr', content: 'dGVzdA==' },
+      expectedRevision: state.revision,
     });
     await click('Восстановить');
     await click('Подтвердить');
-    expect(mock.restore).toHaveBeenCalledWith(address);
+    expect(mock.restore).toHaveBeenCalledWith({ ...address, expectedRevision: state.revision });
+  });
+
+  it('requires a fresh preview and a second confirmation after a conflict on the master', async () => {
+    mock.applyTopology.mockReturnValueOnce({
+      unwrap: () =>
+        Promise.reject(
+          Object.assign(new Error('Conflict'), { status: 409, data: { code: 'stale_topology' } }),
+        ),
+    });
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+    await click('Применить SCR');
+    await click('Подтвердить');
+    expect(button('Применить SCR').disabled).toBe(true);
+    expect(container.textContent).toContain('Повторите проверку SCR');
+    const updated = 'b'.repeat(64);
+    mock.query.mockReturnValue({ currentData: { ...state, revision: updated } });
+    mock.inspectTopology.mockReturnValue(
+      unwrap({ target: incoming, warnings: ['Меняются адреса карт'], sourceRevision: updated }),
+    );
+    render();
+    await click('Проверить заново');
+    expect(mock.read).toHaveBeenCalledOnce();
+    expect(mock.inspectTopology).toHaveBeenCalledTimes(2);
+    expect(mock.applyTopology).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('Меняются адреса карт');
+    await click('Применить SCR');
+    await click('Подтвердить');
+    expect(mock.applyTopology).toHaveBeenLastCalledWith({
+      ...address,
+      file: { filename: 'display.scr', content: 'dGVzdA==' },
+      expectedRevision: updated,
+    });
+  });
+
+  it('refreshes the displayed layout if inspection used a newer revision and cancels stale confirmation', async () => {
+    const refetch = vi.fn();
+    const newer = 'c'.repeat(64);
+    mock.query.mockReturnValue({ currentData: state, refetch });
+    mock.inspectTopology.mockReturnValue(
+      unwrap({ target: incoming, warnings: [], sourceRevision: newer }),
+    );
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+    expect(refetch).toHaveBeenCalledOnce();
+    expect(button('Применить SCR').disabled).toBe(true);
+    mock.query.mockReturnValue({ currentData: { ...state, revision: newer }, refetch });
+    render();
+    expect(button('Применить SCR').disabled).toBe(false);
+    await click('Восстановить');
+    expect(buttons('Подтвердить')).toHaveLength(1);
+    mock.query.mockReturnValue({ currentData: state, refetch });
+    render();
+    expect(buttons('Подтвердить')).toHaveLength(0);
+    expect(button('Применить SCR').disabled).toBe(true);
+    expect(mock.restore).not.toHaveBeenCalled();
+    expect(mock.applyTopology).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unknown remote host without revisions in preview mode', async () => {
+    mock.remote = true;
+    mock.query.mockReturnValue({ currentData: { ...state, revision: undefined } });
+    mock.inspectTopology.mockReturnValue(unwrap({ target: incoming, warnings: [] }));
+    render();
+    await click('Конфигурация');
+    await choose('.scr', 'display.scr');
+    expect(container.textContent).toContain('640×128');
+    expect(buttons('Применить SCR')).toHaveLength(0);
+    expect(buttons('Восстановить')).toHaveLength(0);
   });
 
   it('distinguishes identical screen sizes with different offsets in the SCR preview', async () => {

@@ -6,10 +6,20 @@ import master, { ScreenWriteTargetError } from './MasterBrowser';
 import { applyClassicReceivingCard, inspectClassicReceivingCard } from './classicReceivingCard';
 import {
   applyClassicTopology,
+  ClassicTopologyChangedError,
   inspectClassicTopology,
   readClassicTopology,
   restoreClassicTopology,
 } from './classicTopology';
+
+function requireRevision(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) {
+    throw new TypeError(
+      'Для записи нужна актуальная схема. Обновите GMIB до 5.8.1 или новее и повторите проверку.',
+    );
+  }
+  return value;
+}
 
 function decodeFile(file: unknown) {
   if (!file || typeof file !== 'object' || !('filename' in file) || !('content' in file)) {
@@ -40,8 +50,16 @@ function decodeFile(file: unknown) {
 
 const api = express.Router();
 api.post('/:operation', async (req, res) => {
-  const { path, connectionId, file, targets, cabinetIndex, persist, confirmEmbeddedFlash } =
-    req.body ?? {};
+  const {
+    path,
+    connectionId,
+    file,
+    targets,
+    cabinetIndex,
+    persist,
+    confirmEmbeddedFlash,
+    expectedRevision,
+  } = req.body ?? {};
   const { operation } = req.params;
   if (typeof path !== 'string' || !path || typeof connectionId !== 'string' || !connectionId) {
     res.status(400).json({ message: 'Укажите подключённый контроллер' });
@@ -56,13 +74,23 @@ api.post('/:operation', async (req, res) => {
           case 'read':
             return readClassicTopology(controller);
           case 'restore-topology':
-            return restoreClassicTopology(controller, assertCurrent);
+            return restoreClassicTopology(
+              controller,
+              requireRevision(expectedRevision),
+              assertCurrent,
+            );
           case 'inspect-topology':
           case 'apply-topology': {
             const { bytes, filename } = decodeFile(file);
             return operation === 'inspect-topology'
               ? inspectClassicTopology(controller, bytes, filename)
-              : applyClassicTopology(controller, bytes, filename, assertCurrent);
+              : applyClassicTopology(
+                  controller,
+                  bytes,
+                  filename,
+                  requireRevision(expectedRevision),
+                  assertCurrent,
+                );
           }
           case 'inspect-card': {
             const { bytes, filename } = decodeFile(file);
@@ -99,6 +127,10 @@ api.post('/:operation', async (req, res) => {
     res.json(result);
   } catch (error) {
     let status = 502;
+    if (error instanceof ClassicTopologyChangedError) {
+      res.status(409).json({ code: 'stale_topology', message: error.message });
+      return;
+    }
     if (error instanceof ScreenWriteTargetError) status = error.status;
     else if (error instanceof RangeError || error instanceof TypeError) status = 400;
     res.status(status).json({ message: error instanceof Error ? error.message : String(error) });

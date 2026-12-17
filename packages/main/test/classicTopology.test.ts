@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Request, TimeoutError } from '@novastar/codec';
 import AddressMapping from '@novastar/native/AddressMapping';
 import { NSCardTypeEnum } from '@novastar/native/NSCardType';
+import { SubpixelLightPointLayoutEnum } from '@novastar/native/SubpixelLightPointLayout';
 import { VirtualModeTypeEnum } from '@novastar/native/VirtualModeType';
 import {
   decodeScreenConfig,
@@ -15,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyClassicTopology,
+  ClassicTopologyChangedError,
   inspectClassicTopology,
   readClassicTopology,
   restoreClassicTopology,
@@ -58,6 +60,12 @@ function setup(
     }),
   };
   return { controller: device as unknown as Parameters<typeof readClassicTopology>[0], device };
+}
+
+async function currentRevision(controller: Parameters<typeof readClassicTopology>[0]) {
+  const { revision } = await readClassicTopology(controller);
+  if (!revision) throw new Error('Expected writable topology');
+  return revision;
 }
 
 beforeEach(() => {
@@ -105,14 +113,19 @@ describe('classic SCR topology', () => {
     const inspection = await inspectClassicTopology(controller, scr, 'screen.scr');
     expect(inspection.canApply).not.toBe(false);
     expect(inspection.warnings).toEqual([]);
-    await expect(applyClassicTopology(controller, scr, 'screen.scr')).resolves.toMatchObject({
+    expect(inspection.sourceRevision).toEqual(state.revision);
+    await expect(
+      applyClassicTopology(controller, scr, 'screen.scr', inspection.sourceRevision!),
+    ).resolves.toMatchObject({
       backupAvailable: true,
       warning: undefined,
     });
     const backups = store.set.mock.calls[0][1] as Record<string, string>;
     expect(JSON.parse(Object.values(backups)[0])).toMatchObject({ storedOnly: true });
 
-    await expect(restoreClassicTopology(controller)).resolves.toMatchObject({
+    await expect(
+      restoreClassicTopology(controller, await currentRevision(controller)),
+    ).resolves.toMatchObject({
       backupAvailable: false,
       warning: undefined,
     });
@@ -133,7 +146,9 @@ describe('classic SCR topology', () => {
       warnings: [message],
       canApply: false,
     });
-    await expect(applyClassicTopology(controller, fixture, 'screen.scr')).rejects.toThrow(message);
+    await expect(
+      applyClassicTopology(controller, fixture, 'screen.scr', await currentRevision(controller)),
+    ).rejects.toThrow(message);
     expect(device.preflightOscfgRestore).not.toHaveBeenCalled();
     expect(device.restoreOscfg).not.toHaveBeenCalled();
     expect(store.set).not.toHaveBeenCalled();
@@ -151,9 +166,9 @@ describe('classic SCR topology', () => {
       canApply: false,
       warnings: [expect.stringContaining('Расширенный виртуальный режим недоступен')],
     });
-    await expect(applyClassicTopology(controller, scr, 'screen.scr')).rejects.toThrow(
-      'только обычные RGB-схемы',
-    );
+    await expect(
+      applyClassicTopology(controller, scr, 'screen.scr', await currentRevision(controller)),
+    ).rejects.toThrow('только обычные RGB-схемы');
     expect(device.restoreOscfg).not.toHaveBeenCalled();
     expect(store.set).not.toHaveBeenCalled();
   });
@@ -206,18 +221,21 @@ describe('classic SCR topology', () => {
 
   it('rejects apply and restore while full read is unavailable, then retries a full read', async () => {
     const { controller, device } = setup();
+    const revision = await currentRevision(controller);
     device.readTopology.mockRejectedValueOnce(timeout()).mockRejectedValueOnce(timeout());
 
-    await expect(applyClassicTopology(controller, fixture, 'screen.scr')).rejects.toThrow(
+    await expect(applyClassicTopology(controller, fixture, 'screen.scr', revision)).rejects.toThrow(
       'Для записи требуется полное чтение',
     );
-    await expect(restoreClassicTopology(controller)).rejects.toThrow(
+    await expect(restoreClassicTopology(controller, revision)).rejects.toThrow(
       'Для записи требуется полное чтение',
     );
     expect(device.restoreOscfg).not.toHaveBeenCalled();
     expect(store.set).not.toHaveBeenCalled();
 
-    await expect(applyClassicTopology(controller, fixture, 'screen.scr')).resolves.toMatchObject({
+    await expect(
+      applyClassicTopology(controller, fixture, 'screen.scr', await currentRevision(controller)),
+    ).resolves.toMatchObject({
       backupAvailable: true,
     });
     expect(device.restoreOscfg).toHaveBeenCalledOnce();
@@ -306,20 +324,101 @@ describe('classic SCR topology', () => {
     );
   });
 
+  it('rejects a stale preview after another operator applies a different SCR on the same connection', async () => {
+    const { controller, device } = setup();
+    const preview = await inspectClassicTopology(controller, fixture, 'first.scr');
+    const other = fixtureWithNewPort();
+    const second = await inspectClassicTopology(controller, other, 'second.scr');
+    expect(preview.sourceRevision).toEqual(second.sourceRevision);
+    const result = await applyClassicTopology(
+      controller,
+      other,
+      'second.scr',
+      second.sourceRevision!,
+    );
+    expect(result.revision).toBe(await currentRevision(controller));
+    await expect(
+      applyClassicTopology(controller, fixture, 'first.scr', preview.sourceRevision!),
+    ).rejects.toThrow(ClassicTopologyChangedError);
+    expect(device.restoreOscfg).toHaveBeenCalledOnce();
+    expect(store.set).toHaveBeenCalledOnce();
+    const refreshed = await inspectClassicTopology(controller, fixture, 'first.scr');
+    expect(refreshed.warnings).toContainEqual(expect.stringContaining('Меняются адреса'));
+    await applyClassicTopology(controller, fixture, 'first.scr', refreshed.sourceRevision!);
+    expect(device.restoreOscfg).toHaveBeenCalledTimes(2);
+  });
+
+  it('detects moved cabinets even with an identical summary and leaves the backup untouched', async () => {
+    const config = decodeScreenConfig(fixture);
+    const { controller, device } = setup(config);
+    const state = await readClassicTopology(controller);
+    const [screen] = config.screens;
+    if (!isStandardScreen(screen)) throw new Error('Expected standard screen');
+    const [a, b] = screen.ScannerRegionList;
+    [a.Y, b.Y] = [b.Y, a.Y];
+    expect((await readClassicTopology(controller)).current).toEqual(state.current);
+    await expect(
+      applyClassicTopology(controller, fixture, 'file.scr', state.revision!),
+    ).rejects.toThrow(ClassicTopologyChangedError);
+    expect(device.preflightOscfgRestore).not.toHaveBeenCalled();
+    expect(device.restoreOscfg).not.toHaveBeenCalled();
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('ignores regenerated metadata and region order but notices changed virtual parameters', async () => {
+    const config = decodeScreenConfig(fixture);
+    const { controller } = setup(config);
+    const revision = await currentRevision(controller);
+    const [screen] = config.screens;
+    if (!isStandardScreen(screen)) throw new Error('Expected standard screen');
+    screen.UUID = '5920e144-b979-41d9-b2cf-f3d2c4dcf400';
+    screen.ScannerRegionList.reverse();
+    expect(await currentRevision(controller)).toBe(revision);
+    screen.VirtualModeParams = {
+      SubpixelModeNew: 0,
+      SubpixelLightPointLayout: SubpixelLightPointLayoutEnum.RGB,
+      IsVirtualScreen: true,
+    };
+    expect(await currentRevision(controller)).not.toBe(revision);
+  });
+
+  it('will not restore a replacement backup even if the current layout is unchanged', async () => {
+    const { controller, device } = setup();
+    const original = await currentRevision(controller);
+    const saved = await applyClassicTopology(controller, fixture, 'same.scr', original);
+    expect(saved.revision).not.toBe(original);
+    const backups = store.get();
+    const [key] = Object.keys(backups);
+    backups[key] = JSON.stringify({
+      ...JSON.parse(backups[key]),
+      scr: fixtureWithNewPort().toString('base64'),
+    });
+    await expect(restoreClassicTopology(controller, saved.revision!)).rejects.toThrow(
+      ClassicTopologyChangedError,
+    );
+    expect(device.restoreOscfg).toHaveBeenCalledOnce();
+    expect(store.set).toHaveBeenCalledOnce();
+    expect((await readClassicTopology(controller)).backupAvailable).toBe(true);
+  });
+
   it('saves the original before writing, keeps it on another apply, and restores it', async () => {
     const { controller, device } = setup();
     const bytes = fixtureWithNewPort();
-    await expect(applyClassicTopology(controller, bytes, 'screen.scr')).resolves.toMatchObject({
+    await expect(
+      applyClassicTopology(controller, bytes, 'screen.scr', await currentRevision(controller)),
+    ).resolves.toMatchObject({
       current: { screens: [{ ports: [0, 1, 3] }] },
       backupAvailable: true,
     });
     expect(store.set.mock.invocationCallOrder[0]).toBeLessThan(
       device.restoreOscfg.mock.invocationCallOrder[0],
     );
-    await applyClassicTopology(controller, bytes, 'screen.scr');
+    await applyClassicTopology(controller, bytes, 'screen.scr', await currentRevision(controller));
     expect(store.set).toHaveBeenCalledTimes(1);
 
-    await expect(restoreClassicTopology(controller)).resolves.toMatchObject({
+    await expect(
+      restoreClassicTopology(controller, await currentRevision(controller)),
+    ).resolves.toMatchObject({
       current: { screens: [{ ports: [0, 1, 2] }] },
       backupAvailable: false,
     });
@@ -330,11 +429,18 @@ describe('classic SCR topology', () => {
     const { controller, device } = setup();
     device.restoreOscfg.mockResolvedValue(undefined);
     await expect(
-      applyClassicTopology(controller, fixtureWithNewPort(), 'screen.scr'),
+      applyClassicTopology(
+        controller,
+        fixtureWithNewPort(),
+        'screen.scr',
+        await currentRevision(controller),
+      ),
     ).rejects.toThrow('Сохранённая топология отличается');
     await expect(readClassicTopology(controller)).resolves.toMatchObject({ backupAvailable: true });
     const replacement = setup(decodeScreenConfig(fixture), '00:12:34:56:78:9b');
-    await expect(restoreClassicTopology(replacement.controller)).rejects.toThrow('отсутствует');
+    await expect(
+      restoreClassicTopology(replacement.controller, await currentRevision(replacement.controller)),
+    ).rejects.toThrow('отсутствует');
     expect(replacement.device.restoreOscfg).not.toHaveBeenCalled();
   });
 
@@ -346,11 +452,12 @@ describe('classic SCR topology', () => {
     const [first, second] = screen.ScannerRegionList;
     [first.X, second.X] = [second.X, first.X];
     [first.Y, second.Y] = [second.Y, first.Y];
+    const revision = await currentRevision(controller);
     device.readTopology
       .mockResolvedValueOnce(decodeScreenConfig(fixture))
       .mockResolvedValueOnce(wrong);
 
-    await expect(applyClassicTopology(controller, fixture, 'screen.scr')).rejects.toThrow(
+    await expect(applyClassicTopology(controller, fixture, 'screen.scr', revision)).rejects.toThrow(
       'Сохранённая топология отличается',
     );
   });
@@ -364,11 +471,14 @@ describe('classic SCR topology', () => {
     stored.dviVersion = 1001;
     screen.UUID = '5920e144-b979-41d9-b2cf-f3d2c4dcf400';
     screen.ScannerRegionList = [...screen.ScannerRegionList].reverse();
+    const revision = await currentRevision(controller);
     device.readTopology
       .mockResolvedValueOnce(decodeScreenConfig(fixture))
       .mockResolvedValueOnce(stored);
 
-    await expect(applyClassicTopology(controller, fixture, 'screen.scr')).resolves.toMatchObject({
+    await expect(
+      applyClassicTopology(controller, fixture, 'screen.scr', revision),
+    ).resolves.toMatchObject({
       backupAvailable: true,
     });
   });
@@ -379,7 +489,13 @@ describe('classic SCR topology', () => {
       throw new Error('Stale connection');
     };
     await expect(
-      applyClassicTopology(controller, fixture, 'screen.scr', assertCurrent),
+      applyClassicTopology(
+        controller,
+        fixture,
+        'screen.scr',
+        await currentRevision(controller),
+        assertCurrent,
+      ),
     ).rejects.toThrow('Stale connection');
     expect(store.set).not.toHaveBeenCalled();
     expect(device.restoreOscfg).not.toHaveBeenCalled();
@@ -387,16 +503,21 @@ describe('classic SCR topology', () => {
 
   it('keeps the original backup if the session changed before restore readback', async () => {
     const { controller } = setup();
-    await applyClassicTopology(controller, fixtureWithNewPort(), 'screen.scr');
+    await applyClassicTopology(
+      controller,
+      fixtureWithNewPort(),
+      'screen.scr',
+      await currentRevision(controller),
+    );
     const assertCurrent = vi
       .fn()
       .mockImplementationOnce(() => undefined)
       .mockImplementationOnce(() => {
         throw new Error('Stale connection');
       });
-    await expect(restoreClassicTopology(controller, assertCurrent)).rejects.toThrow(
-      'Stale connection',
-    );
+    await expect(
+      restoreClassicTopology(controller, await currentRevision(controller), assertCurrent),
+    ).rejects.toThrow('Stale connection');
     expect(store.set).toHaveBeenCalledTimes(1);
     await expect(readClassicTopology(controller)).resolves.toMatchObject({ backupAvailable: true });
   });
@@ -406,9 +527,9 @@ describe('classic SCR topology', () => {
     device.preflightOscfgRestore
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('Invalid original'));
-    await expect(applyClassicTopology(controller, fixture, 'screen.scr')).rejects.toThrow(
-      'Invalid original',
-    );
+    await expect(
+      applyClassicTopology(controller, fixture, 'screen.scr', await currentRevision(controller)),
+    ).rejects.toThrow('Invalid original');
     expect(device.restoreOscfg).not.toHaveBeenCalled();
     expect(store.set).not.toHaveBeenCalled();
   });

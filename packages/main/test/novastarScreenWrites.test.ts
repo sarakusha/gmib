@@ -10,7 +10,7 @@ import master from '../src/MasterBrowser';
 import api from '../src/novastarApi';
 
 vi.mock('../src/screen', () => ({}));
-vi.mock('../src/localConfig', () => ({ default: {} }));
+vi.mock('../src/localConfig', () => ({ default: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../src/licenseState', () => ({}));
 
 const device = '192.0.2.1:5200';
@@ -27,8 +27,10 @@ const controller = {
   get isBusy() {
     return this.configurationBusy;
   },
-  devices: [],
+  devices: [] as object[],
   readTopology: vi.fn(),
+  preflightOscfgRestore: vi.fn(),
+  restoreOscfg: vi.fn(),
   session: { connection: { isConnected: true } },
 };
 
@@ -55,6 +57,7 @@ describe('NovaStar screen writes over HTTP', () => {
 
   beforeEach(() => {
     controller.screens = [];
+    controller.devices = [];
     controller.mappingEnabled = null;
     controller.configurationId = 'connection-1';
     controller.session.connection.isConnected = true;
@@ -107,6 +110,31 @@ describe('NovaStar screen writes over HTTP', () => {
     expect((await response.json()).current.targets.length).toBeGreaterThan(0);
     expect((await configuration('apply-topology', { connectionId: 'previous' })).status).toBe(409);
     expect(controller.readTopology).toHaveBeenCalledOnce();
+  });
+
+  it('rejects missing and stale SCR revisions over HTTP without writing or restoring', async () => {
+    const bytes = readFileSync(new URL('./fixtures/novastar-test.scr', import.meta.url));
+    const file = { filename: 'screen.scr', content: bytes.toString('base64') };
+    const config = decodeScreenConfig(bytes);
+    controller.devices = [{ model: 20, mac: '00:12:34:56:78:9a', portCount: 4 }];
+    controller.readTopology.mockResolvedValue(config);
+    for (const operation of ['apply-topology', 'restore-topology']) {
+      expect((await configuration(operation, { file })).status).toBe(400);
+      expect((await configuration(operation, { file, expectedRevision: 42 })).status).toBe(400);
+    }
+    expect(controller.readTopology).not.toHaveBeenCalled();
+    const { revision } = await (await configuration('read')).json();
+    const preview = await (await configuration('inspect-topology', { file })).json();
+    expect(preview.sourceRevision).toMatch(/^[a-f0-9]{64}$/);
+    expect(preview.sourceRevision).toBe(revision);
+    controller.devices = [{ model: 20, mac: '00:12:34:56:78:9b', portCount: 4 }];
+    for (const operation of ['apply-topology', 'restore-topology']) {
+      const conflict = await configuration(operation, { file, expectedRevision: revision });
+      expect(conflict.status).toBe(409);
+      expect(await conflict.json()).toMatchObject({ code: 'stale_topology' });
+    }
+    expect(controller.restoreOscfg).not.toHaveBeenCalled();
+    expect(controller.configurationBusy).toBe(false);
   });
 
   it('requires file contents from the operator for classic configuration requests', async () => {
