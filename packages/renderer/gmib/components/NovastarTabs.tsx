@@ -76,6 +76,11 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
             key={JSON.stringify([device.path, connectionId])}
             path={device.path}
             connectionId={connectionId}
+            progress={
+              supportsFeature('novastarCardProgress', version, isRemoteSession)
+                ? device.cardProgress
+                : undefined
+            }
             deviceBusy={device.isBusy}
             selected={value === 'configuration' && currentTab === 'devices'}
           />

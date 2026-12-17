@@ -31,3 +31,10 @@ export interface ClassicCardInspection {
 export interface ClassicCardApplyResult {
   message: string;
 }
+
+export type ClassicCardProgress = {
+  phase: 'check' | 'write' | 'save';
+  card: number;
+  total: number;
+  percent: number;
+};

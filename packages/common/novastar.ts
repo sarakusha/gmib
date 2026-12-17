@@ -1,6 +1,7 @@
 import type { ChipTypeEnum } from '@novastar/native/ChipType';
 import type { TestModeEnum } from '@novastar/native/TestMode';
 import type { BrightnessRGBV, DeviceInfo, LEDDisplayInfo } from '@novastar/screen';
+import type { ClassicCardProgress } from './classicReceivingCard';
 
 import type {
   TaurusCalibrationProgress,
@@ -64,6 +65,7 @@ export type Novastar = {
   mappingEnabled?: boolean | null;
   /** Identifies the current classic controller connection for configuration operations. */
   configurationId?: string;
+  cardProgress?: ClassicCardProgress | null;
   error?: string;
   isSerial?: boolean;
   taurus?: {

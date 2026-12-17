@@ -75,7 +75,7 @@ api.post('/:operation', async (req, res) => {
     const result = await master.withClassicConfiguration<unknown>(
       path,
       connectionId,
-      async (controller, assertCurrent) => {
+      async (controller, assertCurrent, onProgress) => {
         switch (operation) {
           case 'read':
             return readClassicTopology(controller);
@@ -122,9 +122,15 @@ api.post('/:operation', async (req, res) => {
               cabinetIndex,
               targets,
               persist,
-              assertCurrent,
-              confirmEmbeddedFlash === true,
-              typeof compatibilityConfirmation === 'string' ? compatibilityConfirmation : undefined,
+              {
+                assertCurrent,
+                onProgress,
+                confirmEmbeddedFlash: confirmEmbeddedFlash === true,
+                compatibilityConfirmation:
+                  typeof compatibilityConfirmation === 'string'
+                    ? compatibilityConfirmation
+                    : undefined,
+              },
             );
           }
           default:

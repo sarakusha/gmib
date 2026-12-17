@@ -51,7 +51,7 @@ import FilenameEllipsis from './FilenameEllipsis';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
 import type { ClassicConfigurationFile } from '/@common/classicConfiguration';
-import type { ClassicCardInspection } from '/@common/classicReceivingCard';
+import type { ClassicCardInspection, ClassicCardProgress } from '/@common/classicReceivingCard';
 import type {
   ClassicTopologyInspection,
   ClassicTopologySummary,
@@ -172,6 +172,12 @@ const operationTitles = {
   card: 'Запись параметров приёмных карт',
 };
 
+const phaseTitles = {
+  check: 'Проверка карт',
+  write: 'Запись параметров',
+  save: 'Сохранение во флеш-память',
+};
+
 // GMIB 5.8.0 sends this notice on both read and SCR preview, even for compatible files.
 const legacyRgbNotice =
   'Доступна обычная RGB-схема MCTRL300. Расширенный виртуальный режим недоступен.';
@@ -180,8 +186,9 @@ const ClassicConfigurationTab: React.FC<{
   path: string;
   connectionId: string;
   deviceBusy: boolean;
+  progress?: ClassicCardProgress | null;
   selected: boolean;
-}> = ({ path, connectionId, deviceBusy, selected }) => {
+}> = ({ path, connectionId, deviceBusy, selected, progress }) => {
   const address = { path, connectionId };
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const { enqueueSnackbar } = useSnackbar();
@@ -216,6 +223,7 @@ const ClassicConfigurationTab: React.FC<{
   const [persist, setPersist] = useState(false);
   const [reading, setReading] = useState<FileKind>();
   const [operation, setOperation] = useState<keyof typeof operationTitles>();
+  const cardProgress = operation === 'card' ? progress : undefined;
   const [error, setError] = useState<string>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [compatibility, setCompatibility] = useState<{
@@ -764,11 +772,20 @@ const ClassicConfigurationTab: React.FC<{
       </Dialog>
       <TaurusOperationDialog
         open={Boolean(operation)}
-        title={operation ? operationTitles[operation] : ''}
+        title={
+          cardProgress
+            ? phaseTitles[cardProgress.phase]
+            : operation
+              ? operationTitles[operation]
+              : ''
+        }
+        progress={cardProgress?.percent}
       >
-        {operation && operation in confirmationTitles
-          ? 'Не отключайте питание до завершения операции.'
-          : undefined}
+        {cardProgress
+          ? `Карта ${cardProgress.card} из ${cardProgress.total} · ${cardProgress.percent}%. Не отключайте питание.`
+          : operation && operation in confirmationTitles
+            ? 'Не отключайте питание до завершения операции.'
+            : undefined}
       </TaurusOperationDialog>
     </Paper>
   );

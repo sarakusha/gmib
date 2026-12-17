@@ -50,6 +50,7 @@ const matched = { status: 'match', comparisons: [{}], skipped: [] };
 
 function fixture() {
   const hardware = {
+    onProgress: vi.fn(),
     session: {
       connection: {
         send: vi.fn().mockImplementation(async ({ tag }) => ({
@@ -85,9 +86,12 @@ function fixture() {
         index,
         targets,
         persist,
-        assertCurrent,
-        confirmEmbeddedFlash,
-        confirmation,
+        {
+          assertCurrent,
+          confirmEmbeddedFlash,
+          compatibilityConfirmation: confirmation,
+          onProgress: hardware.onProgress,
+        },
       ),
   };
 }
@@ -464,6 +468,32 @@ describe('classic receiving card configuration', () => {
     expect(controller.applyReceivingCardConfig).not.toHaveBeenCalled();
     expect(controller.sendClassicNcp).not.toHaveBeenCalled();
     expect(mocks.readTopology).not.toHaveBeenCalled();
+  });
+
+  it('reports the current card and total bytes across NCP transfers, finishing after readiness', async () => {
+    const controller = fixture();
+    controller.sendClassicNcp.mockImplementation(async (_cfg, _target, options) => {
+      options.onProgress?.({
+        completed: 1,
+        total: 2,
+        completedBytes: 25,
+        totalBytes: 50,
+        address: 0,
+      });
+    });
+    await controller.apply('test.ncp');
+    expect(
+      controller.onProgress.mock.calls.map(([p]) => [p.phase, p.card, p.total, p.percent]),
+    ).toEqual([
+      ['check', 1, 2, 0],
+      ['check', 2, 2, 50],
+      ['write', 1, 2, 0],
+      ['write', 1, 2, 25],
+      ['write', 1, 2, 50],
+      ['write', 2, 2, 50],
+      ['write', 2, 2, 75],
+      ['write', 2, 2, 100],
+    ]);
   });
 
   it('sends NCP per address and reports acknowledged bytes on failure', async () => {

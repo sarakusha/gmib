@@ -542,6 +542,38 @@ describe('NovaStar Classic configuration', () => {
     },
   );
 
+  it('shows the progress of the active transfer until all cards finish', async () => {
+    let finish!: () => void;
+    mock.applyCard.mockReturnValue({
+      unwrap: () =>
+        new Promise(resolve => {
+          finish = () => resolve({ message: 'Готово' });
+        }),
+    });
+    render();
+    await click('Конфигурация');
+    await choose('.rcfgx,.ncp', 'panel.rcfgx');
+    act(() => {
+      container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+    });
+    await click('Применить к картам');
+    await click('Подтвердить');
+    render({
+      ...device,
+      isBusy: true,
+      cardProgress: { phase: 'write', card: 3, total: 4, percent: 65 },
+    });
+    expect(document.body.textContent).toContain('Карта 3 из 4 · 65%');
+    expect(document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+      '65',
+    );
+    await act(() => {
+      finish();
+      return Promise.resolve();
+    });
+    expect(document.body.textContent).not.toContain('Карта 3 из 4');
+  });
+
   it('asks before overriding mismatched RCFGX settings and clears the override after use', async () => {
     mock.applyCard.mockReturnValueOnce({
       unwrap: () =>

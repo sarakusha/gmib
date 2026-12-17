@@ -11,6 +11,7 @@ import {
 } from '/@common/novastar';
 import { asyncSerial, delay, notEmpty, reIPv4 } from '/@common/helpers';
 import type { CabinetInfo, NovastarTelemetry } from '/@common/helpers';
+import type { ClassicCardProgress } from '/@common/classicReceivingCard';
 import type {
   TaurusCalibrationProgress,
   TaurusCalibrationTarget,
@@ -530,7 +531,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   async withClassicConfiguration<T>(
     address: string,
     connectionId: string,
-    operation: (controller: SafeScreenConfigurator, assertCurrent: () => void) => Promise<T>,
+    operation: (
+      controller: SafeScreenConfigurator,
+      assertCurrent: () => void,
+      progress: (value: ClassicCardProgress) => void,
+    ) => Promise<T>,
     refreshProperties = false,
   ): Promise<T> {
     const controller = this.novastarControls.get(address);
@@ -548,8 +553,20 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
     controller.configurationBusy = true;
     this.emit('change', address, { isBusy: true });
+    let last: ClassicCardProgress | undefined;
+    const report = (cardProgress: ClassicCardProgress) => {
+      if (
+        !current() ||
+        (last?.phase === cardProgress.phase &&
+          last.card === cardProgress.card &&
+          last.percent === cardProgress.percent)
+      )
+        return;
+      last = cardProgress;
+      this.emit('change', address, { cardProgress });
+    };
     try {
-      const result = await operation(controller, assertCurrent);
+      const result = await operation(controller, assertCurrent, report);
       assertCurrent();
       if (refreshProperties) {
         const device = await this.getNovastar(address);
@@ -559,7 +576,10 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     } finally {
       controller.configurationBusy = false;
       if (this.novastarControls.get(address) === controller) {
-        this.emit('change', address, { isBusy: controller.isBusy });
+        this.emit('change', address, {
+          isBusy: controller.isBusy,
+          ...(last ? { cardProgress: null } : {}),
+        });
       }
     }
   }

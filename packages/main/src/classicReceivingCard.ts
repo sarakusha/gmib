@@ -23,6 +23,7 @@ import type {
   ClassicCardApplyResult,
   ClassicCardFlashOperation,
   ClassicCardInspection,
+  ClassicCardProgress,
   ClassicCardTarget,
 } from '/@common/classicReceivingCard';
 
@@ -266,11 +267,28 @@ export async function applyClassicReceivingCard(
   cabinetIndex: number,
   targets: ClassicCardTarget[],
   persist: boolean,
-  assertCurrent: () => void = () => {},
-  confirmEmbeddedFlash = false,
-  compatibilityConfirmation?: string,
+  {
+    assertCurrent = () => {},
+    confirmEmbeddedFlash = false,
+    compatibilityConfirmation,
+    onProgress,
+  }: {
+    assertCurrent?: () => void;
+    confirmEmbeddedFlash?: boolean;
+    compatibilityConfirmation?: string;
+    onProgress?: (progress: ClassicCardProgress) => void;
+  } = {},
 ): Promise<ClassicCardApplyResult> {
   const selected = validateTargets(targets);
+  const report = (phase: ClassicCardProgress['phase'], index: number, fraction = 0) => {
+    const total = selected.length;
+    onProgress?.({
+      phase,
+      card: index + 1,
+      total,
+      percent: Math.floor(((index + fraction) * 100) / total),
+    });
+  };
   const file = await parseCardFile(bytes, filename);
   if (!Number.isInteger(cabinetIndex) || cabinetIndex < 0)
     throw new RangeError('Недопустимый индекс конфигурации кабинета');
@@ -304,9 +322,10 @@ export async function applyClassicReceivingCard(
   const areas = new Map(
     current.screens.flatMap(screen => (screen.cabinets ?? []).map(c => [targetKey(c), c] as const)),
   );
-  for (const target of selected) {
+  for (const [index, target] of selected.entries()) {
     try {
       assertCurrent();
+      report('check', index);
       if ('config' in configuration) {
         await checkRcfgxSupport(controller, target);
         assertCurrent();
@@ -359,6 +378,7 @@ export async function applyClassicReceivingCard(
     let writtenBytes = 0;
     try {
       assertCurrent();
+      report('write', completed);
       if ('config' in configuration) {
         await controller.applyReceivingCardConfig(target, configuration.config);
         assertCurrent();
@@ -382,9 +402,12 @@ export async function applyClassicReceivingCard(
         await controller.sendClassicNcp(configuration.cabinet, target, {
           onProgress: progress => {
             writtenBytes = progress.completedBytes;
+            if (progress.totalBytes)
+              report('write', completed, Math.min(0.99, writtenBytes / progress.totalBytes));
           },
         });
       }
+      report('write', completed, 1);
       completed += 1;
       assertCurrent();
     } catch (error) {
@@ -401,7 +424,9 @@ export async function applyClassicReceivingCard(
     for (const target of selected) {
       try {
         assertCurrent();
+        report('save', saved);
         await controller.persistReceivingCardConfig(target);
+        report('save', saved, 1);
         saved += 1;
         assertCurrent();
       } catch (error) {
