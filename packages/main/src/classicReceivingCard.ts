@@ -20,7 +20,10 @@ import {
   type SendParam,
 } from '@novastar/screen';
 
-import { MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
+import {
+  type ClassicConfigurationExport,
+  MAX_CLASSIC_FILE_BYTES,
+} from '/@common/classicConfiguration';
 import type {
   ClassicCardApplyResult,
   ClassicCardFlashOperation,
@@ -313,16 +316,22 @@ function progressReporter(total: number, onProgress?: (progress: ClassicCardProg
   };
 }
 
+const tableNames = new Map<number, string>([
+  [AddressMapping.LowGrayCodeTableAddr, 'LowGrayCode'],
+  [AddressMapping.NewOETableAddr, 'NewOE'],
+]);
+
 export async function exportClassicCardBackup(
   controller: ScreenConfigurator,
   expectedRevision: string,
   assertCurrent: () => void,
   onProgress?: (progress: ClassicCardProgress) => void,
-) {
+): Promise<ClassicConfigurationExport> {
   const { config: screen, targets } = await readClassicSnapshot(controller, expectedRevision);
   if (!targets.length) throw new Error('В текущей схеме нет приёмных карт');
   const selected = validateTargets(targets);
   const report = progressReporter(selected.length, onProgress);
+  const omittedTables: NonNullable<ClassicConfigurationExport['omittedTables']> = [];
   // Use the controller queue for each card. A failed read must never produce a partial backup.
   const groups = new Map<
     string,
@@ -338,6 +347,14 @@ export async function exportClassicCardBackup(
     try {
       const config = await controller.readReceivingCardConfig(target);
       rcfgxParameters(config);
+      if (config.echoedRegisters?.length) {
+        omittedTables.push({
+          target,
+          tables: config.echoedRegisters.map(
+            address => tableNames.get(address) ?? `0x${address.toString(16)}`,
+          ),
+        });
+      }
       const binary = config.binary;
       if (!binary) throw new Error('Нет параметров RCCB');
       const hash = createHash('sha256')
@@ -380,7 +397,7 @@ export async function exportClassicCardBackup(
     )
       throw new Error('Не удалось проверить параметры и адреса карт в OSCFG');
   }
-  return { content: bytes.toString('base64') };
+  return { content: bytes.toString('base64'), ...(omittedTables.length ? { omittedTables } : {}) };
 }
 
 async function verifyApplied(

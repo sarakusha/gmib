@@ -52,7 +52,10 @@ import ClassicTopologyPreview from './ClassicTopologyPreview';
 import FilenameEllipsis from './FilenameEllipsis';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
-import type { ClassicConfigurationFile } from '/@common/classicConfiguration';
+import type {
+  ClassicConfigurationExport,
+  ClassicConfigurationFile,
+} from '/@common/classicConfiguration';
 import type { ClassicCardInspection, ClassicCardProgress } from '/@common/classicReceivingCard';
 import type {
   ClassicTopologyInspection,
@@ -216,6 +219,7 @@ const ClassicConfigurationTab: React.FC<{
   const [applyCard] = useApplyClassicCardMutation();
   const [saveCard] = useSaveClassicCardMutation();
   const [pendingSave, setPendingSave] = useState<{ token: string; targets: string }>();
+  const [omittedTables, setOmittedTables] = useState<ClassicConfigurationExport['omittedTables']>();
   const [topology, setTopology] = useState<{
     file: ClassicConfigurationFile;
     inspection: ClassicTopologyInspection;
@@ -326,6 +330,7 @@ const ClassicConfigurationTab: React.FC<{
     const currentTopology = state.revision ?? JSON.stringify(state.current);
     if (lastTopology.current && lastTopology.current !== currentTopology) {
       setPendingSave(undefined);
+      setOmittedTables(undefined);
       setSelectedTargets([]);
       setConfirmation(undefined);
     }
@@ -401,21 +406,27 @@ const ClassicConfigurationTab: React.FC<{
     const request = ++generation.current;
     locked.current = true;
     setError(undefined);
+    if (cards) setOmittedTables(undefined);
     setOperation(cards ? 'exportCards' : 'exportTopology');
     try {
       const read = cards ? exportCards : exportTopology;
-      const { content } = await read({
+      const result = await read({
         ...address,
         expectedRevision: state.revision,
       }).unwrap();
       if (
-        request === generation.current &&
-        window.dialogs.saveClassicConfiguration(content, format)
+        request !== generation.current ||
+        !window.dialogs.saveClassicConfiguration(result.content, format)
       )
-        enqueueSnackbar(
-          cards ? 'Схема и параметры карт сохранены в OSCFG' : 'Схема сохранена в SCR',
-          { variant: 'success' },
-        );
+        return;
+      if (cards && result.omittedTables?.length) {
+        setOmittedTables(result.omittedTables);
+        return;
+      }
+      enqueueSnackbar(
+        cards ? 'Схема и параметры карт сохранены в OSCFG' : 'Схема сохранена в SCR',
+        { variant: 'success' },
+      );
     } catch (reason) {
       if (request === generation.current) {
         setError(errorMessage(reason));
@@ -673,6 +684,20 @@ const ClassicConfigurationTab: React.FC<{
             </Button>
           )}
         </Stack>
+        {supportsCardBackup && omittedTables && (
+          <Alert severity="warning" onClose={() => setOmittedTables(undefined)} closeText="Закрыть">
+            Копия OSCFG сохранена без указанных ниже таблиц. Вместо них пришли ответы на предыдущие
+            запросы. При восстановлении GMIB не перезапишет эти таблицы.
+            <Box sx={{ maxHeight: 120, overflowY: 'auto', mt: 1 }}>
+              {omittedTables.map(({ target, tables }) => (
+                <div key={targetKey(target)}>
+                  Контроллер {target.sender + 1}, порт {target.port + 1}, карта{' '}
+                  {target.receivingCard + 1} — {tables.join(', ')}
+                </div>
+              ))}
+            </Box>
+          </Alert>
+        )}
         <FilePicker
           accept={supportsCardBackup ? '.rcfgx,.ncp,.oscfg' : '.rcfgx,.ncp'}
           label={supportsCardBackup ? 'Выбрать RCFGX, NCP или OSCFG' : 'Выбрать RCFGX или NCP'}

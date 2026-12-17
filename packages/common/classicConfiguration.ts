@@ -1,3 +1,5 @@
+import type { ClassicCardTarget } from './classicReceivingCard';
+
 /** Configuration bytes are carried in signed JSON so local and remote hosts receive the same file. */
 export interface ClassicConfigurationFile {
   filename: string;
@@ -7,6 +9,12 @@ export interface ClassicConfigurationFile {
 export interface ClassicConfigurationDevice {
   path: string;
   connectionId: string;
+}
+
+export interface ClassicConfigurationExport {
+  content: string;
+  /** OSCFG only. Keep the affected addresses even when identical profiles are grouped. */
+  omittedTables?: { target: ClassicCardTarget; tables: string[] }[];
 }
 
 export const MAX_CLASSIC_FILE_BYTES = 64 * 1024 * 1024;

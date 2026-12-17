@@ -39,6 +39,7 @@ allowBuilds:
 
 patchedDependencies:
   "@nibus/service@6.1.1": patches/niservice-prepare-charon.patch
+  "@novastar/screen@3.0.0": patches/@novastar__screen@3.0.0.patch
   bonjour-service@1.4.4: patches/bonjour-service@1.4.4.patch
 
 minimumReleaseAgeExclude:

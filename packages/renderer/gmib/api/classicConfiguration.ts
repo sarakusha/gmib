@@ -1,6 +1,7 @@
 import { supportsFeature } from '/@common/capabilities';
 import {
   type ClassicConfigurationDevice,
+  type ClassicConfigurationExport,
   type ClassicConfigurationFile,
   MAX_CLASSIC_FILE_BYTES,
 } from '/@common/classicConfiguration';
@@ -132,11 +133,11 @@ const classicApi = novastarApi
       inspectClassicTopology: build.mutation<ClassicTopologyInspection, WithFile>({
         queryFn: request<ClassicTopologyInspection>('inspect-topology'),
       }),
-      exportClassicTopology: build.mutation<{ content: string }, TopologyWrite>({
-        queryFn: request<{ content: string }>('export-topology'),
+      exportClassicTopology: build.mutation<ClassicConfigurationExport, TopologyWrite>({
+        queryFn: request<ClassicConfigurationExport>('export-topology'),
       }),
-      exportClassicCards: build.mutation<{ content: string }, TopologyWrite>({
-        queryFn: request<{ content: string }>('export-cards'),
+      exportClassicCards: build.mutation<ClassicConfigurationExport, TopologyWrite>({
+        queryFn: request<ClassicConfigurationExport>('export-cards'),
       }),
       applyClassicTopology: build.mutation<ClassicTopologyState, WithFile & TopologyWrite>({
         queryFn: request<ClassicTopologyState>('apply-topology'),

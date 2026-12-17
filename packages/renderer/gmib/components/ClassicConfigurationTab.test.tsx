@@ -312,6 +312,37 @@ describe('NovaStar Classic configuration', () => {
     expect(mock.applyCard).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, '5.8.1', '5.9.0'])(
+    'shows omitted tables only for a saved OSCFG (host %s)',
+    async version => {
+      mock.remote = Boolean(version);
+      mock.version = version;
+      const saveClassicConfiguration = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+      vi.stubGlobal('dialogs', { saveClassicConfiguration });
+      mock.exportCards.mockReturnValue(
+        unwrap({ content: 'YWJj', omittedTables: [{ target, tables: ['LowGrayCode', 'NewOE'] }] }),
+      );
+      render();
+      await click('Конфигурация');
+      const save = () => click('Сохранить все карты в OSCFG');
+      await save();
+      expect(container.textContent).not.toContain('LowGrayCode');
+      await save();
+      expect(container.textContent).toContain('Контроллер 1, порт 2, карта 3 — LowGrayCode, NewOE');
+      expect(mock.enqueueSnackbar).not.toHaveBeenCalled();
+      const close = container.querySelector<HTMLButtonElement>('button[aria-label="Закрыть"]');
+      expect(close).toBeTruthy();
+      act(() => close?.click());
+      expect(container.textContent).not.toContain('LowGrayCode');
+      await save();
+      expect(container.textContent).toContain('LowGrayCode');
+      mock.exportCards.mockReturnValue(unwrap({ content: 'YWJj' }));
+      await save();
+      expect(container.textContent).not.toContain('LowGrayCode');
+      expect(mock.enqueueSnackbar).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('only offers matching OSCFG addresses and leaves the SCR untouched', async () => {
     const another = { ...target, port: 2 };
     mock.query.mockReturnValue({

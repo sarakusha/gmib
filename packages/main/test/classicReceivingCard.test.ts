@@ -150,6 +150,31 @@ describe('classic receiving card configuration', () => {
     await expect(run()).rejects.toThrow('проверить параметры');
   });
 
+  it('reports the omitted tables for each address before grouping identical profiles', async () => {
+    const config = { ...rccb, binary: bytes };
+    const readReceivingCardConfig = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...config,
+        echoedRegisters: [AddressMapping.LowGrayCodeTableAddr, AddressMapping.NewOETableAddr],
+      })
+      .mockResolvedValueOnce({ ...config, echoedRegisters: [AddressMapping.NewOETableAddr] });
+    const controller = { readReceivingCardConfig } as unknown as Parameters<
+      typeof exportClassicCardBackup
+    >[0];
+    mocks.snapshot.mockResolvedValue({ config: { screens: [] }, targets: [first, second] });
+    mocks.encodeOscfg.mockReturnValue(bytes);
+    mocks.decodeOscfg.mockImplementation(() => mocks.encodeOscfg.mock.calls.at(-1)?.[0]);
+    await expect(exportClassicCardBackup(controller, 'rev', vi.fn())).resolves.toEqual({
+      content: bytes.toString('base64'),
+      omittedTables: [
+        { target: first, tables: ['LowGrayCode', 'NewOE'] },
+        { target: second, tables: ['NewOE'] },
+      ],
+    });
+    expect(mocks.encodeOscfg.mock.calls[0][0].receivingCards).toHaveLength(1);
+  });
+
   it('never exports partial card data, a changed topology or an empty map', async () => {
     const config = { ...rccb, binary: bytes };
     const readReceivingCardConfig = vi

@@ -1,0 +1,346 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 705db7a092207204143942a179ffbaba28a66737..b55b6d8516d8d17cc574498486e2e4cdb5117bc0 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -1258,7 +1258,7 @@ function gammaRange(main) {
+ 		default: return [_novastar_native_AddressMapping.default.Scanner8BitVideoSource24BitGammaAddr, 4096];
+ 	}
+ }
+-/** Live register order and capability gates from ScanBoardFormatPainter.dll, FormatPainter.InitRegisterAddr / ReadFormatPainterData. */
++/** Live register order and capability gates from NovaLCT 5.9.4, ScanBoardFormatPainter.dll, FormatPainter.InitRegisterAddr / ReadFormatPainterData. */
+ function* formatPainterRanges(capabilities, main) {
+ 	const points = main.readUInt16LE(29);
+ 	const extendedPoints = (capabilities[56] & 1) !== 0 && points > 512;
+@@ -1280,8 +1280,8 @@ function* formatPainterRanges(capabilities, main) {
+ 	for (const base of [_novastar_native_AddressMapping.default.Scanner_MutiChipRamAAddr, _novastar_native_AddressMapping.default.Scanner_MutiChipRamBAddr]) for (let page = 3; page >= 0; page -= 1) yield [base + page * pageSize, pageSize];
+ 	if (frequency21) yield [_novastar_native_AddressMapping.default.Frequency21RAM10Addr, 1024];
+ 	yield [_novastar_native_AddressMapping.default.Scanner_MutiChipRamCAddr, frequency21 ? 128 : 256];
+-	yield [_novastar_native_AddressMapping.default.LowGrayCodeTableAddr, 1024];
+-	yield [_novastar_native_AddressMapping.default.NewOETableAddr, 1024];
++	yield [_novastar_native_AddressMapping.default.LowGrayCodeTableAddr, _novastar_native_AddressMapping.default.LowGrayCodeTableOccupancy];
++	yield [_novastar_native_AddressMapping.default.NewOETableAddr, _novastar_native_AddressMapping.default.NewOETableOccupancy];
+ 	yield [_novastar_native_AddressMapping.default.Scanner_MutiChipRamDAddr, 256];
+ 	yield [_novastar_native_AddressMapping.default.WriteConfigRegisterAddrFor2200 + 1024, 1024];
+ 	yield [_novastar_native_AddressMapping.default.WriteConfigRegisterAddrFor2200, 1024];
+@@ -2319,6 +2319,35 @@ async function readRegister(session, target, address, length) {
+ 	}
+ 	return bytes;
+ }
++const probeSize = 256;
++async function findEchoedTables(session, target, registers) {
++	const pages = [];
++	for (const base of [_novastar_native_AddressMapping.default.LightPlankFlashTopologyAddr1, _novastar_native_AddressMapping.default.ScanBoardRunLineTableAddr]) {
++		const table = registers.get(base);
++		if (!table) continue;
++		for (let offset = 0; offset + probeSize <= table.length && pages.length < 2; offset += probeSize) {
++			const data = table.subarray(offset, offset + probeSize);
++			if (!pages[0]?.data.equals(data)) pages.push({
++				address: base + offset,
++				data
++			});
++		}
++	}
++	if (pages.length !== 2) return [];
++	const echoed = [];
++	for (const address of [_novastar_native_AddressMapping.default.LowGrayCodeTableAddr, _novastar_native_AddressMapping.default.NewOETableAddr]) {
++		if (!registers.has(address)) continue;
++		let matches = 0;
++		for (const page of pages) {
++			const source = await readRegister(session, target, page.address, probeSize);
++			if (!source.equals(page.data)) throw new Error("Receiving-card data changed during readback");
++			if (!(await readRegister(session, target, address, probeSize)).equals(source)) break;
++			matches++;
++		}
++		if (matches === pages.length) echoed.push(address);
++	}
++	return echoed;
++}
+ /** Internal RCFGX capability probe shared by Format Painter capture and targeted verification. */
+ async function readRcfgxCapabilities(session, target) {
+ 	const capabilities = await readRegister(session, target, _novastar_native_AddressMapping.default.ScanCardFunctionAddr, 512);
+@@ -2329,7 +2358,8 @@ async function readRcfgxCapabilities(session, target) {
+ * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
+ * The irregular point table comes from the running card. Optional block failures are reported in
+ * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
+-* @see ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
++* ICN2053 captures with 256-byte packets also check whether optional tables echo unrelated reads.
++* @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
+ */
+ async function readReceivingCardRegisters(session, target) {
+ 	const selected = { ...target };
+@@ -2369,12 +2399,20 @@ async function readReceivingCardRegisters(session, target) {
+ 		for (let page = 1; page <= 3; page += 1) registers.delete(_novastar_native_AddressMapping.default.Scanner_MutiChipRamBAddr + page * 256);
+ 	}
+ 	if (pointLength) await read(_novastar_native_AddressMapping.default.ScanBoardRunLineTableAddr, pointLength);
++	if (chip === _novastar_native_ChipType.ChipTypeEnum.Chip_ICN2053 && (session.connection.maxLength || 256) === probeSize) {
++		const echoedRegisters = await findEchoedTables(session, selected, registers);
++		if (echoedRegisters.length) return {
++			registers,
++			missingRegisters,
++			echoedRegisters
++		};
++	}
+ 	return {
+ 		registers,
+ 		missingRegisters
+ 	};
+ }
+-function readbackBinary(registers) {
++function readbackBinary({ registers, echoedRegisters }) {
+ 	const record = (address, value, delay = 0) => ({
+ 		address,
+ 		data: Buffer.from([value]),
+@@ -2384,7 +2422,7 @@ function readbackBinary(registers) {
+ 	const beforeGamma = registers.has(_novastar_native_AddressMappingScanner.default.ExtendLoadParameterAddr) ? _novastar_native_AddressMappingScanner.default.ExtendLoadParameterAddr : _novastar_native_AddressMapping.default.Module_RemoveChipChannelAddr;
+ 	const frequencyMode = record(_novastar_native_AddressMapping.default.RecaculateFreParameterAddr, 3);
+ 	for (const [address, bytes] of registers) {
+-		if (address === _novastar_native_AddressMapping.default.ScanCardFunctionAddr) continue;
++		if (address === _novastar_native_AddressMapping.default.ScanCardFunctionAddr || echoedRegisters?.includes(address)) continue;
+ 		const data = Buffer.from(bytes);
+ 		if (address === _novastar_native_AddressMappingScanner.default.Scanner_ParamAddr) data[469] = 0;
+ 		result.push({
+@@ -2415,7 +2453,8 @@ async function readCabinetProperty(block) {
+ * properties. Check observed to distinguish those fields from native XML defaults in property.
+ * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
+ * to inspect those raw captures. Takes no flash action and does not change any card registers.
+-* @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / SetBinData / GetScannerBinData
++* Confirmed echoes are reported in echoedRegisters and excluded from the sendable RCCB.
++* @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetBin / GetScannerBinData
+ */
+ async function readReceivingCardConfig(session, target) {
+ 	const capture = await readReceivingCardRegisters(session, target);
+@@ -2437,7 +2476,7 @@ async function readReceivingCardConfig(session, target) {
+ 		}
+ 		observed.IrCabinetProp = cabinet;
+ 	}
+-	return Object.assign(configFromReadback(observed, readbackBinary(capture.registers)), capture, { observed });
++	return Object.assign(configFromReadback(observed, readbackBinary(capture)), capture, { observed });
+ }
+ /**
+ * Request SPI flash storage of the currently active parameters on exactly one receiving card.
+@@ -5497,7 +5536,8 @@ var ScreenConfigurator = class {
+ 	/**
+ 	* Read the active register configuration of one zero-based physical target for RCFGX export.
+ 	* See observed for decoded XML fields and registers for the data returned by hardware.
+-	* @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad
++	* Confirmed echoes are listed in echoedRegisters and omitted from the sendable configuration.
++	* @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetScannerBinData
+ 	*/
+ 	readReceivingCardConfig = (target) => this.#readCard({ ...target });
+ 	#readCard = this.queue((target) => readReceivingCardConfig(this.session, target));
+diff --git a/dist/index.d.cts b/dist/index.d.cts
+index 2161aaf3d8b70462fe1d57b2284efff164128c4f..768cc128be407b5a0ec936791e2a3b2187324a73 100644
+--- a/dist/index.d.cts
++++ b/dist/index.d.cts
+@@ -581,6 +581,8 @@ interface ReceivingCardRegisters {
+   readonly registers: ReadonlyMap<number, Buffer>;
+   /** Blocks whose read timed out or received a negative ACK and for which NovaLCT requires XML regeneration. */
+   readonly missingRegisters: readonly number[];
++  /** Addresses that echoed unrelated reads. Raw replies stay in registers for diagnostics only. */
++  readonly echoedRegisters?: readonly number[];
+ }
+ /** The recognized subset of the XML model and its original live register data remain available to the caller. */
+ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegisters {
+@@ -590,7 +592,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
+  * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
+  * The irregular point table comes from the running card. Optional block failures are reported in
+  * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
+- * @see ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
++ * ICN2053 captures with 256-byte packets also check whether optional tables echo unrelated reads.
++ * @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
+  */
+ export declare function readReceivingCardRegisters(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardRegisters>;
+ /**
+@@ -598,7 +601,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
+  * properties. Check observed to distinguish those fields from native XML defaults in property.
+  * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
+  * to inspect those raw captures. Takes no flash action and does not change any card registers.
+- * @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / SetBinData / GetScannerBinData
++ * Confirmed echoes are reported in echoedRegisters and excluded from the sendable RCCB.
++ * @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetBin / GetScannerBinData
+  */
+ export declare function readReceivingCardConfig(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardReadback>;
+ /**
+@@ -769,7 +773,8 @@ declare class ScreenConfigurator {
+   /**
+    * Read the active register configuration of one zero-based physical target for RCFGX export.
+    * See observed for decoded XML fields and registers for the data returned by hardware.
+-   * @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad
++   * Confirmed echoes are listed in echoedRegisters and omitted from the sendable configuration.
++   * @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetScannerBinData
+    */
+   readReceivingCardConfig: (target: ReceivingCardTarget) => Promise<ReceivingCardReadback>;
+   /**
+diff --git a/dist/index.d.mts b/dist/index.d.mts
+index 2332a4df87523dbc1dc491c95edd0ba17d79cc7b..37dc75a4a90ca426cbecf0dc36ca7638467c5e99 100644
+--- a/dist/index.d.mts
++++ b/dist/index.d.mts
+@@ -581,6 +581,8 @@ interface ReceivingCardRegisters {
+   readonly registers: ReadonlyMap<number, Buffer>;
+   /** Blocks whose read timed out or received a negative ACK and for which NovaLCT requires XML regeneration. */
+   readonly missingRegisters: readonly number[];
++  /** Addresses that echoed unrelated reads. Raw replies stay in registers for diagnostics only. */
++  readonly echoedRegisters?: readonly number[];
+ }
+ /** The recognized subset of the XML model and its original live register data remain available to the caller. */
+ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegisters {
+@@ -590,7 +592,8 @@ interface ReceivingCardReadback extends ReceivingCardConfig, ReceivingCardRegist
+  * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
+  * The irregular point table comes from the running card. Optional block failures are reported in
+  * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
+- * @see ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
++ * ICN2053 captures with 256-byte packets also check whether optional tables echo unrelated reads.
++ * @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
+  */
+ export declare function readReceivingCardRegisters(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardRegisters>;
+ /**
+@@ -598,7 +601,8 @@ export declare function readReceivingCardRegisters(session: SessionAPI, target:
+  * properties. Check observed to distinguish those fields from native XML defaults in property.
+  * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
+  * to inspect those raw captures. Takes no flash action and does not change any card registers.
+- * @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / SetBinData / GetScannerBinData
++ * Confirmed echoes are reported in echoedRegisters and excluded from the sendable RCCB.
++ * @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetBin / GetScannerBinData
+  */
+ export declare function readReceivingCardConfig(session: SessionAPI, target: ReceivingCardTarget): Promise<ReceivingCardReadback>;
+ /**
+@@ -769,7 +773,8 @@ declare class ScreenConfigurator {
+   /**
+    * Read the active register configuration of one zero-based physical target for RCFGX export.
+    * See observed for decoded XML fields and registers for the data returned by hardware.
+-   * @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad
++   * Confirmed echoes are listed in echoedRegisters and omitted from the sendable configuration.
++   * @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetScannerBinData
+    */
+   readReceivingCardConfig: (target: ReceivingCardTarget) => Promise<ReceivingCardReadback>;
+   /**
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 97e062615c46b0391c9e6606bdde4b97c187818f..38cc28e08d8b24463dea21c078aedf634dc9a52d 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -1197,7 +1197,7 @@ function gammaRange(main) {
+ 		default: return [AddressMapping.Scanner8BitVideoSource24BitGammaAddr, 4096];
+ 	}
+ }
+-/** Live register order and capability gates from ScanBoardFormatPainter.dll, FormatPainter.InitRegisterAddr / ReadFormatPainterData. */
++/** Live register order and capability gates from NovaLCT 5.9.4, ScanBoardFormatPainter.dll, FormatPainter.InitRegisterAddr / ReadFormatPainterData. */
+ function* formatPainterRanges(capabilities, main) {
+ 	const points = main.readUInt16LE(29);
+ 	const extendedPoints = (capabilities[56] & 1) !== 0 && points > 512;
+@@ -1219,8 +1219,8 @@ function* formatPainterRanges(capabilities, main) {
+ 	for (const base of [AddressMapping.Scanner_MutiChipRamAAddr, AddressMapping.Scanner_MutiChipRamBAddr]) for (let page = 3; page >= 0; page -= 1) yield [base + page * pageSize, pageSize];
+ 	if (frequency21) yield [AddressMapping.Frequency21RAM10Addr, 1024];
+ 	yield [AddressMapping.Scanner_MutiChipRamCAddr, frequency21 ? 128 : 256];
+-	yield [AddressMapping.LowGrayCodeTableAddr, 1024];
+-	yield [AddressMapping.NewOETableAddr, 1024];
++	yield [AddressMapping.LowGrayCodeTableAddr, AddressMapping.LowGrayCodeTableOccupancy];
++	yield [AddressMapping.NewOETableAddr, AddressMapping.NewOETableOccupancy];
+ 	yield [AddressMapping.Scanner_MutiChipRamDAddr, 256];
+ 	yield [AddressMapping.WriteConfigRegisterAddrFor2200 + 1024, 1024];
+ 	yield [AddressMapping.WriteConfigRegisterAddrFor2200, 1024];
+@@ -2258,6 +2258,35 @@ async function readRegister(session, target, address, length) {
+ 	}
+ 	return bytes;
+ }
++const probeSize = 256;
++async function findEchoedTables(session, target, registers) {
++	const pages = [];
++	for (const base of [AddressMapping.LightPlankFlashTopologyAddr1, AddressMapping.ScanBoardRunLineTableAddr]) {
++		const table = registers.get(base);
++		if (!table) continue;
++		for (let offset = 0; offset + probeSize <= table.length && pages.length < 2; offset += probeSize) {
++			const data = table.subarray(offset, offset + probeSize);
++			if (!pages[0]?.data.equals(data)) pages.push({
++				address: base + offset,
++				data
++			});
++		}
++	}
++	if (pages.length !== 2) return [];
++	const echoed = [];
++	for (const address of [AddressMapping.LowGrayCodeTableAddr, AddressMapping.NewOETableAddr]) {
++		if (!registers.has(address)) continue;
++		let matches = 0;
++		for (const page of pages) {
++			const source = await readRegister(session, target, page.address, probeSize);
++			if (!source.equals(page.data)) throw new Error("Receiving-card data changed during readback");
++			if (!(await readRegister(session, target, address, probeSize)).equals(source)) break;
++			matches++;
++		}
++		if (matches === pages.length) echoed.push(address);
++	}
++	return echoed;
++}
+ /** Internal RCFGX capability probe shared by Format Painter capture and targeted verification. */
+ async function readRcfgxCapabilities(session, target) {
+ 	const capabilities = await readRegister(session, target, AddressMapping.ScanCardFunctionAddr, 512);
+@@ -2268,7 +2297,8 @@ async function readRcfgxCapabilities(session, target) {
+ * Capture the selected card's live Format Painter registers. Every request is addressed and read-only.
+ * The irregular point table comes from the running card. Optional block failures are reported in
+ * missingRegisters. Other failed or truncated reads reject. No screen discovery is required.
+-* @see ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
++* ICN2053 captures with 256-byte packets also check whether optional tables echo unrelated reads.
++* @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — FormatPainter.ReadFormatPainterData / GetScanBoardPropertyByData
+ */
+ async function readReceivingCardRegisters(session, target) {
+ 	const selected = { ...target };
+@@ -2308,12 +2338,20 @@ async function readReceivingCardRegisters(session, target) {
+ 		for (let page = 1; page <= 3; page += 1) registers.delete(AddressMapping.Scanner_MutiChipRamBAddr + page * 256);
+ 	}
+ 	if (pointLength) await read(AddressMapping.ScanBoardRunLineTableAddr, pointLength);
++	if (chip === ChipTypeEnum.Chip_ICN2053 && (session.connection.maxLength || 256) === probeSize) {
++		const echoedRegisters = await findEchoedTables(session, selected, registers);
++		if (echoedRegisters.length) return {
++			registers,
++			missingRegisters,
++			echoedRegisters
++		};
++	}
+ 	return {
+ 		registers,
+ 		missingRegisters
+ 	};
+ }
+-function readbackBinary(registers) {
++function readbackBinary({ registers, echoedRegisters }) {
+ 	const record = (address, value, delay = 0) => ({
+ 		address,
+ 		data: Buffer.from([value]),
+@@ -2323,7 +2361,7 @@ function readbackBinary(registers) {
+ 	const beforeGamma = registers.has(Scanner.ExtendLoadParameterAddr) ? Scanner.ExtendLoadParameterAddr : AddressMapping.Module_RemoveChipChannelAddr;
+ 	const frequencyMode = record(AddressMapping.RecaculateFreParameterAddr, 3);
+ 	for (const [address, bytes] of registers) {
+-		if (address === AddressMapping.ScanCardFunctionAddr) continue;
++		if (address === AddressMapping.ScanCardFunctionAddr || echoedRegisters?.includes(address)) continue;
+ 		const data = Buffer.from(bytes);
+ 		if (address === Scanner.Scanner_ParamAddr) data[469] = 0;
+ 		result.push({
+@@ -2354,7 +2392,8 @@ async function readCabinetProperty(block) {
+ * properties. Check observed to distinguish those fields from native XML defaults in property.
+ * Missing optional BIN inputs or an unrepresentable chip reject export. Use readReceivingCardRegisters
+ * to inspect those raw captures. Takes no flash action and does not change any card registers.
+-* @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / SetBinData / GetScannerBinData
++* Confirmed echoes are reported in echoedRegisters and excluded from the sendable RCCB.
++* @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetBin / GetScannerBinData
+ */
+ async function readReceivingCardConfig(session, target) {
+ 	const capture = await readReceivingCardRegisters(session, target);
+@@ -2376,7 +2415,7 @@ async function readReceivingCardConfig(session, target) {
+ 		}
+ 		observed.IrCabinetProp = cabinet;
+ 	}
+-	return Object.assign(configFromReadback(observed, readbackBinary(capture.registers)), capture, { observed });
++	return Object.assign(configFromReadback(observed, readbackBinary(capture)), capture, { observed });
+ }
+ /**
+ * Request SPI flash storage of the currently active parameters on exactly one receiving card.
+@@ -5436,7 +5475,8 @@ var ScreenConfigurator = class {
+ 	/**
+ 	* Read the active register configuration of one zero-based physical target for RCFGX export.
+ 	* See observed for decoded XML fields and registers for the data returned by hardware.
+-	* @see ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad
++	* Confirmed echoes are listed in echoedRegisters and omitted from the sendable configuration.
++	* @see NovaLCT 5.9.4, ScanBoardFormatPainter.dll — ScannerReaderOperate.ReadScanBorad / GetScannerBinData
+ 	*/
+ 	readReceivingCardConfig = (target) => this.#readCard({ ...target });
+ 	#readCard = this.queue((target) => readReceivingCardConfig(this.session, target));
