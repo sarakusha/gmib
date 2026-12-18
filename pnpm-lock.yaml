@@ -320,6 +320,9 @@ importers:
       toidentifier:
         specifier: ~1.0.1
         version: 1.0.1
+      typed-struct:
+        specifier: 2.7.3
+        version: 2.7.3(debug@4.4.3)(iconv-lite@0.6.3)
       usb:
         specifier: 2.17.0
         version: 2.17.0

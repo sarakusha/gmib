@@ -262,6 +262,7 @@
     "tcpip": "0.4.1",
     "tiny-typed-emitter": "^2.1.0",
     "toidentifier": "~1.0.1",
+    "typed-struct": "2.7.3",
     "usb": "2.17.0",
     "uuid": "^14.0.3",
     "when-exit": "^2.1.5",

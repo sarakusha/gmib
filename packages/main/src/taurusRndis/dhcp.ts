@@ -8,21 +8,46 @@ import {
   serializeIPv4Address,
   serializeMacAddress,
 } from '@tcpip/wire';
+import { Struct } from 'typed-struct';
 
 // RFC 2131 §§3.1, 4.4.1. Point-to-point USB only. Never apply gateway, DNS
 // or other DHCP options to the host. The server is the sole discovery target.
 const COOKIE = 0x63825363;
+const ETHERNET = 1;
+const MAC_LENGTH = 6;
 type Offer = { address: IPv4Address; server: IPv4Address };
 
+// RFC 2131 §2, figure 1. The options after the magic cookie are variable-length TLVs.
+const DhcpMessage = new Struct('DhcpMessage')
+  .UInt8('op')
+  .UInt8('htype')
+  .UInt8('hlen')
+  .UInt8('hops')
+  .UInt32BE('xid')
+  .UInt16BE('secs')
+  .UInt16BE('flags')
+  .Buffer('ciaddr', 4)
+  .Buffer('yiaddr', 4)
+  .Buffer('siaddr', 4)
+  .Buffer('giaddr', 4)
+  .Buffer('chaddr', 16)
+  .Buffer('sname', 64)
+  .Buffer('file', 128)
+  .UInt32BE('cookie')
+  .Buffer('options')
+  .compile();
+
 export function dhcpRequest(mac: MacAddress, xid: number, offer?: Offer, rebind = false) {
-  const payload = Buffer.alloc(300);
-  payload.set([1, 1, 6]); // BOOTREQUEST, Ethernet
-  payload.writeUInt32BE(xid, 4);
+  const request = new DhcpMessage(300);
+  request.op = 1; // BOOTREQUEST
+  request.htype = ETHERNET;
+  request.hlen = MAC_LENGTH;
+  request.xid = xid;
   // A rebinding DHCPREQUEST carries ciaddr and omits options 50 and 54 (RFC 2131 §4.4.5).
-  if (offer && rebind) payload.set(serializeIPv4Address(offer.address), 12);
-  else payload.writeUInt16BE(0x8000, 10); // broadcast before we have an IP
-  payload.set(serializeMacAddress(mac), 28);
-  payload.writeUInt32BE(COOKIE, 236);
+  if (offer && rebind) request.ciaddr.set(serializeIPv4Address(offer.address));
+  else request.flags = 0x8000; // broadcast before we have an IP
+  request.chaddr.set(serializeMacAddress(mac));
+  request.cookie = COOKIE;
   const requested =
     offer && !rebind
       ? [
@@ -34,7 +59,7 @@ export function dhcpRequest(mac: MacAddress, xid: number, offer?: Offer, rebind 
           ...serializeIPv4Address(offer.server),
         ]
       : [];
-  payload.set([53, 1, offer ? 3 : 1, ...requested, 55, 2, 1, 51, 255], 240);
+  request.options.set([53, 1, offer ? 3 : 1, ...requested, 55, 2, 1, 51, 255]);
   return serializeEthernetFrame({
     sourceMac: mac,
     destinationMac: 'ff:ff:ff:ff:ff:ff',
@@ -50,7 +75,7 @@ export function dhcpRequest(mac: MacAddress, xid: number, offer?: Offer, rebind 
       sourceIP: offer && rebind ? offer.address : '0.0.0.0',
       destinationIP: '255.255.255.255',
       protocol: 'udp',
-      payload: { sourcePort: 68, destinationPort: 67, payload },
+      payload: { sourcePort: 68, destinationPort: 67, payload: DhcpMessage.raw(request) },
     },
   });
 }
@@ -65,19 +90,20 @@ export function parseLease(frame: Buffer, mac: MacAddress, xid: number, offer?: 
   if (packet.type !== 'ipv4' || packet.payload.protocol !== 'udp') return undefined;
   const udp = packet.payload.payload;
   if (udp.sourcePort !== 67 || udp.destinationPort !== 68) return undefined;
-  const data = Buffer.from(udp.payload);
+  if (udp.payload.length < DhcpMessage.baseSize) return undefined;
+  const reply = new DhcpMessage(Buffer.from(udp.payload));
   if (
-    data.length < 240 ||
-    data[0] !== 2 ||
-    data[1] !== 1 ||
-    data[2] !== 6 ||
-    data.readUInt32BE(4) !== xid ||
-    !data.subarray(28, 34).equals(serializeMacAddress(mac)) ||
-    data.readUInt32BE(236) !== COOKIE
+    reply.op !== 2 || // BOOTREPLY
+    reply.htype !== ETHERNET ||
+    reply.hlen !== MAC_LENGTH ||
+    reply.xid !== xid ||
+    !reply.chaddr.subarray(0, MAC_LENGTH).equals(serializeMacAddress(mac)) ||
+    reply.cookie !== COOKIE
   )
     return undefined;
+  const data = reply.options;
   const options = new Map<number, Buffer>();
-  for (let i = 240; i < data.length;) {
+  for (let i = 0; i < data.length;) {
     const tag = data[i++];
     if (tag === 255) break;
     if (!tag) continue;
@@ -96,7 +122,7 @@ export function parseLease(frame: Buffer, mac: MacAddress, xid: number, offer?: 
     lease?.length !== 4
   )
     return undefined;
-  const address = parseIPv4Address(data.subarray(16, 20));
+  const address = parseIPv4Address(reply.yiaddr);
   const server = parseIPv4Address(identifier);
   const hostBits = ~mask.readUInt32BE() >>> 0;
   const prefix = 32 - Math.log2(hostBits + 1);
@@ -108,7 +134,7 @@ export function parseLease(frame: Buffer, mac: MacAddress, xid: number, offer?: 
     seconds < 10 ||
     address === server ||
     server !== packet.payload.sourceIP ||
-    ((data.readUInt32BE(16) ^ identifier.readUInt32BE()) & mask.readUInt32BE()) !== 0 ||
+    ((reply.yiaddr.readUInt32BE() ^ identifier.readUInt32BE()) & mask.readUInt32BE()) !== 0 ||
     (offer && (address !== offer.address || server !== offer.server))
   )
     return undefined;
