@@ -5,6 +5,9 @@ import type { PlaybackIssue, PlaybackStatusSnapshot } from '/@common/playback';
 
 const status: PlaybackStatusSnapshot = { issues: [] };
 
+const jsonResponse = (data: unknown) =>
+  new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } });
+
 const loadStatus = async (search = '') => {
   window.history.replaceState({}, '', `/${search}`);
   vi.resetModules();
@@ -16,12 +19,7 @@ const loadStatus = async (search = '') => {
       getSecret: vi.fn().mockReturnValue('test-secret'),
     },
   });
-  const fetchMock = vi.fn().mockResolvedValue(
-    new Response(JSON.stringify(status), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }),
-  );
+  const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(status));
   vi.stubGlobal('fetch', fetchMock);
 
   const { default: playbackApi } = await import('./playback');
@@ -133,6 +131,12 @@ describe('SQLite playback statistics transport compatibility', () => {
     const { playbackApi, store } = await loadStatus(search);
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockClear();
+    const summary = { playerId: 1, rows: [] };
+    const page = { entries: [], total: 0, offset: 0, limit: 50 };
+    fetchMock.mockImplementation(input => {
+      const url = new URL((input as Request).url);
+      return Promise.resolve(jsonResponse(url.pathname.endsWith('/history') ? page : summary));
+    });
 
     const statistics = store.dispatch(
       playbackApi.endpoints.getPlaybackStatistics.initiate({ playerId: 1 }),
@@ -144,6 +148,7 @@ describe('SQLite playback statistics transport compatibility', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(supported ? 2 : 0);
     if (supported) {
+      expect(results.map(result => result.data)).toEqual([summary, page]);
       const requests = fetchMock.mock.calls.map(call => (call[0] as Request).url);
       expect(requests.some(url => url.includes('/api/playback/statistics?playerId=1'))).toBe(true);
       expect(
@@ -187,10 +192,13 @@ describe('playlist timing statistics transport compatibility', () => {
     const { playbackApi, store } = await loadStatus(search);
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockClear();
+    const timings = { playerId: 1, samples: [] };
+    fetchMock.mockResolvedValueOnce(jsonResponse(timings));
     const request = store.dispatch(playbackApi.endpoints.getPlaylistTimingStatistics.initiate(1));
     const result = await request;
     expect(fetchMock).toHaveBeenCalledTimes(supported ? 1 : 0);
     if (supported) {
+      expect(result.data).toEqual(timings);
       expect((fetchMock.mock.calls[0][0] as Request).url).toContain(
         '/api/playback/playlist-timing?playerId=1',
       );
