@@ -568,6 +568,9 @@ middleware.use('/novastar', async (req, res, next) => {
     return;
   }
   if (req.method === 'GET' && req.path === '/') {
+    // The master and access status can change without changing the JSON body.
+    // A 304 for the same device list would retain stale headers in Chromium.
+    res.setHeader('Cache-Control', 'no-store');
     if (masterProxy) await getProxiedList(masterProxy, res);
     else {
       // A standalone transport or disabled network is not an elected master.

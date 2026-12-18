@@ -101,30 +101,35 @@ describe('NovaStar local USB and network master', () => {
     },
   );
 
-  it('updates network devices after login without losing USB or adding a subscription', async () => {
-    const { api, store, requests } = await load();
-    transport.baseQuery
-      .mockResolvedValueOnce(partial())
-      .mockResolvedValueOnce({ data: [local, remote] });
-    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
-    transport.message?.(
-      new MessageEvent('message', {
-        data: JSON.stringify({ event: 'novastarSourceChanged', data: [] }),
-      }),
-    );
-    const snapshot = () => api.endpoints.getNovastars.select()(store.getState()).data;
-    await vi.waitFor(() => expect(snapshot()?.ids).toEqual(['/COM4', 'taurus:123']));
-    expect(snapshot()?.masterIssue).toBeUndefined();
-    expect(requests).toEqual([true, false]);
-    store.dispatch(api.util.resetApiState());
-  });
-
   const authorized = (address = '192.168.23.24:9002') => ({
     data: [local],
     meta: { response: new Response(null, { headers: { 'x-from': address } }) },
   });
   const event = (event: string, ...data: unknown[]) =>
     new MessageEvent('message', { data: JSON.stringify({ event, data }) });
+
+  it.each([false, true])(
+    'refreshes access after login with network devices present: %s',
+    async hasDevices => {
+      const { api, store, requests } = await load();
+      transport.baseQuery
+        .mockResolvedValueOnce(partial())
+        .mockResolvedValueOnce({ ...authorized(), data: hasDevices ? [local, remote] : [local] });
+      await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+      const snapshot = () => api.endpoints.getNovastars.select()(store.getState()).data;
+      expect(snapshot()?.masterIssue?.kind).toBe('auth');
+      transport.message?.(event('novastarSourceChanged'));
+      await vi.waitFor(() => expect(snapshot()?.masterAddress).toBe('192.168.23.24:9002'));
+      expect(snapshot()?.ids).toEqual(hasDevices ? ['/COM4', 'taurus:123'] : ['/COM4']);
+      expect(snapshot()?.masterIssue).toBeUndefined();
+      expect(transport.baseQuery.mock.calls[1][0]).toMatchObject({
+        url: 'novastar',
+        cache: 'no-store',
+      });
+      expect(requests).toEqual([true, false]);
+      store.dispatch(api.util.resetApiState());
+    },
+  );
 
   it.each([
     ['', 'local'],

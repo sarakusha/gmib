@@ -425,7 +425,9 @@ it('labels the local host only after promotion and drops that label on handover'
     upstream.get('/api/novastar', (_req, res) => res.json([t60]));
     expect((await fetch(url)).headers.get('x-novastar-status')).toBeNull();
     await vi.advanceTimersByTimeAsync(8100);
-    expect((await fetch(url)).headers.get('x-novastar-status')).toBe('master');
+    const elected = await fetch(url);
+    expect(elected.headers.get('x-novastar-status')).toBe('master');
+    expect(elected.headers.get('cache-control')).toBe('no-store');
     const remote = {
       ...remotePeer(100),
       addresses: ['127.0.0.1'],
@@ -521,6 +523,26 @@ it('offers only the elected master, refreshes after login and never imports its 
     const response = await fetch(url);
     expect(response.headers.has('x-novastar-status')).toBe(false);
     expect(await response.json()).toEqual([usb, t60]);
+  });
+});
+
+it('keeps the master login status fresh even when the device list is unchanged', async () => {
+  await withFollower(async (url, upstream, announce) => {
+    upstream.get('/api/novastar', (req, res) => {
+      if (req.headers['x-ni-signature']) res.json([]);
+      else res.sendStatus(401);
+    });
+    announce();
+    const before = await fetch(url);
+    ipc.emit('setRemoteSecret', {}, 'remote', 0x1234n);
+    const after = await fetch(url);
+
+    expect(before.headers.get('x-novastar-status')).toBe('auth');
+    expect(after.headers.get('x-novastar-status')).toBeNull();
+    for (const response of [before, after]) {
+      expect(await response.json()).toEqual([usb]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
   });
 });
 

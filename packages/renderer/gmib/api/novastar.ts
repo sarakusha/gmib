@@ -130,6 +130,8 @@ const novastarApi = createApi({
       queryFn: async (_, api, _extraOptions, query) => {
         const result = await query({
           url: 'novastar',
+          // Also bypass cached access headers from older GMIB hosts.
+          cache: 'no-store',
           timeout: discoveryTimeoutMs,
           responseHandler: 'content-type',
         });
