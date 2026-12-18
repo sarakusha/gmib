@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [5.8.4](https://github.com/sarakusha/gmib/compare/v5.8.3...v5.8.4) (2026-12-18)
+
+### Features
+
+* **kiosk:** require disk selection and confirmation before installation ([4b54717](https://github.com/sarakusha/gmib/commit/4b547178d6774749741ce964dfa4c9a494c8bdfd))
+* **taurus:** support opt-in USB RNDIS on macOS ([fc3948b](https://github.com/sarakusha/gmib/commit/fc3948b8d325658f1f1a2a85996cb09a1bcfee32))
+
+### Bug Fixes
+
+* **kiosk:** hide management tabs and keep outputs in transparent fullscreen windows ([57625e6](https://github.com/sarakusha/gmib/commit/57625e60f295330dda856b9eff2f841e023dc351))
+* **kiosk:** make installer revision optional by default ([04143b7](https://github.com/sarakusha/gmib/commit/04143b7ab3d5a65b79f7a44b84722f6ca11962d9))
+* **kiosk:** select the largest internal disk before autoinstall ([7e229d6](https://github.com/sarakusha/gmib/commit/7e229d6610040beee14e59204240f2dafaecf114))
+* **kiosk:** skip customer key import for Ventoy and ambiguous media ([08b2ba9](https://github.com/sarakusha/gmib/commit/08b2ba9a96d29c39c30c12aa259ed6a4cd92ce30))
+* **kiosk:** wait for the primary GPU before starting Cage ([83d835d](https://github.com/sarakusha/gmib/commit/83d835d4e6ce27425d4abd7a057d968395a5a2c8))
+* **player:** resume interrupted media downloads and show progress ([a505567](https://github.com/sarakusha/gmib/commit/a505567e87e8de4c123096c7b14c2bfc670f7e62))
+* refresh GMIB master access after sign-in ([10982ff](https://github.com/sarakusha/gmib/commit/10982ffe4f0240468d3814f178c2b4ccb85dab9e))
+* **taurus:** show USB icon for active RNDIS connections ([422a082](https://github.com/sarakusha/gmib/commit/422a082956910121d5f0ca79c1bb9885b32afbfa))
+
 ## [5.8.3](https://github.com/sarakusha/gmib/compare/v5.8.2...v5.8.3) (2026-12-18)
 
 ### Features
