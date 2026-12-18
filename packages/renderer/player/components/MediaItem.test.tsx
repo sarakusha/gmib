@@ -25,6 +25,7 @@ describe('media library download action', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     const download = vi.fn();
+    const cancelDownload = vi.fn();
     const remove = vi.fn();
     const select = vi.fn();
     try {
@@ -50,10 +51,47 @@ describe('media library download action', () => {
       expect(select).not.toHaveBeenCalled();
       act(() =>
         root.render(
-          <MediaItem id="abc" media={media} onDownload={download} onDelete={remove} downloading />,
+          <MediaItem
+            id="abc"
+            media={media}
+            onClick={select}
+            onDownload={download}
+            onDelete={remove}
+            downloadProgress={{ received: 512, total: 1024 }}
+            onCancelDownload={cancelDownload}
+          />,
         ),
       );
-      expect(container.querySelector('button')?.disabled).toBe(true);
+      expect(container.textContent).toContain('Скачивание 50% · 512 Б из 1,00 КБ');
+      expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+        '50',
+      );
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>('[aria-label="Отменить скачивание clip.mkv"]')!
+          .click(),
+      );
+      expect(cancelDownload).toHaveBeenCalledExactlyOnceWith('abc');
+      expect(download).toHaveBeenCalledOnce();
+      expect(select).not.toHaveBeenCalled();
+      act(() =>
+        root.render(
+          <MediaItem
+            id="abc"
+            media={media}
+            onDownload={download}
+            downloadProgress={{ received: 0, retry: 2 }}
+            onCancelDownload={cancelDownload}
+          />,
+        ),
+      );
+      expect(container.textContent).toContain('Повторная попытка 2 · 0 Б');
+      expect(container.querySelector('[role="progressbar"]')?.hasAttribute('aria-valuenow')).toBe(
+        false,
+      );
+      act(() => root.render(<MediaItem id="abc" media={media} onDownload={download} />));
+      expect(container.querySelector('[role="progressbar"]')).toBeNull();
+      expect(container.querySelector('button')?.title).toBe('Скачать на компьютер');
       act(() => root.render(<MediaItem media={media} onDownload={download} onDelete={remove} />));
       expect(container.querySelector('button')).toBeNull();
     } finally {

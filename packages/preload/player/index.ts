@@ -6,6 +6,7 @@ import exposeApi from '../common/exposeApi';
 
 import * as identify from '../common/identify';
 import log from '../common/initlog';
+import media from '../common/mediaDownload';
 import ipcDispatch, { setDispatch } from '../common/ipcDispatch';
 // import '@sentry/electron/preload';
 
@@ -25,9 +26,7 @@ const sourceId = +(search.get('source_id') ?? 1);
 
 const playerApi = {
   mediaStream: { seek, updateSrcObject },
-  media: {
-    download: (filename: string): Promise<boolean> => ipcRenderer.invoke('downloadMedia', filename),
-  },
+  media,
   log: log.log.bind(log),
   setDispatch,
   identify,

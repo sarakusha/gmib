@@ -9,8 +9,11 @@ const mocks = vi.hoisted(() => ({
   userData: '',
   saveDialog: vi.fn(),
   fetch: vi.fn(),
+  handlers: new Map<string, (event: { sender: unknown }, id: string) => void>(),
+  send: vi.fn(),
   feature: vi.fn(() => true),
 }));
+vi.mock('node:timers/promises', () => ({ setTimeout: async () => {} }));
 vi.mock('electron', () => ({
   app: {
     whenReady: () => Promise.resolve(),
@@ -18,7 +21,7 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: { fromWebContents: () => undefined },
   dialog: { showSaveDialog: mocks.saveDialog },
-  ipcMain: { handle: vi.fn() },
+  ipcMain: { handle: vi.fn(), on: mocks.handlers.set.bind(mocks.handlers) },
 }));
 vi.mock('/@common/capabilities', () => ({ supportsFeature: mocks.feature }));
 vi.mock('../src/windowStore', () => ({ findParamsByWebContentsId: vi.fn() }));
@@ -39,9 +42,11 @@ beforeEach(async () => {
   );
   mocks.saveDialog.mockReset();
   mocks.fetch.mockReset();
+  mocks.send.mockReset();
   mocks.feature.mockReset().mockReturnValue(true);
   sender = Object.assign(new EventEmitter(), {
     session: { fetch: mocks.fetch },
+    send: mocks.send,
     isDestroyed: () => false,
   });
 });
@@ -113,7 +118,7 @@ describe('downloadMedia', () => {
       expect((await readdir(root)).some(name => name.endsWith('.download'))).toBe(true);
     });
     bodyController?.error(new Error('connection interrupted'));
-    await expect(pending).rejects.toThrow('connection interrupted');
+    await expect(pending).rejects.toThrow('Соединение прервано');
     await expect(readFile(destination, 'utf8')).resolves.toBe('old file');
     await expect(readdir(root)).resolves.toEqual(
       expect.not.arrayContaining([expect.stringMatching(/\.download$/)]),
@@ -163,5 +168,111 @@ describe('downloadMedia', () => {
       downloadMedia('clip.mp4', sender as never, { ...remote, info: { version: '3.6.4' } }),
     ).rejects.toThrow(/версии/);
     expect(mocks.saveDialog).not.toHaveBeenCalled();
+  });
+});
+
+describe('slow remote downloads', () => {
+  const etag = 'W/"6-1a1e36034c2"';
+  const date = 'Mon, 16 Nov 2026 08:01:35 GMT';
+  const headers = { 'Content-Length': '6', ETag: etag, 'Last-Modified': date };
+  const partial = () => new Response('abc', { headers });
+  const remaining = (extra = {}) =>
+    new Response('def', {
+      status: 206,
+      headers: { ...headers, 'Content-Range': 'bytes 3-5/6', 'Content-Length': '3', ...extra },
+    });
+  const request = () => downloadMedia('video.mkv', sender as never, remote, 'video_1');
+  const cancel = (owner: unknown) =>
+    mocks.handlers.get('cancelMediaDownload')!({ sender: owner }, 'video_1');
+  let file: string;
+  beforeEach(() => {
+    file = path.join(root, 'saved.mkv');
+    mocks.saveDialog.mockResolvedValue({ canceled: false, filePath: file });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('resumes at the written offset using Last-Modified for an Express weak ETag', async () => {
+    mocks.fetch.mockResolvedValueOnce(partial()).mockResolvedValueOnce(remaining());
+    await expect(request()).resolves.toBe(true);
+    expect(mocks.fetch.mock.calls[1][1].headers).toEqual({ Range: 'bytes=3-', 'If-Range': date });
+    expect(mocks.send).toHaveBeenCalledWith('mediaDownloadProgress', 'video_1', {
+      received: 3,
+      total: 6,
+      retry: 1,
+    });
+    expect(mocks.send).toHaveBeenLastCalledWith('mediaDownloadProgress', 'video_1', {
+      received: 6,
+      total: 6,
+    });
+    expect(await readFile(file, 'utf8')).toBe('abcdef');
+    expect(await readdir(root)).not.toContainEqual(expect.stringMatching(/\.download$/));
+    expect(sender.listenerCount('destroyed')).toBe(0);
+  });
+
+  it('restarts from zero when the host ignores Range', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(partial())
+      .mockResolvedValueOnce(new Response('xy', { headers: { 'Content-Length': '2' } }));
+    await expect(request()).resolves.toBe(true);
+    expect(await readFile(file, 'utf8')).toBe('xy');
+  });
+
+  it.each([
+    [{ ETag: 'W/"changed"' }, 'изменился'],
+    [{ 'Content-Range': 'bytes 2-4/6' }, 'диапазон'],
+    [{ 'Content-Range': 'bytes 3-5/7' }, 'диапазон'],
+    [{ 'Content-Length': '5' }, 'диапазон'],
+  ])('does not append an inconsistent partial response %j', async (extra, message) => {
+    await writeFile(file, 'old');
+    mocks.fetch.mockResolvedValueOnce(partial()).mockResolvedValueOnce(remaining(extra));
+    await expect(request()).rejects.toThrow(message);
+    expect(await readFile(file, 'utf8')).toBe('old');
+    expect(await readdir(root)).not.toContainEqual(expect.stringMatching(/\.download$/));
+  });
+
+  it('keeps waiting after 30 seconds, then recovers from two minutes of inactivity', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('abc'));
+      },
+    });
+    mocks.fetch
+      .mockResolvedValueOnce(new Response(body, { headers }))
+      .mockResolvedValueOnce(remaining());
+    const pending = request();
+    await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    await expect(pending).resolves.toBe(true);
+    expect(await readFile(file, 'utf8')).toBe('abcdef');
+  });
+
+  it('limits retries and reports an actionable error instead of AbortError', async () => {
+    mocks.fetch.mockRejectedValue(new DOMException('The operation was aborted', 'AbortError'));
+    await expect(request()).rejects.toThrow('Проверьте соединение');
+    expect(mocks.fetch).toHaveBeenCalledTimes(5);
+    expect(await readdir(root)).not.toContainEqual(expect.stringMatching(/\.download$/));
+  });
+
+  it('allows cancellation only by the owning window and cleans up the partial file', async () => {
+    await writeFile(file, 'old');
+    mocks.fetch.mockResolvedValue(new Response(new ReadableStream<Uint8Array>(), { headers }));
+    const pending = request();
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalled());
+    cancel({});
+    expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(false);
+    cancel(sender);
+    await expect(pending).resolves.toBe(false);
+    expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(await readFile(file, 'utf8')).toBe('old');
+    expect(await readdir(root)).not.toContainEqual(expect.stringMatching(/\.download$/));
+    mocks.fetch.mockResolvedValueOnce(new Response('replacement'));
+    await expect(request()).resolves.toBe(true);
+    expect(await readFile(file, 'utf8')).toBe('replacement');
   });
 });

@@ -8,7 +8,7 @@ import type { RemoteApi } from '../remote';
 
 const mock = vi.hoisted(() => ({
   exposed: new Map<string, unknown>(),
-  listeners: new Map<string, (event: unknown, payload: unknown) => void>(),
+  listeners: new Map<string, (event: unknown, ...args: unknown[]) => void>(),
   once: new Map<string, (event: unknown, payload: unknown) => void>(),
   invoke: vi.fn(),
   send: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock('electron', () => ({
   ipcRenderer: {
     once: (channel: string, listener: (event: unknown, payload: unknown) => void) =>
       mock.once.set(channel, listener),
-    on: (channel: string, listener: (event: unknown, payload: unknown) => void) =>
+    on: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) =>
       mock.listeners.set(channel, listener),
     invoke: mock.invoke,
     send: mock.send,
@@ -107,6 +107,33 @@ afterEach(() => {
 });
 
 describe('preload entrypoint bridge contracts', () => {
+  it.each(['player', 'remote'])(
+    'scopes %s download progress and cancellation to one request',
+    async entry => {
+      if (entry === 'player') await import('../player');
+      else await import('../remote');
+      const { media } = Object.fromEntries(mock.exposed) as PlayerApi | RemoteApi;
+      const onProgress = vi.fn();
+      const result = media.download('clip.mkv', 'request-1', onProgress);
+      expect(mock.invoke).toHaveBeenLastCalledWith('downloadMedia', 'clip.mkv', 'request-1');
+      const listener = mock.listeners.get('mediaDownloadProgress');
+      const progress = { received: 10, total: 25, retry: 1 };
+      listener?.({}, 'request-2', progress);
+      listener?.({ sender: 'must stay private' }, 'request-1', progress);
+      expect(onProgress).toHaveBeenCalledExactlyOnceWith(progress);
+      media.cancelDownload('request-1');
+      expect(mock.send).toHaveBeenLastCalledWith('cancelMediaDownload', 'request-1');
+      await expect(result).resolves.toBe(false);
+      expect(mock.removeListener).toHaveBeenCalledWith('mediaDownloadProgress', listener);
+      mock.invoke.mockRejectedValueOnce(new Error('HTTP 404'));
+      await expect(media.download('other.mkv', 'request-2', onProgress)).rejects.toThrow('404');
+      expect(mock.removeListener).toHaveBeenLastCalledWith(
+        'mediaDownloadProgress',
+        mock.listeners.get('mediaDownloadProgress'),
+      );
+    },
+  );
+
   it('exposes the GMIB API and forwards license notifications with an unsubscribe function', async () => {
     await import('../gmib');
     expect([...mock.exposed.keys()].sort()).toEqual(

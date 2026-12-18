@@ -15,7 +15,7 @@ import exposeApi from '../common/exposeApi';
 import { supportsFeature } from '/@common/capabilities';
 import { host, port, sourceId, version } from '/@common/remote';
 import { setOutputHidden, setPlayerOutputState } from '/@player/store/currentSlice';
-import { ipcRenderer } from 'electron';
+import media from '../common/mediaDownload';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:remote`);
 
@@ -203,9 +203,7 @@ const remoteApi = {
   log: log.log.bind(log),
   setDispatch,
   mediaStream: { clearSrcObject, reconnect, updateSrcObject },
-  media: {
-    download: (filename: string): Promise<boolean> => ipcRenderer.invoke('downloadMedia', filename),
-  },
+  media,
   identify,
 } as const;
 

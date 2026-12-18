@@ -29,6 +29,7 @@ import MediaItem from './MediaItem';
 import MediaTabToolbar from './MediaTabToolbar';
 import { canDownloadMedia, downloadMedia } from '../api/mediaDownload';
 import { toErrorMessage } from '/@common/helpers';
+import type { MediaDownloadProgress } from '/@common/mediaDownload';
 import type { MediaInfo } from '/@common/mediaInfo';
 
 // const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:media`);
@@ -65,16 +66,23 @@ const MediaTab: React.FC = () => {
   const controllers = useRef(new Map<string, AbortController>());
   const { issues: playbackIssues } = usePlaybackIssues();
   const retryPlayback = useRetryPlayback();
-  const [downloads, setDownloads] = useState<Set<string>>(new Set());
-  const activeDownloads = useRef(new Set<string>());
+  const [downloads, setDownloads] = useState(new Map<string, MediaDownloadProgress>());
+  const activeDownloads = useRef(new Map<string, AbortController>());
+  const cancelDownload = useCallback((md5: string) => {
+    activeDownloads.current.get(md5)?.abort();
+  }, []);
   const downloadHandler = useCallback(
-    (media: MediaInfo) => {
-      if (activeDownloads.current.has(media.md5)) return;
-      activeDownloads.current.add(media.md5);
-      setDownloads(new Set(activeDownloads.current));
-      void downloadMedia(media.filename)
+    ({ md5, filename }: MediaInfo) => {
+      if (activeDownloads.current.has(md5)) return;
+      const controller = new AbortController();
+      activeDownloads.current.set(md5, controller);
+      const update = (progress: MediaDownloadProgress) => {
+        setDownloads(items => new Map(items).set(md5, progress));
+      };
+      update({ received: 0 });
+      void downloadMedia(filename, update, controller.signal)
         .then(saved => {
-          if (saved) enqueueSnackbar(`Файл сохранён: ${media.filename}`, { variant: 'success' });
+          if (saved) enqueueSnackbar(`Файл сохранён: ${filename}`, { variant: 'success' });
         })
         .catch((error: unknown) => {
           enqueueSnackbar(`Не удалось скачать файл: ${toErrorMessage(error)}`, {
@@ -82,8 +90,12 @@ const MediaTab: React.FC = () => {
           });
         })
         .finally(() => {
-          activeDownloads.current.delete(media.md5);
-          setDownloads(new Set(activeDownloads.current));
+          activeDownloads.current.delete(md5);
+          setDownloads(items => {
+            const next = new Map(items);
+            next.delete(md5);
+            return next;
+          });
         });
     },
     [enqueueSnackbar],
@@ -311,7 +323,8 @@ const MediaTab: React.FC = () => {
                       media={item.media}
                       onDelete={deleteHandler}
                       onDownload={canDownloadMedia() ? downloadHandler : undefined}
-                      downloading={downloads.has(item.media.md5)}
+                      downloadProgress={downloads.get(item.media.md5)}
+                      onCancelDownload={cancelDownload}
                       deleteTitle="Удалить безвозвратно"
                       uploadProgress={item.uploadProgress}
                       onCancelUpload={

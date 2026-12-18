@@ -21,6 +21,7 @@ import {
 } from '@mui/material';
 
 import type { MediaInfo } from '/@common/mediaInfo';
+import type { MediaDownloadProgress } from '/@common/mediaDownload';
 import type { PlaybackIssue } from '/@common/playback';
 
 import { styled } from '@mui/material/styles';
@@ -83,7 +84,8 @@ export type MediaItemProps = {
   media: MediaInfo;
   onDelete?: (id: string) => void;
   onDownload?: (media: MediaInfo) => void;
-  downloading?: boolean;
+  downloadProgress?: MediaDownloadProgress;
+  onCancelDownload?: (md5: string) => void;
   // style?: CSSProperties;
   selected?: boolean;
   onSelect?: (md5: string, selected: boolean) => void;
@@ -113,8 +115,32 @@ export type MediaItemProps = {
 }; */
 
 const humanFileSize = (size: number): string => {
-  const i = Math.floor(Math.log(size) / Math.log(1024));
-  return `${(size / 1024 ** i).toFixed(2)} ${['B', 'kB', 'MB', 'GB', 'TB'][i]}`;
+  if (size < 1024) return `${size} Б`;
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ', 'ПБ'];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(size) / Math.log(1024)));
+  return `${(size / 1024 ** i).toFixed(2).replace('.', ',')} ${units[i]}`;
+};
+
+const DownloadStatus: React.FC<MediaDownloadProgress> = ({ received, total, retry }) => {
+  const percent =
+    total != null && total > 0 ? Math.min(100, Math.floor((received * 100) / total)) : undefined;
+  const status = retry ? `Повторная попытка ${retry}` : 'Скачивание';
+  return (
+    <Stack spacing={0.5}>
+      <Typography variant="body2" color="text.secondary">
+        {status}
+        {percent != null && ` ${percent}%`} · {humanFileSize(received)}
+        {total != null && ` из ${humanFileSize(total)}`}
+      </Typography>
+      <LinearProgress
+        aria-label={status}
+        color="secondary"
+        variant={percent == null ? 'indeterminate' : 'determinate'}
+        value={percent}
+        sx={{ height: 4, borderRadius: 999 }}
+      />
+    </Stack>
+  );
 };
 
 const Column: React.FC<
@@ -180,7 +206,8 @@ const MediaItem = React.forwardRef<HTMLLIElement, MediaItemProps>((props, ref) =
     // style,
     onDelete,
     onDownload,
-    downloading,
+    downloadProgress,
+    onCancelDownload,
     selected,
     onSelect,
     count,
@@ -272,7 +299,7 @@ const MediaItem = React.forwardRef<HTMLLIElement, MediaItemProps>((props, ref) =
             backgroundColor: 'action.selected',
           }),
           '&, & ~ *': { opacity: isDragging ? 0 : 1 },
-          '& .playback-retry svg': { opacity: 1 },
+          '& .playback-retry svg, & .cancel-download svg': { opacity: 1 },
         }}
       >
         {onSelect && (
@@ -296,7 +323,9 @@ const MediaItem = React.forwardRef<HTMLLIElement, MediaItemProps>((props, ref) =
           id={filename}
           primary={<Numbered text={title ?? filename} index={pos != null ? pos + 1 : undefined} />}
           secondary={
-            statusText || playbackStatusText ? (
+            downloadProgress ? (
+              <DownloadStatus {...downloadProgress} />
+            ) : statusText || playbackStatusText ? (
               <Stack spacing={0.5} sx={{ minWidth: 0 }}>
                 <Typography
                   variant="body2"
@@ -352,17 +381,30 @@ const MediaItem = React.forwardRef<HTMLLIElement, MediaItemProps>((props, ref) =
                   <ReplayIcon fontSize="inherit" />
                 </IconButton>
               )}
-              {onDownload && id && (
+              {downloadProgress && onCancelDownload ? (
                 <IconButton
-                  aria-label={`Скачать ${filename} на компьютер`}
-                  onClick={() => onDownload(info)}
-                  disabled={downloading}
+                  className="cancel-download"
+                  aria-label={`Отменить скачивание ${filename}`}
+                  onClick={() => onCancelDownload(md5)}
                   sx={{ color: 'secondary.main' }}
                   size="small"
-                  title={downloading ? 'Скачивание...' : 'Скачать на компьютер'}
+                  title="Отменить скачивание"
                 >
-                  <DownloadIcon fontSize="inherit" />
+                  <CloseIcon fontSize="inherit" />
                 </IconButton>
+              ) : (
+                onDownload &&
+                id && (
+                  <IconButton
+                    aria-label={`Скачать ${filename} на компьютер`}
+                    onClick={() => onDownload(info)}
+                    sx={{ color: 'secondary.main' }}
+                    size="small"
+                    title="Скачать на компьютер"
+                  >
+                    <DownloadIcon fontSize="inherit" />
+                  </IconButton>
+                )
               )}
               {onDelete && id && (
                 <IconButton
