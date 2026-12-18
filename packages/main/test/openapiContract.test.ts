@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 import { describe, expect, it } from 'vitest';
 
 const specUrl = new URL('../../../docs/api/openapi.json', import.meta.url);
@@ -50,6 +51,7 @@ const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\
 const validateSchema = (name: string, value: unknown, expected = true): void => {
   const specWithId = { ...specification, $id: 'https://gmib.invalid/openapi.json' };
   const ajv = new Ajv2020({ strict: false, allErrors: true });
+  addFormats(ajv, ['date-time']);
   ajv.addSchema(specWithId);
   const validate = ajv.getSchema(`${specWithId.$id}#/components/schemas/${name}`);
   expect(validate, `missing schema ${name}`).toBeDefined();
@@ -97,7 +99,7 @@ describe('OpenAPI management contract', () => {
     for (const { method, path } of operations) {
       const literal = pathToRuntimeLiteral(method, path);
       expect(apiSource).toMatch(
-        new RegExp(`api\\.${method}\\(\\s*['\"]${escapeRegExp(literal)}['\"]`),
+        new RegExp(`api\\.${method}\\(\\s*['"]${escapeRegExp(literal)}['"]`),
       );
     }
     expect(routerSource).toMatch(/router\.get\(\s*['"]\/handshake\/:id['"]/);
@@ -255,7 +257,7 @@ describe('OpenAPI management contract', () => {
       flags: 0,
       items: [{ id: 'item-1', md5: 'abc' }],
     });
-    validateSchema('PlayerSchedulerJobInput', {
+    const job = {
       kind: 'once',
       name: 'Start player',
       runAt: '2026-09-17T12:00:00+03:00',
@@ -263,7 +265,9 @@ describe('OpenAPI management contract', () => {
       priority: 0,
       playerId: 1,
       action: 'play',
-    });
+    };
+    validateSchema('PlayerSchedulerJobInput', job);
+    validateSchema('PlayerSchedulerJobInput', { ...job, runAt: '2026-02-30T12:00:00Z' }, false);
   });
 
   it('requires runnable scheduler fields for kind and action variants', () => {
