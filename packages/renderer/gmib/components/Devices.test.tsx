@@ -13,6 +13,7 @@ afterAll(() => vi.unstubAllGlobals());
 const state = vi.hoisted(() => ({
   devices: vi.fn<() => unknown[]>(() => []),
   novastars: vi.fn<() => unknown[]>(() => []),
+  masterAddress: vi.fn(),
   masterIssue: vi.fn(),
   openMaster: vi.fn(),
   remote: true,
@@ -27,6 +28,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../../common/authBaseQuery', () => ({ default: state.query }));
 vi.mock('/@common/remote', () => ({
+  host: '192.168.23.72',
   get isRemoteSession() {
     return state.remote;
   },
@@ -35,6 +37,7 @@ vi.mock('/@common/remote', () => ({
 vi.mock('../api/novastar', () => ({
   useNovastars: () => ({
     novastars: state.novastars(),
+    masterAddress: state.masterAddress(),
     masterIssue: state.masterIssue(),
     isUninitialized: false,
     refetch: state.refetch,
@@ -87,8 +90,64 @@ describe('Devices refresh', () => {
     container.remove();
     state.devices.mockReset();
     state.novastars.mockReset();
+    state.masterAddress.mockReset();
     state.masterIssue.mockReset();
     state.remote = true;
+  });
+
+  it.each([
+    [false, 'Этот компьютер'],
+    [true, '192.168.23.72'],
+  ])('identifies the current host as master even without devices (remote %s)', (remote, label) => {
+    state.remote = remote;
+    state.masterAddress.mockReturnValue('local');
+    act(() => root.render(<Devices />));
+    expect(container.querySelector('#novastar-master')?.textContent).toBe(
+      `Мастер NovaStar ${label}`,
+    );
+    expect(
+      container.querySelector('[aria-controls="devices"]')?.getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(login()).toBeUndefined();
+  });
+
+  it('lists NiBUS and USB before the master, then only network controllers and Taurus', () => {
+    state.remote = false;
+    state.devices.mockReturnValue([
+      { id: 'relay', mib: 'charon', path: '192.168.1.3:9761', address: '::22' },
+    ]);
+    state.novastars.mockReturnValue([
+      { path: 'taurus:123', taurus: { address: '192.168.0.10', port: 16606 } },
+      { path: '192.168.0.12/COM3', isSerial: true },
+      { path: '192.168.0.11:5200' },
+      { path: '/dev/tty.usbserial-0001' },
+    ]);
+    state.masterAddress.mockReturnValue(address);
+    act(() => root.render(<Devices />));
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-id], #novastar-master')];
+    expect(rows.map(row => row.dataset.id ?? row.textContent)).toEqual([
+      'relay',
+      '192.168.0.12/COM3',
+      '/dev/tty.usbserial-0001',
+      'Мастер NovaStar 192.168.23.24',
+      'taurus:123',
+      '192.168.0.11:5200',
+    ]);
+    expect(login()).toBeUndefined();
+    const tooltip = (row: HTMLElement) =>
+      row.querySelector('svg:last-child')?.getAttribute('aria-label');
+    for (const row of rows.slice(0, 3)) {
+      expect(tooltip(row)).not.toContain('Мастер NovaStar');
+    }
+    for (const row of rows.slice(4)) {
+      expect(tooltip(row)).toContain('Мастер NovaStar 192.168.23.24');
+      expect(row.closest('[role="group"]')?.getAttribute('aria-labelledby')).toBe(rows[3].id);
+    }
+    state.masterAddress.mockReturnValue(undefined);
+    act(() => root.render(<Devices />));
+    expect(container.querySelector('#novastar-master')).toBeNull();
+    expect(container.querySelectorAll('[data-id]')).toHaveLength(5);
+    expect(container.querySelector('[role="group"]')).toBeNull();
   });
 
   it('offers sign-in even without devices and opens only the selected master on click', async () => {
@@ -105,10 +164,11 @@ describe('Devices refresh', () => {
     expect(state.openMaster).toHaveBeenCalledExactlyOnceWith(address);
     expect(state.enqueueSnackbar).not.toHaveBeenCalled();
 
+    state.masterAddress.mockReturnValue(address);
     state.masterIssue.mockReturnValue(undefined);
     act(() => root.render(<Devices />));
     expect(login()).toBeUndefined();
-    expect(container.textContent).not.toContain('Мастер NovaStar');
+    expect(container.textContent).toContain('Мастер NovaStar 192.168.23.24');
   });
 
   it('keeps a custom port visible and handles a change of master before sign-in', async () => {
@@ -210,6 +270,8 @@ describe('Devices refresh', () => {
     state.remote = false;
     state.masterIssue.mockReturnValue(masterIssue);
     act(() => root.render(<Devices />));
+    expect(container.textContent).toContain('Мастер NovaStar 192.168.23.24');
+    expect(container.textContent).toContain('Недоступен');
     expect(login()).toBeUndefined();
     expect(state.enqueueSnackbar).not.toHaveBeenCalled();
     state.discover.mockReturnValue({ unwrap: vi.fn().mockRejectedValue({ status: 503 }) });

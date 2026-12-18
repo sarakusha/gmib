@@ -420,6 +420,26 @@ async function withFollower(
   }
 }
 
+it('labels the local host only after promotion and drops that label on handover', async () => {
+  await withFollower(async (url, upstream) => {
+    upstream.get('/api/novastar', (_req, res) => res.json([t60]));
+    expect((await fetch(url)).headers.get('x-novastar-status')).toBeNull();
+    await vi.advanceTimersByTimeAsync(8100);
+    expect((await fetch(url)).headers.get('x-novastar-status')).toBe('master');
+    const remote = {
+      ...remotePeer(100),
+      addresses: ['127.0.0.1'],
+      port: Number(new URL(url).port),
+    };
+    browser.services = [remote];
+    browser.emit('up', remote);
+    const list = await fetch(url);
+    expect(list.headers.get('x-from')).toBe(new URL(url).host);
+    expect(list.headers.get('x-novastar-status')).toBeNull();
+    expect(await list.json()).toEqual([usb, t60]);
+  });
+});
+
 it('keeps USB registration and commands local before election and with an unauthorized master', async () => {
   await withFollower(async (url, upstream, announce) => {
     const forwarded: string[] = [];

@@ -24,12 +24,6 @@ vi.mock('../store/currentSlice', () => ({
 }));
 vi.mock('../store/selectors', () => ({ selectCurrentDeviceId: vi.fn() }));
 vi.mock('../store/sensorsSlice', () => ({ pushSensorValue: vi.fn() }));
-vi.mock('../store/telemetrySlice', () => ({
-  addCabinetInfo: vi.fn(),
-  finishNovastarTelemetry: vi.fn(),
-  startNovastarTelemetry: vi.fn(),
-}));
-
 const load = async (enabled = true, search = '', sessionVersion?: string) => {
   window.history.replaceState({}, '', `/${search}`);
   vi.resetModules();
@@ -39,6 +33,7 @@ const load = async (enabled = true, search = '', sessionVersion?: string) => {
     value: vi.fn().mockResolvedValue(enabled),
   });
   const { default: api, sse } = await import('./novastar');
+  const { default: telemetrySlice } = await import('../store/telemetrySlice');
   const requests: boolean[] = [];
   const recordRequests: Middleware = () => next => action => {
     const candidate = action as {
@@ -51,7 +46,11 @@ const load = async (enabled = true, search = '', sessionVersion?: string) => {
     return next(action);
   };
   const store = configureStore({
-    reducer: { [api.reducerPath]: api.reducer, config: () => ({ version: sessionVersion }) },
+    reducer: {
+      [api.reducerPath]: api.reducer,
+      telemetry: telemetrySlice.reducer,
+      config: () => ({ version: sessionVersion }),
+    },
     middleware: getDefault => getDefault().concat(recordRequests, api.middleware, sse),
   });
   return { api, store, requests };
@@ -125,6 +124,27 @@ describe('NovaStar local USB and network master', () => {
   const event = (event: string, ...data: unknown[]) =>
     new MessageEvent('message', { data: JSON.stringify({ event, data }) });
 
+  it.each([
+    ['', 'local'],
+    ['?host=rk&version=5.8.1', undefined],
+    ['?host=rk&version=5.8.2', 'local'],
+    ['?host=rk&version=5.9.0', 'local'],
+  ])(
+    'identifies an elected local master without a second socket (%s)',
+    async (search, expected) => {
+      const { api, store } = await load(true, search);
+      const { connectNovastarEvents } = await import('./novastarConnection');
+      transport.baseQuery.mockResolvedValue({
+        data: [local, remote],
+        meta: { response: new Response(null, { headers: { 'x-novastar-status': 'master' } }) },
+      });
+      const list = await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+      expect(list.masterAddress).toBe(expected);
+      expect(connectNovastarEvents).toHaveBeenCalledOnce();
+      store.dispatch(api.util.resetApiState());
+    },
+  );
+
   it('follows late network discovery after sign-in and ignores unrelated events and stale masters', async () => {
     const { api, store } = await load();
     const { connectNovastarEvents } = await import('./novastarConnection');
@@ -152,10 +172,17 @@ describe('NovaStar local USB and network master', () => {
     expect(snapshot()?.ids).toEqual(['/COM4', '192.168.0.11:5200', remote.path]);
     expect(sockets).toHaveBeenCalledTimes(2);
     expect(transport.baseQuery).toHaveBeenCalledTimes(3);
+    expect(snapshot()?.masterAddress).toBe('192.168.23.24:9002');
+    localEvents.onMessage(event('telemetry', local.path, 'started'));
+    network.onMessage(event('telemetry', remote.path, 'started'));
+    const telemetry = () => store.getState().telemetry.novastar.entities;
+    expect(telemetry()[remote.path]?.isLoading).toBe(true);
     transport.baseQuery.mockResolvedValue(partial());
     network.onMessage(event('add', { path: 'taurus:stale' }));
     localEvents.onMessage(event('novastarSourceChanged'));
     expect(sockets.mock.results[1].value).toHaveBeenCalledOnce();
+    expect(telemetry()[remote.path]).toBeUndefined();
+    expect(telemetry()[local.path]?.isLoading).toBe(true);
     await vi.waitFor(() => expect(snapshot()?.masterIssue?.kind).toBe('auth'));
     network.onMessage(event('add', remote));
     localEvents.onMessage(event('add', { path: '/COM6', isSerial: true }));

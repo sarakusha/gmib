@@ -575,7 +575,13 @@ middleware.use('/novastar', async (req, res, next) => {
   }
   if (req.method === 'GET' && req.path === '/') {
     if (masterProxy) await getProxiedList(masterProxy, res);
-    else next();
+    else {
+      // A standalone transport or disabled network is not an elected master.
+      if (isMaster && serviceActive && serviceRole === 'master') {
+        res.setHeader('x-novastar-status', 'master');
+      }
+      next();
+    }
     return;
   }
   if (req.method === 'POST' && req.path === '/discover' && !isMaster) {

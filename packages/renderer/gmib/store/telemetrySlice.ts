@@ -19,6 +19,14 @@ const telemetrySlice = createSlice({
   name: 'telemetry',
   initialState: { novastar: novastarTelemetryAdapter.getInitialState() },
   reducers: {
+    clearNetworkTelemetry(state) {
+      // The previous master cannot deliver the end of an in-flight measurement.
+      // USB telemetry still belongs to this host, even during a new election.
+      const network = state.novastar.ids.filter(
+        path => !path.includes('/') && !/^COM\d+$/i.test(path),
+      );
+      novastarTelemetryAdapter.removeMany(state.novastar, network);
+    },
     startNovastarTelemetry(state, { payload: path }: PayloadAction<string>) {
       novastarTelemetryAdapter.setOne(state.novastar, { path, telemetry: [], isLoading: true });
     },
@@ -41,7 +49,11 @@ const telemetrySlice = createSlice({
   },
 });
 
-export const { startNovastarTelemetry, addCabinetInfo, finishNovastarTelemetry } =
-  telemetrySlice.actions;
+export const {
+  clearNetworkTelemetry,
+  startNovastarTelemetry,
+  addCabinetInfo,
+  finishNovastarTelemetry,
+} = telemetrySlice.actions;
 
 export default telemetrySlice;

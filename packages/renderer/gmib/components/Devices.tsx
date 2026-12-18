@@ -50,7 +50,7 @@ import Address from '@nibus/core/Address';
 
 import { reAddress } from '/@common/config';
 import type { Novastar } from '/@common/novastar';
-import { isRemoteSession } from '/@common/remote';
+import { host, isRemoteSession } from '/@common/remote';
 
 const tabName = 'devices';
 
@@ -111,10 +111,19 @@ const StyledLinkIcon = styled(LinkIcon)(kindStyle);
 const StyledUsbIcon = styled(UsbIcon)(kindStyle);
 const StyledLanIcon = styled(LanIcon)(kindStyle);
 
-function ConnectionIcon({ network, path }: { network: boolean; path: string }) {
+function ConnectionIcon({
+  network,
+  path,
+  master,
+}: {
+  network: boolean;
+  path: string;
+  master?: string;
+}) {
   const Icon = network ? StyledLanIcon : StyledUsbIcon;
+  const source = master ? ` · Мастер NovaStar ${displayMasterAddress(master)}` : '';
   return (
-    <Tooltip title={`${network ? 'Сеть' : 'USB'} · ${path}`}>
+    <Tooltip title={`${network ? 'Сеть' : 'USB'} · ${path}${source}`}>
       <Icon />
     </Tooltip>
   );
@@ -125,7 +134,10 @@ function isNetworkController({ taurus, isSerial, path }: Novastar): boolean {
   return Boolean(taurus) || (isSerial === undefined ? /^\d/.test(path) : !isSerial);
 }
 
-const displayMasterAddress = (address: string) => address.replace(/:9002$/, '');
+function displayMasterAddress(address: string) {
+  if (address === 'local') return isRemoteSession ? host : 'Этот компьютер';
+  return address.replace(/:9002$/, '');
+}
 
 function refreshError(error: unknown, fallback: string): string {
   if (
@@ -137,7 +149,7 @@ function refreshError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function MasterLogin({ address }: { address: string }) {
+function MasterHeader({ address, issue }: { address: string; issue?: 'auth' | 'unavailable' }) {
   const { enqueueSnackbar } = useSnackbar();
   const openMaster = async () => {
     try {
@@ -149,13 +161,42 @@ function MasterLogin({ address }: { address: string }) {
     }
   };
   return (
-    <Box component="li" sx={{ display: 'flex', alignItems: 'center', px: 2, py: 0.5, gap: 1 }}>
-      <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-        {isRemoteSession ? 'На удалённом компьютере войдите на мастер NovaStar' : 'Мастер NovaStar'}{' '}
-        {displayMasterAddress(address)}
-      </Typography>
-      {!isRemoteSession && (
-        <Button size="small" onClick={() => void openMaster()}>
+    <Box
+      component="li"
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        px: 2,
+        py: 0.5,
+        gap: 1,
+        whiteSpace: 'normal',
+        borderTop: 1,
+        borderColor: 'divider',
+      }}
+    >
+      <Box sx={{ flex: 1, overflowWrap: 'anywhere' }}>
+        <Typography component="h4" variant="body2" id="novastar-master">
+          Мастер NovaStar{' '}
+          <Typography
+            component="span"
+            sx={{ display: 'block' }}
+            variant="body2"
+            color="text.secondary"
+          >
+            {displayMasterAddress(address)}
+          </Typography>
+        </Typography>
+        {issue === 'auth' && isRemoteSession && (
+          <Typography variant="caption">На удалённом компьютере войдите на мастер</Typography>
+        )}
+      </Box>
+      {issue === 'unavailable' && (
+        <Typography variant="caption" color="text.secondary">
+          Недоступен
+        </Typography>
+      )}
+      {issue === 'auth' && !isRemoteSession && (
+        <Button size="small" sx={{ minWidth: 0 }} onClick={() => void openMaster()}>
           Войти
         </Button>
       )}
@@ -172,11 +213,12 @@ const Devices: React.FC = () => {
   const tab = useSelector(selectCurrentTab);
   const {
     novastars = [],
+    masterAddress,
     masterIssue,
     refetch: refetchNovastars,
     isUninitialized,
   } = useNovastars();
-  const loginAddress = masterIssue?.kind === 'auth' ? masterIssue.address : undefined;
+  const master = masterAddress ?? masterIssue?.address;
   const [discoverNovastar] = useDiscoverMutation();
   const canAddCharon = supportsManualCharon(useSelector(selectSessionVersion));
   const [charonOpen, setCharonOpen] = useState(false);
@@ -291,7 +333,39 @@ const Devices: React.FC = () => {
     [canAddCharon, reloading, reloadHandler],
   );
   const items = getItems(addresses, devices);
-  const hasItems = devices.length + novastars.length > 0 || Boolean(loginAddress);
+  const hasItems = devices.length + novastars.length > 0 || Boolean(master);
+  const usbRows: React.ReactNode[] = [];
+  const networkRows: React.ReactNode[] = [];
+  for (const card of novastars) {
+    const network = isNetworkController(card);
+    const rows = network ? networkRows : usbRows;
+    const path = card.taurus ? `${card.taurus.address}:${card.taurus.port}` : card.path;
+    rows.push(
+      <Collapse key={card.path} className="yu6ODejliBoLEEgGBmOEe rlXINR-cZo5bnISD5TaUT">
+        <ListItemButton
+          selected={card.path === current}
+          data-id={card.path}
+          onClick={clickHandler}
+          disabled={!card.connected && !card.taurus}
+        >
+          <ListItemIcon>
+            <Wrapper>
+              <DeviceIcon color="inherit" />
+              <ConnectionIcon network={network} path={path} master={network ? master : undefined} />
+            </Wrapper>
+          </ListItemIcon>
+          <ListItemText
+            primary={card.info?.name ?? card.taurus?.aliasName ?? 'NovaStar'}
+            secondary={path}
+            slotProps={{
+              primary: noWrap,
+              secondary: noWrap,
+            }}
+          />
+        </ListItemButton>
+      </Collapse>,
+    );
+  }
   const list = (
     <AccordionList
       name={tabName}
@@ -300,7 +374,6 @@ const Devices: React.FC = () => {
       selected={tab === 'devices' && !hasItems}
       onChange={currentTab => dispatch(setCurrentTab(currentTab as TabValues))}
     >
-      {loginAddress && <MasterLogin address={loginAddress} />}
       <TransitionGroup>
         {items.map(({ name, device }) => {
           const { id, connected, path, mib, isEmptyAddress, parent, address, category } = device;
@@ -363,34 +436,19 @@ const Devices: React.FC = () => {
             </Collapse>
           );
         })}
-        {novastars.map(card => (
-          <Collapse key={card.path} className="yu6ODejliBoLEEgGBmOEe rlXINR-cZo5bnISD5TaUT">
-            <ListItemButton
-              selected={card.path === current}
-              data-id={card.path}
-              onClick={clickHandler}
-              disabled={!card.connected && !card.taurus}
-            >
-              <ListItemIcon>
-                <Wrapper>
-                  <DeviceIcon color="inherit" />
-                  <ConnectionIcon
-                    network={isNetworkController(card)}
-                    path={card.taurus ? `${card.taurus.address}:${card.taurus.port}` : card.path}
-                  />
-                </Wrapper>
-              </ListItemIcon>
-              <ListItemText
-                primary={card.info?.name ?? card.taurus?.aliasName ?? 'NovaStar'}
-                secondary={card.taurus ? `${card.taurus.address}:${card.taurus.port}` : card.path}
-                slotProps={{
-                  primary: noWrap,
-                  secondary: noWrap,
-                }}
-              />
-            </ListItemButton>
-          </Collapse>
-        ))}
+        {usbRows}
+      </TransitionGroup>
+      {master && (
+        <MasterHeader
+          address={master}
+          issue={masterIssue && masterIssue.address === master ? masterIssue.kind : undefined}
+        />
+      )}
+      <TransitionGroup
+        role={master ? 'group' : undefined}
+        aria-labelledby={master ? 'novastar-master' : undefined}
+      >
+        {networkRows}
       </TransitionGroup>
     </AccordionList>
   );

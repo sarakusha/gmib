@@ -37,6 +37,7 @@ import { selectCurrentDeviceId } from '../store/selectors';
 import { pushSensorValue } from '../store/sensorsSlice';
 import {
   addCabinetInfo,
+  clearNetworkTelemetry,
   finishNovastarTelemetry,
   startNovastarTelemetry,
 } from '../store/telemetrySlice';
@@ -111,7 +112,7 @@ export const selectSerials = (state: EntityState<Novastar, string>): Novastar[] 
 const discoveryTimeoutMs = 20_000;
 
 type NovastarSnapshot = EntityState<Novastar, string> & {
-  networkMaster?: string;
+  masterAddress?: string;
   masterIssue?: { kind: 'auth' | 'unavailable'; address: string };
 };
 
@@ -143,10 +144,9 @@ const novastarApi = createApi({
           if (address && (kind === 'auth' || kind === 'unavailable')) {
             return { data: { ...data, masterIssue: { kind, address } } };
           }
-          // Only the local host has established access to this address. An operator
-          // viewing another GMIB may have a completely different network route.
-          if (!isRemoteSession && !kind && address && isHostPort(address)) {
-            return { data: { ...data, networkMaster: address } };
+          if (!address && kind === 'master') return { data: { ...data, masterAddress: 'local' } };
+          if (!kind && address && isHostPort(address)) {
+            return { data: { ...data, masterAddress: address } };
           }
         }
         return { data };
@@ -386,6 +386,7 @@ export const useNovastars = () => {
     skip: !enabled,
     selectFromResult: ({ data, ...other }) => ({
       novastars: data && selectNovastars(data),
+      masterAddress: data?.masterAddress ?? data?.masterIssue?.address,
       masterIssue: data?.masterIssue,
       ...other,
     }),
@@ -640,6 +641,7 @@ export const sse: Middleware = api => {
   };
   const watchNetworkMaster = (address?: string) => {
     if (network?.address === address) return;
+    if (network && !disposed) dispatch(clearNetworkTelemetry());
     network?.disconnect();
     network = undefined;
     if (!address || disposed) return;
@@ -654,6 +656,7 @@ export const sse: Middleware = api => {
     network = { address, disconnect };
   };
   evtSource.addEventListener('novastarSourceChanged', () => {
+    if (!network) dispatch(clearNetworkTelemetry());
     watchNetworkMaster();
     refreshSnapshot();
   });
@@ -672,7 +675,9 @@ export const sse: Middleware = api => {
   return next => action => {
     const result = next(action);
     if (novastarApi.endpoints.getNovastars.matchFulfilled(action)) {
-      watchNetworkMaster(action.payload.networkMaster);
+      // A remote operator may have no route to the selected host's own master.
+      const { masterAddress } = action.payload;
+      watchNetworkMaster(!isRemoteSession && masterAddress !== 'local' ? masterAddress : undefined);
     } else if (novastarApi.util.resetApiState.match(action)) {
       watchNetworkMaster();
     }
