@@ -1,10 +1,11 @@
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
-import InfoIcon from '@mui/icons-material/InfoOutlined';
 import LanIcon from '@mui/icons-material/LanOutlined';
 import LinkIcon from '@mui/icons-material/Link';
 import ReloadIcon from '@mui/icons-material/Refresh';
+import RetryIcon from '@mui/icons-material/Replay';
 import UsbIcon from '@mui/icons-material/Usb';
+import WarningIcon from '@mui/icons-material/WarningAmber';
 import type { Interpolation } from '@mui/material';
 import {
   Box,
@@ -53,7 +54,9 @@ import type { Novastar } from '/@common/novastar';
 import { host, isRemoteSession } from '/@common/remote';
 
 const tabName = 'devices';
-const masterListError = 'Не удалось получить список устройств NovaStar от GMIB';
+const masterListError = 'Не удалось обновить список устройств через GMIB';
+const retryLabel = 'Повторить запрос к GMIB';
+type ReloadScope = 'all' | 'master';
 
 type DeviceItem = { name: React.ReactNode; device: DeviceStateWithParent };
 
@@ -168,7 +171,7 @@ function displayMasterAddress(address: string) {
 }
 
 function groupLabel(address: string) {
-  return address === 'local' ? 'Мастер NovaStar' : 'Через GMIB';
+  return address === 'local' ? 'Мастер GMIB' : 'Через GMIB';
 }
 
 function refreshError(error: unknown, fallback: string): string {
@@ -176,7 +179,7 @@ function refreshError(error: unknown, fallback: string): string {
     isFetchBaseQueryError(error) &&
     (error.status === 401 || (error.status === 'PARSING_ERROR' && error.originalStatus === 401))
   ) {
-    return 'Нет доступа к устройствам NovaStar/Taurus';
+    return 'Нет доступа к контроллерам';
   }
   return fallback;
 }
@@ -185,16 +188,20 @@ function MasterHeader({
   id,
   address,
   issue,
+  reloading,
+  onRetry,
 }: {
   id: string;
   address: string;
   issue?: 'auth' | 'unavailable';
+  reloading?: ReloadScope;
+  onRetry: () => void;
 }) {
   const { enqueueSnackbar } = useSnackbar();
   const openMaster = async () => {
     try {
       if (!(await window.openNovastarMaster(address))) {
-        enqueueSnackbar('Мастер NovaStar сменился. Повторите поиск', { variant: 'info' });
+        enqueueSnackbar('Мастер сменился. Повторите поиск', { variant: 'info' });
       }
     } catch {
       enqueueSnackbar('Не удалось открыть окно входа в GMIB', { variant: 'error' });
@@ -231,9 +238,29 @@ function MasterHeader({
         )}
       </Box>
       {issue === 'unavailable' && (
-        <Tooltip title={masterListError}>
-          <InfoIcon color="action" fontSize="small" tabIndex={0} titleAccess={masterListError} />
-        </Tooltip>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          <Tooltip title={masterListError}>
+            <WarningIcon
+              color="warning"
+              fontSize="small"
+              titleAccess={masterListError}
+              tabIndex={0}
+            />
+          </Tooltip>
+          <Tooltip title={retryLabel} describeChild>
+            <span>
+              <IconButton
+                size="small"
+                color="primary"
+                aria-label={retryLabel}
+                onClick={onRetry}
+                disabled={!!reloading}
+              >
+                {reloading === 'master' ? <CircularProgress size={24} /> : <RetryIcon />}
+              </IconButton>
+            </span>
+          </Tooltip>
+        </Box>
       )}
       {issue === 'auth' && !isRemoteSession && (
         <Button size="small" sx={{ minWidth: 0 }} onClick={() => void openMaster()}>
@@ -264,42 +291,51 @@ const Devices: React.FC = () => {
   const owners = useCharonOwners(canAddCharon && tab === tabName && devices.some(relayAddress));
   const [charonOpen, setCharonOpen] = useState(false);
   const reloadInProgress = useRef(false);
-  const [reloading, setReloading] = useState(false);
-  const reloadHandler = useCallback<React.EventHandler<React.BaseSyntheticEvent<Event>>>(
-    e => {
-      e.stopPropagation();
-      if (reloadInProgress.current) return;
+  const [reloading, setReloading] = useState<ReloadScope>();
+  const reload = useCallback(
+    async (scope: ReloadScope) => {
+      if (reloadInProgress.current || (scope === 'master' && isUninitialized)) return;
       reloadInProgress.current = true;
-      setReloading(true);
-      void (async () => {
+      setReloading(scope);
+      let message: string | undefined;
+      if (scope === 'all') {
         try {
           window.nibus.reloadDevices();
         } catch {
           enqueueSnackbar('Не удалось повторить поиск устройств NiBUS', { variant: 'error' });
         }
-        let message: string | undefined;
         try {
           await discoverNovastar().unwrap();
         } catch (error) {
-          message = refreshError(error, 'Не удалось повторить поиск NovaStar/Taurus');
+          message = refreshError(error, 'Не удалось повторить поиск контроллеров');
         }
-        try {
-          const snapshot = isUninitialized ? undefined : await refetchNovastars().unwrap();
-          const issue = snapshot?.masterIssue;
-          if (issue?.kind === 'auth') return; // The list already offers sign-in.
-          if (issue?.kind === 'unavailable') {
-            message = `${masterListError} ${displayMasterAddress(issue.address)}`;
-          }
-        } catch (error) {
-          message = refreshError(error, message ?? 'Не удалось обновить список NovaStar/Taurus');
-        } finally {
-          reloadInProgress.current = false;
-          setReloading(false);
+      }
+      try {
+        const snapshot = isUninitialized ? undefined : await refetchNovastars().unwrap();
+        const issue = snapshot?.masterIssue;
+        if (issue?.kind === 'auth') return; // The list already offers sign-in.
+        if (issue?.kind === 'unavailable') {
+          message = `${masterListError} ${displayMasterAddress(issue.address)}`;
         }
-        if (message) enqueueSnackbar(message, { variant: 'error' });
-      })();
+      } catch (error) {
+        message =
+          scope === 'master'
+            ? masterListError
+            : refreshError(error, message ?? 'Не удалось обновить список контроллеров');
+      } finally {
+        reloadInProgress.current = false;
+        setReloading(undefined);
+      }
+      if (message) enqueueSnackbar(message, { variant: 'error' });
     },
     [discoverNovastar, enqueueSnackbar, isUninitialized, refetchNovastars],
+  );
+  const reloadHandler = useCallback<React.EventHandler<React.BaseSyntheticEvent<Event>>>(
+    e => {
+      e.stopPropagation();
+      void reload('all');
+    },
+    [reload],
   );
   const clickHandler = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -341,7 +377,7 @@ const Devices: React.FC = () => {
         <Box
           role="button"
           tabIndex={0}
-          aria-disabled={reloading}
+          aria-disabled={!!reloading}
           title="Повторить поиск"
           onClick={reloadHandler}
           onKeyDown={e => {
@@ -363,7 +399,7 @@ const Devices: React.FC = () => {
             },
           }}
         >
-          {reloading ? <CircularProgress size={24} /> : <ReloadIcon fontSize="small" />}
+          {reloading === 'all' ? <CircularProgress size={24} /> : <ReloadIcon fontSize="small" />}
         </Box>
       </Box>
     ),
@@ -497,6 +533,8 @@ const Devices: React.FC = () => {
               id={id}
               address={address}
               issue={masterIssue?.address === address ? masterIssue.kind : undefined}
+              reloading={reloading}
+              onRetry={() => void reload('master')}
             />
             <TransitionGroup role="group" aria-labelledby={id}>
               {rows}

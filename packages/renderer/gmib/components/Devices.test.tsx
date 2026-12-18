@@ -81,6 +81,9 @@ describe('Devices refresh', () => {
   let root: ReturnType<typeof createRoot>;
   const login = () =>
     [...container.querySelectorAll('button')].find(b => b.textContent === 'Войти');
+  const retry = () =>
+    container.querySelector<HTMLButtonElement>('button[aria-label="Повторить запрос к GMIB"]') ??
+    undefined;
   const signIn = () =>
     act(async () => {
       login()!.click();
@@ -120,9 +123,7 @@ describe('Devices refresh', () => {
     state.remote = remote;
     state.masterAddress.mockReturnValue('local');
     act(() => root.render(<TestDevices />));
-    expect(container.querySelector('#novastar-master')?.textContent).toBe(
-      `Мастер NovaStar ${label}`,
-    );
+    expect(container.querySelector('#novastar-master')?.textContent).toBe(`Мастер GMIB ${label}`);
     expect(
       container.querySelector('[aria-controls="devices"]')?.getAttribute('aria-expanded'),
     ).toBe('true');
@@ -266,12 +267,9 @@ describe('Devices refresh', () => {
     state.discover.mockReturnValue({ unwrap: () => Promise.reject(new Error('offline')) });
     await refresh(container);
     expect(state.refetch).toHaveBeenCalledOnce();
-    expect(state.enqueueSnackbar).toHaveBeenCalledWith(
-      'Не удалось повторить поиск NovaStar/Taurus',
-      {
-        variant: 'error',
-      },
-    );
+    expect(state.enqueueSnackbar).toHaveBeenCalledWith('Не удалось повторить поиск контроллеров', {
+      variant: 'error',
+    });
   });
 
   it('leaves auth feedback to the refreshed list and allows the next retry', async () => {
@@ -293,31 +291,90 @@ describe('Devices refresh', () => {
     act(() => root.render(<TestDevices />));
     expect(container.textContent).toContain('Через GMIB 192.168.23.24');
     expect(container.textContent).not.toMatch(/недоступен/i);
+    expect(retry()?.closest('[title]')?.getAttribute('title')).toBe('Повторить запрос к GMIB');
     expect(
-      container.querySelector(
-        '[aria-label="Не удалось получить список устройств NovaStar от GMIB"]',
-      ),
-    ).not.toBeNull();
+      container.querySelector('[data-testid="WarningAmberIcon"]')?.getAttribute('aria-label'),
+    ).toBe('Не удалось обновить список устройств через GMIB');
+    expect(retry()?.querySelector('[data-testid="ReplayIcon"]')).toBeTruthy();
+    expect(retry()?.textContent).toBe('');
     expect(login()).toBeUndefined();
     expect(state.enqueueSnackbar).not.toHaveBeenCalled();
     state.discover.mockReturnValue({ unwrap: vi.fn().mockRejectedValue({ status: 503 }) });
     state.refetch.mockReturnValue({ unwrap: () => Promise.resolve({ masterIssue }) });
     await refresh(container);
     expect(state.enqueueSnackbar).toHaveBeenCalledExactlyOnceWith(
-      'Не удалось получить список устройств NovaStar от GMIB 192.168.23.24',
+      'Не удалось обновить список устройств через GMIB 192.168.23.24',
       { variant: 'error' },
     );
   });
 
+  it('retries only the master list once and switches to sign-in when required', async () => {
+    state.remote = false;
+    state.masterIssue.mockReturnValue({ kind: 'unavailable', address });
+    const pending = Promise.withResolvers<{ masterIssue: { kind: string; address: string } }>();
+    state.refetch.mockReturnValue({ unwrap: () => pending.promise });
+    act(() => root.render(<TestDevices />));
+    act(() => {
+      retry()!.click();
+      retry()!.click();
+    });
+    expect(retry()?.disabled).toBe(true);
+    expect(retry()?.querySelector('[role="progressbar"]')).toBeTruthy();
+    await refresh(container);
+    expect(state.refetch).toHaveBeenCalledOnce();
+    expect(state.reloadNibus).not.toHaveBeenCalled();
+    expect(state.discover).not.toHaveBeenCalled();
+    const masterIssue = { kind: 'auth', address };
+    await act(async () => {
+      pending.resolve({ masterIssue });
+      await pending.promise;
+      state.masterIssue.mockReturnValue(masterIssue);
+      root.render(<TestDevices />);
+    });
+    expect(retry()).toBeUndefined();
+    expect(container.querySelector('[data-testid="WarningAmberIcon"]')).toBeNull();
+    expect(login()?.disabled).toBe(false);
+    expect(state.enqueueSnackbar).not.toHaveBeenCalled();
+  });
+
+  it('allows another retry in a remote session and clears the warning on recovery', async () => {
+    const masterIssue = { kind: 'unavailable', address };
+    state.masterIssue.mockReturnValue(masterIssue);
+    state.refetch.mockReturnValueOnce({ unwrap: () => Promise.resolve({ masterIssue }) });
+    act(() => root.render(<TestDevices />));
+    await act(async () => {
+      retry()!.click();
+      await Promise.resolve();
+    });
+    expect(retry()?.disabled).toBe(false);
+    expect(state.enqueueSnackbar).toHaveBeenCalledOnce();
+    await act(async () => {
+      retry()!.click();
+      await Promise.resolve();
+      state.masterIssue.mockReturnValue(undefined);
+      state.masterAddress.mockReturnValue(address);
+      state.novastars.mockReturnValue([
+        { path: 'taurus:123', taurus: { address: '192.168.0.10', port: 16606 } },
+      ]);
+      root.render(<TestDevices />);
+    });
+    expect(state.refetch).toHaveBeenCalledTimes(2);
+    expect(state.reloadNibus).not.toHaveBeenCalled();
+    expect(state.discover).not.toHaveBeenCalled();
+    expect(state.enqueueSnackbar).toHaveBeenCalledOnce();
+    expect(retry()).toBeUndefined();
+    expect(container.textContent).toContain('192.168.0.10');
+  });
+
   it.each([
-    [{ status: 401 }, { status: 503 }, 'Нет доступа к устройствам NovaStar/Taurus'],
+    [{ status: 401 }, { status: 503 }, 'Нет доступа к контроллерам'],
     [
       { status: 'PARSING_ERROR', originalStatus: 401 },
       { status: 503 },
-      'Нет доступа к устройствам NovaStar/Taurus',
+      'Нет доступа к контроллерам',
     ],
-    [{ status: 503 }, { status: 401 }, 'Нет доступа к устройствам NovaStar/Taurus'],
-    [{ status: 503 }, { status: 503 }, 'Не удалось повторить поиск NovaStar/Taurus'],
+    [{ status: 503 }, { status: 401 }, 'Нет доступа к контроллерам'],
+    [{ status: 503 }, { status: 503 }, 'Не удалось повторить поиск контроллеров'],
   ])(
     'reports one error when discovery (%j) and list (%j) both fail on an older host',
     async (discoverError, listError, message) => {
