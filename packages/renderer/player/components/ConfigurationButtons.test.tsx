@@ -13,7 +13,6 @@ const state = vi.hoisted(() => ({
   importRequest: vi.fn(),
   enqueueSnackbar: vi.fn(),
 }));
-vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 vi.mock('/@common/remote', () => ({
   get version() {
     return state.version;

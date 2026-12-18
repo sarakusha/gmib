@@ -1,11 +1,10 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 
 import EditCell from './EditCell';
 
 it('highlights only unsaved changes when the device value arrives after mount', () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const row = document.createElement('tr');
   document.body.appendChild(row);
   const root = createRoot(row);
@@ -21,6 +20,5 @@ it('highlights only unsaved changes when the device value arrives after mount', 
   } finally {
     act(() => root.unmount());
     row.remove();
-    vi.unstubAllGlobals();
   }
 });

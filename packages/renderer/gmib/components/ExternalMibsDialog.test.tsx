@@ -8,13 +8,11 @@ import ExternalMibsDialog from './ExternalMibsDialog';
 let root: Root;
 
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   root = createRoot(document.createElement('div'));
 });
 
 afterEach(() => {
   act(() => root.unmount());
-  vi.unstubAllGlobals();
 });
 
 function renderDialog(items: ExternalMibInfo[], open = true) {

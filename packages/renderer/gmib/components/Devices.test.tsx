@@ -7,7 +7,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import charonApi from '../api/charon';
 import Devices from './Devices';
 
-vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 afterAll(() => vi.unstubAllGlobals());
 
 const state = vi.hoisted(() => ({

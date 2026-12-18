@@ -71,7 +71,6 @@ describe('Charon firmware', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('dialogs', { showOpenDialogSync: mock.open });
     vi.stubGlobal('nibus', { inspectCharonFirmware: mock.inspect, flashCharon: mock.flash });
     vi.stubGlobal('confirm', mock.confirm);

@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MediaInfo } from '/@common/mediaInfo';
 import MediaItem from './MediaItem';
 
-vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 vi.mock('react-dnd', () => ({
   useDrop: () => [{}, (node: unknown) => node],
   useDrag: () => [{ isDragging: false }, (node: unknown) => node, () => undefined],

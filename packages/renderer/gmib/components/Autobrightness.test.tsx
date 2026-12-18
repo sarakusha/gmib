@@ -26,7 +26,6 @@ vi.mock('./Brightness', () => ({ default: () => null }));
 vi.mock('./Highcharts', () => ({ default: { defaultOptions: {} } }));
 vi.mock('@highcharts/react', () => ({ Chart: () => null }));
 
-vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 const sendConfig = vi.fn();
 vi.stubGlobal('nibus', { sendConfig });
 afterAll(() => vi.unstubAllGlobals());

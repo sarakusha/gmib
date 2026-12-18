@@ -96,6 +96,7 @@ export default defineConfig({
   },
   test: {
     environment: 'happy-dom',
+    setupFiles: ['./tests/setup.ts'],
   },
   optimizeDeps: {
     include: ['react/jsx-runtime'],

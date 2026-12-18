@@ -104,7 +104,6 @@ describe('Classic Ethernet diagnostics', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     mock.remote = false;
     mock.version = undefined;
     mock.read.mockReturnValue(result(report()));
@@ -116,7 +115,6 @@ describe('Classic Ethernet diagnostics', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
-    vi.unstubAllGlobals();
   });
 
   it('only offers diagnostics on supported, connected Classic screens and polls on demand', () => {

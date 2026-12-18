@@ -70,7 +70,6 @@ describe('NovaStar cabinet numbering toolbar', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     state.pending = false;
     state.remote = false;
     state.version = undefined;
@@ -260,7 +259,6 @@ describe('Taurus USB routes in the properties toolbar', () => {
     });
 
   beforeEach(() => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('windowsTaurusRoutes', { isSupportedPlatform: true, inspect });
     state.device = device;
     state.selectedPath = device.path;

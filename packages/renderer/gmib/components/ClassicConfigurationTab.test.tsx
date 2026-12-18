@@ -126,7 +126,6 @@ describe('NovaStar Classic configuration', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     mock.tab = 'devices';
     mock.remote = false;
     mock.version = undefined;

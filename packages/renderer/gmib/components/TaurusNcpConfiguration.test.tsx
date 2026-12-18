@@ -57,7 +57,6 @@ const click = async (item?: HTMLElement | null) => {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('dialogs', {
     showOpenDialogSync: () => ['test.ncp'],
     showSaveDialogSync: () => 'copy.ncp',

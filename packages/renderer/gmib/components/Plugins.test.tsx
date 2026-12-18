@@ -17,7 +17,6 @@ const state = vi.hoisted(() => ({
   openControl: vi.fn(),
   enqueueSnackbar: vi.fn(),
 }));
-vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 vi.mock('../store', () => ({ useSelector: () => state.version }));
 vi.mock('../store/selectors', () => ({ selectSessionVersion: () => state.version }));
 vi.mock('/@common/remote', () => ({

@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 
 import { type CabinetInfo, NovastarSelector } from '/@common/helpers';
 
@@ -24,13 +24,11 @@ const selectors = new Set([NovastarSelector.Temperature, NovastarSelector.Voltag
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = document.createElement('div');
   root = createRoot(container);
 });
 afterEach(() => {
   act(() => root.unmount());
-  vi.unstubAllGlobals();
 });
 
 it('shows one-based addresses, readings and availability from the last Taurus poll', () => {
