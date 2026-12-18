@@ -1,9 +1,11 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { WindowsTaurusRouteStatus } from '../../common/windowsTaurusRoutes';
 import {
   buildTaurusAutomaticCommand,
   buildTaurusRouteCommand,
@@ -11,14 +13,27 @@ import {
   validateTaurusUsbId,
 } from '../src/windowsTaurusRoutes';
 
+type ScenarioResult = {
+  writes: string[];
+  failure: string | null;
+  routes: unknown[];
+  status: WindowsTaurusRouteStatus;
+  registration: { xml: string; flags: number } | null;
+  sleeps: number;
+};
+
 const id = 'USB\\VID_2207&PID_0013\\26707A000004040';
 const powershell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
-let hasPowerShell = false;
-try {
-  execFileSync(powershell, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' });
-  hasPowerShell = true;
-} catch {
-  /* Optional on non-Windows CI. */
+function runPowerShellScenarios(): boolean {
+  // The Windows job exercises the same PowerShell executable as GMIB.
+  if (process.platform === 'win32') return true;
+  if (process.env.GITHUB_ACTIONS === 'true') return false;
+  try {
+    execFileSync(powershell, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 describe('Taurus route commands', () => {
@@ -53,7 +68,7 @@ describe('Taurus route commands', () => {
   });
 });
 
-describe.skipIf(!hasPowerShell)(
+describe.skipIf(!runPowerShellScenarios())(
   'actual PowerShell remediation with mocked Windows providers',
   () => {
     const scenario = (name: string, generated?: string) => {
@@ -76,7 +91,9 @@ describe.skipIf(!hasPowerShell)(
           writeFileSync(scriptPath, generated);
           args.push('-AutomaticScript', scriptPath);
         }
-        return JSON.parse(execFileSync(powershell, args, { encoding: 'utf8', timeout: 15_000 }));
+        return JSON.parse(
+          execFileSync(powershell, args, { encoding: 'utf8', timeout: 15_000 }),
+        ) as ScenarioResult;
       } finally {
         if (folder) rmSync(folder, { recursive: true, force: true });
       }
@@ -135,6 +152,7 @@ describe.skipIf(!hasPowerShell)(
       const result = scenario('enable-auto', buildTaurusAutomaticCommand(id, true));
       expect(result.failure).toBeNull();
       expect(result.writes).toEqual(['register-task', 'enabled:True', 'run-task']);
+      assert(result.registration);
       expect(result.registration).toMatchObject({
         name: 'GMIB-Taurus-26707A000004040',
         flags: 18,
@@ -175,6 +193,7 @@ describe.skipIf(!hasPowerShell)(
         buildTaurusAutomaticCommand(id, true),
       );
       expect(result.failure).toContain('Task already exists');
+      assert(result.registration);
       expect(result.registration.flags & 4).toBe(0);
       expect(result.writes).toEqual([]);
     });
