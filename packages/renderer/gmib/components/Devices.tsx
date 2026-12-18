@@ -1,5 +1,6 @@
 import AddIcon from '@mui/icons-material/Add';
 import CloseIcon from '@mui/icons-material/Close';
+import InfoIcon from '@mui/icons-material/InfoOutlined';
 import LanIcon from '@mui/icons-material/LanOutlined';
 import LinkIcon from '@mui/icons-material/Link';
 import ReloadIcon from '@mui/icons-material/Refresh';
@@ -24,7 +25,7 @@ import { useSnackbar } from 'notistack';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { TransitionGroup } from 'react-transition-group';
 
-import { supportsManualCharon } from '../api/charon';
+import charonApi, { supportsManualCharon } from '../api/charon';
 import { useDiscoverMutation, useNovastars } from '../api/novastar';
 import { useGetAddressesQuery } from '../api/screens';
 import CharonDialog from '../dialogs/CharonDialog';
@@ -33,7 +34,6 @@ import { isFetchBaseQueryError } from '../store/authMiddleware';
 import type { TabValues } from '../store/currentSlice';
 import { setCurrentDevice, setCurrentTab } from '../store/currentSlice';
 import type { DeviceStateWithParent } from '../store/devicesSlice';
-// import { updateNovastarDevices } from '../store/novastarThunks';
 import {
   filterDevicesByAddress,
   selectAllDevicesWithParent,
@@ -41,20 +41,48 @@ import {
   selectCurrentTab,
   selectSessionVersion,
 } from '../store/selectors';
-// import { reloadSession } from '../store/sessionSlice';
 
 import AccordionList from './AccordionList';
 import DeviceIcon from './DeviceIcon';
 
 import Address from '@nibus/core/Address';
 
+import { isCharonAddress } from '/@common/charon';
 import { reAddress } from '/@common/config';
 import type { Novastar } from '/@common/novastar';
 import { host, isRemoteSession } from '/@common/remote';
 
 const tabName = 'devices';
+const masterListError = 'Не удалось получить список устройств NovaStar от GMIB';
 
 type DeviceItem = { name: React.ReactNode; device: DeviceStateWithParent };
+
+function relayAddress(device: DeviceStateWithParent) {
+  const path = device.parent?.path ?? device.path;
+  return path && /^Charon ([\d.]+):9761 \[GMIB\]$/.exec(path)?.[1];
+}
+
+function useCharonOwners(enabled: boolean) {
+  const list = charonApi.endpoints.getCharon;
+  const { data, error } = list.useQueryState(undefined, {
+    skip: !enabled,
+    selectFromResult: ({ data, error }) => ({ data, error }),
+  });
+  const unsupported = error && 'status' in error && error.status === 404;
+  list.useQuerySubscription(undefined, {
+    skip: !enabled,
+    pollingInterval: unsupported ? 0 : 3000,
+    refetchOnMountOrArgChange: true,
+  });
+  const owners = new Map<string, string>();
+  if (enabled && data && !unsupported) {
+    for (const entry of [...(data.discovered ?? []), ...(data.manual ?? [])]) {
+      if (entry.status === 'relay' && isCharonAddress(entry.owner))
+        owners.set(entry.address, entry.owner);
+    }
+  }
+  return owners;
+}
 
 const getItems = (addresses: string[], devices: DeviceStateWithParent[]): DeviceItem[] => {
   let rest = [...devices];
@@ -121,7 +149,7 @@ function ConnectionIcon({
   master?: string;
 }) {
   const Icon = network ? StyledLanIcon : StyledUsbIcon;
-  const source = master ? ` · Мастер NovaStar ${displayMasterAddress(master)}` : '';
+  const source = master ? ` · ${groupLabel(master)} ${displayMasterAddress(master)}` : '';
   return (
     <Tooltip title={`${network ? 'Сеть' : 'USB'} · ${path}${source}`}>
       <Icon />
@@ -139,6 +167,10 @@ function displayMasterAddress(address: string) {
   return address.replace(/:9002$/, '');
 }
 
+function groupLabel(address: string) {
+  return address === 'local' ? 'Мастер NovaStar' : 'Через GMIB';
+}
+
 function refreshError(error: unknown, fallback: string): string {
   if (
     isFetchBaseQueryError(error) &&
@@ -149,7 +181,15 @@ function refreshError(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function MasterHeader({ address, issue }: { address: string; issue?: 'auth' | 'unavailable' }) {
+function MasterHeader({
+  id,
+  address,
+  issue,
+}: {
+  id: string;
+  address: string;
+  issue?: 'auth' | 'unavailable';
+}) {
   const { enqueueSnackbar } = useSnackbar();
   const openMaster = async () => {
     try {
@@ -157,7 +197,7 @@ function MasterHeader({ address, issue }: { address: string; issue?: 'auth' | 'u
         enqueueSnackbar('Мастер NovaStar сменился. Повторите поиск', { variant: 'info' });
       }
     } catch {
-      enqueueSnackbar('Не удалось открыть окно входа на мастер NovaStar', { variant: 'error' });
+      enqueueSnackbar('Не удалось открыть окно входа в GMIB', { variant: 'error' });
     }
   };
   return (
@@ -175,8 +215,8 @@ function MasterHeader({ address, issue }: { address: string; issue?: 'auth' | 'u
       }}
     >
       <Box sx={{ flex: 1, overflowWrap: 'anywhere' }}>
-        <Typography component="h4" variant="body2" id="novastar-master">
-          Мастер NovaStar{' '}
+        <Typography component="h4" variant="body2" id={id}>
+          {groupLabel(address)}{' '}
           <Typography
             component="span"
             sx={{ display: 'block' }}
@@ -187,13 +227,13 @@ function MasterHeader({ address, issue }: { address: string; issue?: 'auth' | 'u
           </Typography>
         </Typography>
         {issue === 'auth' && isRemoteSession && (
-          <Typography variant="caption">На удалённом компьютере войдите на мастер</Typography>
+          <Typography variant="caption">На удалённом компьютере войдите в этот GMIB</Typography>
         )}
       </Box>
       {issue === 'unavailable' && (
-        <Typography variant="caption" color="text.secondary">
-          Недоступен
-        </Typography>
+        <Tooltip title={masterListError}>
+          <InfoIcon color="action" fontSize="small" tabIndex={0} titleAccess={masterListError} />
+        </Tooltip>
       )}
       {issue === 'auth' && !isRemoteSession && (
         <Button size="small" sx={{ minWidth: 0 }} onClick={() => void openMaster()}>
@@ -221,10 +261,10 @@ const Devices: React.FC = () => {
   const master = masterAddress ?? masterIssue?.address;
   const [discoverNovastar] = useDiscoverMutation();
   const canAddCharon = supportsManualCharon(useSelector(selectSessionVersion));
+  const owners = useCharonOwners(canAddCharon && tab === tabName && devices.some(relayAddress));
   const [charonOpen, setCharonOpen] = useState(false);
   const reloadInProgress = useRef(false);
   const [reloading, setReloading] = useState(false);
-  // const [, setAccordion] = useAccordion();
   const reloadHandler = useCallback<React.EventHandler<React.BaseSyntheticEvent<Event>>>(
     e => {
       e.stopPropagation();
@@ -248,7 +288,7 @@ const Devices: React.FC = () => {
           const issue = snapshot?.masterIssue;
           if (issue?.kind === 'auth') return; // The list already offers sign-in.
           if (issue?.kind === 'unavailable') {
-            message = `Мастер NovaStar ${displayMasterAddress(issue.address)} недоступен`;
+            message = `${masterListError} ${displayMasterAddress(issue.address)}`;
           }
         } catch (error) {
           message = refreshError(error, message ?? 'Не удалось обновить список NovaStar/Taurus');
@@ -261,9 +301,6 @@ const Devices: React.FC = () => {
     },
     [discoverNovastar, enqueueSnackbar, isUninitialized, refetchNovastars],
   );
-  // if (!current && (devices.length > 0 || novastars.length > 0)) {
-  //   dispatch(setCurrentDevice(devices[0]?.id ?? novastars[0]?.path));
-  // }
   const clickHandler = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       const { id } = e.currentTarget.dataset; // as DeviceId;
@@ -334,11 +371,87 @@ const Devices: React.FC = () => {
   );
   const items = getItems(addresses, devices);
   const hasItems = devices.length + novastars.length > 0 || Boolean(master);
-  const usbRows: React.ReactNode[] = [];
-  const networkRows: React.ReactNode[] = [];
+  const localRows: React.ReactNode[] = [];
+  const groups = new Map<string, { address: string; rows: React.ReactNode[] }>();
+  const rowsFor = (address?: string) => {
+    if (!address) return localRows;
+    // NovaStar includes the HTTP port. Charon reports the same GMIB by IP only.
+    const [ip] = address.split(':');
+    let group = groups.get(ip);
+    if (!group) {
+      group = { address, rows: [] };
+      groups.set(ip, group);
+    }
+    return group.rows;
+  };
+  // Keep the full master address for sign-in, even before any devices appear.
+  const networkRows = master ? rowsFor(master) : [];
+  for (const { name, device } of items) {
+    const { id, connected, path, mib, isEmptyAddress, parent, address, category } = device;
+    const removable = Boolean(parent || address.indexOf('.') !== -1);
+    const gateway = relayAddress(device);
+    const owner = gateway && owners.get(gateway);
+    const showGateway = !parent && mib === 'charon' && owner;
+    rowsFor(owner).push(
+      <Collapse key={id} exit={!gateway}>
+        <ListItemButton
+          onClick={clickHandler}
+          data-id={id}
+          selected={id === current}
+          disabled={!connected}
+          id={`tab-${id}`}
+          aria-controls={`tabpanel-${id}`}
+        >
+          <ListItemIcon>
+            <Wrapper>
+              <DeviceIcon color="inherit" device={device} />
+              {parent ? (
+                <Tooltip title={parent.address}>
+                  <StyledLinkIcon />
+                </Tooltip>
+              ) : (
+                path && (
+                  <ConnectionIcon
+                    network={mib === 'charon'}
+                    path={owner ? path.replace(' [GMIB]', '') : path}
+                    master={owner}
+                  />
+                )
+              )}
+            </Wrapper>
+          </ListItemIcon>
+          <ListItemText
+            primary={
+              showGateway ? <span title={address}>Charon</span> : isEmptyAddress ? category : name
+            }
+            secondary={showGateway ? gateway : isEmptyAddress ? path : mib}
+            slotProps={{
+              primary: noWrap,
+              secondary: noWrap,
+            }}
+          />
+          {removable && id && (
+            <ListItemSecondaryAction>
+              <IconButton
+                edge="end"
+                aria-label="delete"
+                size="small"
+                onClick={event => {
+                  event.stopPropagation();
+                  window.nibus.releaseDevice(id);
+                }}
+              >
+                <CloseIcon fontSize="inherit" />
+              </IconButton>
+            </ListItemSecondaryAction>
+          )}
+        </ListItemButton>
+      </Collapse>,
+    );
+  }
   for (const card of novastars) {
     const network = isNetworkController(card);
-    const rows = network ? networkRows : usbRows;
+    const rows = network ? networkRows : localRows;
     const path = card.taurus ? `${card.taurus.address}:${card.taurus.port}` : card.path;
     rows.push(
       <Collapse key={card.path} className="yu6ODejliBoLEEgGBmOEe rlXINR-cZo5bnISD5TaUT">
@@ -366,6 +479,7 @@ const Devices: React.FC = () => {
       </Collapse>,
     );
   }
+  if (!master) localRows.push(...networkRows);
   const list = (
     <AccordionList
       name={tabName}
@@ -374,82 +488,22 @@ const Devices: React.FC = () => {
       selected={tab === 'devices' && !hasItems}
       onChange={currentTab => dispatch(setCurrentTab(currentTab as TabValues))}
     >
-      <TransitionGroup>
-        {items.map(({ name, device }) => {
-          const { id, connected, path, mib, isEmptyAddress, parent, address, category } = device;
-          const removable = Boolean(parent || address.indexOf('.') !== -1);
-          // Reflect.getMetadata('parent', device);
-          // const mib = Reflect.getMetadata('mib', device);
-          // const desc = device.connection?.description ?? {};
-          // let Icon = DeviceIcon;
-          // if (!parent && desc.link) {
-          //   Icon = DeviceHubIcon;
-          // } else if (mib && mib.startsWith('minihost')) {
-          //   Icon = TvIcon;
-          // }
-          return (
-            <Collapse key={id}>
-              <ListItemButton
-                onClick={clickHandler}
-                data-id={id}
-                selected={id === current}
-                disabled={!connected}
-                id={`tab-${id}`}
-                aria-controls={`tabpanel-${id}`}
-              >
-                <ListItemIcon>
-                  <Wrapper>
-                    <DeviceIcon color="inherit" device={device} />
-                    {parent ? (
-                      <Tooltip title={parent.address}>
-                        <StyledLinkIcon />
-                      </Tooltip>
-                    ) : (
-                      path && <ConnectionIcon network={mib === 'charon'} path={path} />
-                    )}
-                  </Wrapper>
-                </ListItemIcon>
-                <ListItemText
-                  primary={isEmptyAddress ? category : name}
-                  secondary={isEmptyAddress ? path : mib}
-                  slotProps={{
-                    primary: noWrap,
-                    secondary: noWrap,
-                  }}
-                />
-                {removable && id && (
-                  <ListItemSecondaryAction>
-                    <IconButton
-                      edge="end"
-                      aria-label="delete"
-                      size="small"
-                      onClick={event => {
-                        event.stopPropagation();
-                        window.nibus.releaseDevice(id);
-                      }}
-                    >
-                      <CloseIcon fontSize="inherit" />
-                    </IconButton>
-                  </ListItemSecondaryAction>
-                )}
-              </ListItemButton>
-            </Collapse>
-          );
-        })}
-        {usbRows}
-      </TransitionGroup>
-      {master && (
-        <MasterHeader
-          address={master}
-          issue={masterIssue && masterIssue.address === master ? masterIssue.kind : undefined}
-        />
-      )}
-      <TransitionGroup
-        role={master ? 'group' : undefined}
-        aria-labelledby={master ? 'novastar-master' : undefined}
-      >
-        {networkRows}
-      </TransitionGroup>
+      <TransitionGroup>{localRows}</TransitionGroup>
+      {[...groups.values()].map(({ address, rows }) => {
+        const id = address === master ? 'novastar-master' : `charon-owner-${address}`;
+        return (
+          <React.Fragment key={address}>
+            <MasterHeader
+              id={id}
+              address={address}
+              issue={masterIssue?.address === address ? masterIssue.kind : undefined}
+            />
+            <TransitionGroup role="group" aria-labelledby={id}>
+              {rows}
+            </TransitionGroup>
+          </React.Fragment>
+        );
+      })}
     </AccordionList>
   );
   return (

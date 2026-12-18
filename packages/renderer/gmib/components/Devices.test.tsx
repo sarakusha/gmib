@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   masterAddress: vi.fn(),
   masterIssue: vi.fn(),
   openMaster: vi.fn(),
+  tab: 'devices',
   remote: true,
   discover: vi.fn(),
   refetch: vi.fn(),
@@ -52,10 +53,27 @@ vi.mock('../store/selectors', () => ({
   filterDevicesByAddress: () => [],
   selectAllDevicesWithParent: state.devices,
   selectCurrentDeviceId: () => undefined,
-  selectCurrentTab: () => 'devices',
+  selectCurrentTab: () => state.tab,
   selectSessionVersion: () => state.version,
 }));
 vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: state.enqueueSnackbar }) }));
+
+function TestDevices() {
+  const [store] = React.useState(() =>
+    configureStore({
+      reducer: {
+        [charonApi.reducerPath]: charonApi.reducer,
+        config: () => ({ version: state.version }),
+      },
+      middleware: getDefault => getDefault().concat(charonApi.middleware),
+    }),
+  );
+  return (
+    <Provider store={store}>
+      <Devices />
+    </Provider>
+  );
+}
 
 describe('Devices refresh', () => {
   const address = '192.168.23.24:9002';
@@ -76,12 +94,13 @@ describe('Devices refresh', () => {
       configurable: true,
       value: { reloadDevices: state.reloadNibus },
     });
+    state.query.mockResolvedValue({ data: { manual: [], discovered: [] } });
     state.discover.mockReturnValue({ unwrap: () => Promise.resolve() });
     state.refetch.mockReturnValue({ unwrap: () => Promise.resolve() });
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
   });
 
   afterEach(() => {
@@ -100,7 +119,7 @@ describe('Devices refresh', () => {
   ])('identifies the current host as master even without devices (remote %s)', (remote, label) => {
     state.remote = remote;
     state.masterAddress.mockReturnValue('local');
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
     expect(container.querySelector('#novastar-master')?.textContent).toBe(
       `Мастер NovaStar ${label}`,
     );
@@ -122,13 +141,13 @@ describe('Devices refresh', () => {
       { path: '/dev/tty.usbserial-0001' },
     ]);
     state.masterAddress.mockReturnValue(address);
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
     const rows = [...container.querySelectorAll<HTMLElement>('[data-id], #novastar-master')];
     expect(rows.map(row => row.dataset.id ?? row.textContent)).toEqual([
       'relay',
       '192.168.0.12/COM3',
       '/dev/tty.usbserial-0001',
-      'Мастер NovaStar 192.168.23.24',
+      'Через GMIB 192.168.23.24',
       'taurus:123',
       '192.168.0.11:5200',
     ]);
@@ -136,14 +155,14 @@ describe('Devices refresh', () => {
     const tooltip = (row: HTMLElement) =>
       row.querySelector('svg:last-child')?.getAttribute('aria-label');
     for (const row of rows.slice(0, 3)) {
-      expect(tooltip(row)).not.toContain('Мастер NovaStar');
+      expect(tooltip(row)).not.toContain('Через GMIB');
     }
     for (const row of rows.slice(4)) {
-      expect(tooltip(row)).toContain('Мастер NovaStar 192.168.23.24');
+      expect(tooltip(row)).toContain('Через GMIB 192.168.23.24');
       expect(row.closest('[role="group"]')?.getAttribute('aria-labelledby')).toBe(rows[3].id);
     }
     state.masterAddress.mockReturnValue(undefined);
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
     expect(container.querySelector('#novastar-master')).toBeNull();
     expect(container.querySelectorAll('[data-id]')).toHaveLength(5);
     expect(container.querySelector('[role="group"]')).toBeNull();
@@ -152,11 +171,11 @@ describe('Devices refresh', () => {
   it('offers sign-in even without devices and opens only the selected master on click', async () => {
     state.remote = false;
     state.masterIssue.mockReturnValue({ kind: 'auth', address });
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
     expect(
       container.querySelector('[aria-controls="devices"]')?.getAttribute('aria-expanded'),
     ).toBe('true');
-    expect(container.textContent).toContain('Мастер NovaStar 192.168.23.24');
+    expect(container.textContent).toContain('Через GMIB 192.168.23.24');
     expect(container.textContent).not.toContain(':9002');
     expect(state.openMaster).not.toHaveBeenCalled();
     await signIn();
@@ -165,16 +184,16 @@ describe('Devices refresh', () => {
 
     state.masterAddress.mockReturnValue(address);
     state.masterIssue.mockReturnValue(undefined);
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
     expect(login()).toBeUndefined();
-    expect(container.textContent).toContain('Мастер NovaStar 192.168.23.24');
+    expect(container.textContent).toContain('Через GMIB 192.168.23.24');
   });
 
   it('keeps a custom port visible and handles a change of master before sign-in', async () => {
     state.remote = false;
     state.masterIssue.mockReturnValue({ kind: 'auth', address: '192.168.23.24:9102' });
     state.openMaster.mockResolvedValueOnce(false);
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
     expect(container.textContent).toContain('192.168.23.24:9102');
     await signIn();
     expect(state.openMaster).toHaveBeenCalledExactlyOnceWith('192.168.23.24:9102');
@@ -185,14 +204,14 @@ describe('Devices refresh', () => {
 
   it('directs a remote user to sign in on the remote computer without a local action', () => {
     state.masterIssue.mockReturnValue({ kind: 'auth', address });
-    act(() => root.render(<Devices />));
+    act(() => root.render(<TestDevices />));
     expect(container.textContent).toContain('На удалённом компьютере');
     expect(container.textContent).toContain('192.168.23.24');
     expect(login()).toBeUndefined();
     expect(state.openMaster).not.toHaveBeenCalled();
   });
 
-  it('distinguishes network devices, serial ports and downstream NiBUS devices', () => {
+  it('distinguishes network devices, serial ports and downstream NiBUS devices', async () => {
     const charon = {
       id: 'gateway',
       mib: 'charon',
@@ -211,7 +230,10 @@ describe('Devices refresh', () => {
       { path: '192.168.0.12/COM3', isSerial: true },
       { path: '/dev/tty.usbserial-0001' },
     ]);
-    act(() => root.render(<Devices />));
+    await act(async () => {
+      root.render(<TestDevices />);
+      await Promise.resolve();
+    });
     const icon = (id: string) => container.querySelector(`[data-id="${id}"] svg:last-child`);
     for (const id of ['gateway', 'relay', 'taurus:123', '192.168.0.11:5200']) {
       expect(icon(id)?.getAttribute('data-testid')).toBe('LanOutlinedIcon');
@@ -268,16 +290,21 @@ describe('Devices refresh', () => {
     const masterIssue = { kind: 'unavailable', address };
     state.remote = false;
     state.masterIssue.mockReturnValue(masterIssue);
-    act(() => root.render(<Devices />));
-    expect(container.textContent).toContain('Мастер NovaStar 192.168.23.24');
-    expect(container.textContent).toContain('Недоступен');
+    act(() => root.render(<TestDevices />));
+    expect(container.textContent).toContain('Через GMIB 192.168.23.24');
+    expect(container.textContent).not.toMatch(/недоступен/i);
+    expect(
+      container.querySelector(
+        '[aria-label="Не удалось получить список устройств NovaStar от GMIB"]',
+      ),
+    ).not.toBeNull();
     expect(login()).toBeUndefined();
     expect(state.enqueueSnackbar).not.toHaveBeenCalled();
     state.discover.mockReturnValue({ unwrap: vi.fn().mockRejectedValue({ status: 503 }) });
     state.refetch.mockReturnValue({ unwrap: () => Promise.resolve({ masterIssue }) });
     await refresh(container);
     expect(state.enqueueSnackbar).toHaveBeenCalledExactlyOnceWith(
-      'Мастер NovaStar 192.168.23.24 недоступен',
+      'Не удалось получить список устройств NovaStar от GMIB 192.168.23.24',
       { variant: 'error' },
     );
   });
@@ -329,6 +356,21 @@ describe('Devices manual Charon list', () => {
   const ip = '192.168.23.14';
   const found = { address: ip, remember: false, status: 'relay', owner: '192.168.23.11' };
   const entries = { discovered: [found], manual: [] };
+  const gateway = {
+    id: 'relay',
+    mib: 'charon',
+    path: `Charon ${ip}:9761 [GMIB]`,
+    connected: true,
+    address: '::F3:06',
+  };
+  const taurus = { path: 'taurus:123', taurus: { address: '192.168.0.10', port: 16606 } };
+  const rows = () =>
+    [...container.querySelectorAll<HTMLElement>('[data-id], h4')].map(
+      row => row.dataset.id ?? row.textContent,
+    );
+  const groupOf = (id: string) =>
+    container.querySelector(`[data-id="${id}"]`)?.closest('[role="group"]');
+  const settle = () => act(() => vi.advanceTimersByTimeAsync(100));
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const button = (text: string) =>
@@ -349,22 +391,15 @@ describe('Devices manual Charon list', () => {
     act(() => root.unmount());
     container.remove();
     vi.useRealTimers();
+    state.tab = 'devices';
+    state.devices.mockReset();
+    state.novastars.mockReset();
+    state.masterAddress.mockReset();
+    state.masterIssue.mockReset();
+    state.remote = true;
   });
   function render() {
-    const store = configureStore({
-      reducer: {
-        [charonApi.reducerPath]: charonApi.reducer,
-        config: () => ({ version: state.version }),
-      },
-      middleware: getDefault => getDefault().concat(charonApi.middleware),
-    });
-    act(() =>
-      root.render(
-        <Provider store={store}>
-          <Devices />
-        </Provider>,
-      ),
-    );
+    act(() => root.render(<TestDevices />));
   }
   async function click(target: HTMLElement) {
     await act(async () => {
@@ -386,9 +421,123 @@ describe('Devices manual Charon list', () => {
 
   it('hides the action on older hosts and sends no requests', () => {
     state.version = '5.8.0';
+    state.devices.mockReturnValue([gateway]);
     render();
     expect(trigger()).toBeNull();
     expect(state.query).not.toHaveBeenCalled();
+    expect(rows()).toEqual(['relay']);
+  });
+
+  it('groups a relayed gateway and its children with Taurus, keeping direct devices above', async () => {
+    state.remote = false;
+    state.version = '5.8.2';
+    state.masterAddress.mockReturnValue(found.owner + ':9002');
+    state.novastars.mockReturnValue([taurus, { path: 'COM4', isSerial: true }]);
+    state.devices.mockReturnValue([
+      gateway,
+      { ...gateway, id: 'child', mib: 'display', parent: gateway },
+      { ...gateway, id: 'direct', path: 'Charon 192.168.23.15:9761' },
+    ]);
+    render();
+    await settle();
+    expect(rows()).toEqual([
+      'direct',
+      'COM4',
+      'Через GMIB 192.168.23.11',
+      'relay',
+      'child',
+      taurus.path,
+    ]);
+    expect(groupOf('relay')).toBe(groupOf(taurus.path));
+    expect(groupOf('child')).toBe(groupOf('relay'));
+    expect(groupOf('relay')?.textContent).toContain('Charon' + ip);
+    expect(groupOf('direct')).toBeNull();
+    expect(groupOf('COM4')).toBeNull();
+    expect(
+      container.querySelector('[data-id="relay"] svg:last-child')?.getAttribute('aria-label'),
+    ).toContain('Через GMIB ' + found.owner);
+    expect(state.query).toHaveBeenCalledOnce();
+  });
+
+  it('uses the owner of each gateway, follows a change and ignores unverified BUSY hints', async () => {
+    state.masterAddress.mockReturnValue('192.168.23.24:9002');
+    state.novastars.mockReturnValue([taurus]);
+    const second = { ...found, address: '192.168.23.15', owner: '192.168.23.24' };
+    state.query.mockResolvedValue({ data: { manual: [found], discovered: [second] } });
+    state.devices.mockReturnValue([
+      gateway,
+      { ...gateway, id: 'second', path: `Charon ${second.address}:9761 [GMIB]` },
+    ]);
+    render();
+    await settle();
+    expect(rows()).toEqual([
+      'Через GMIB 192.168.23.24',
+      'second',
+      taurus.path,
+      'Через GMIB 192.168.23.11',
+      'relay',
+    ]);
+    expect(groupOf('relay')?.getAttribute('aria-labelledby')).not.toBe(
+      groupOf('second')?.getAttribute('aria-labelledby'),
+    );
+    state.query.mockResolvedValue({
+      data: { manual: [{ ...found, owner: second.owner }], discovered: [second] },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+    expect(rows()).toEqual(['Через GMIB 192.168.23.24', 'relay', 'second', taurus.path]);
+    state.query.mockResolvedValue({
+      data: { manual: [{ ...found, status: 'busy' }], discovered: [second] },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+    expect(groupOf('relay')).toBeNull();
+    expect(groupOf('second')).toBe(groupOf(taurus.path));
+  });
+
+  it('keeps Charon visible without NovaStar and scopes sign-in to the full NovaStar endpoint', async () => {
+    state.remote = false;
+    state.devices.mockReturnValue([gateway]);
+    render();
+    await settle();
+    expect(rows()).toEqual(['Через GMIB 192.168.23.11', 'relay']);
+    expect(button('Войти')).toBeUndefined();
+    const address = found.owner + ':9102';
+    state.masterIssue.mockReturnValue({ kind: 'auth', address });
+    render();
+    await settle();
+    expect(rows()).toEqual(['Через GMIB ' + address, 'relay']);
+    expect(container.textContent).not.toContain('NovaStar');
+    expect(container.querySelector('[data-id="relay"]')?.getAttribute('aria-disabled')).not.toBe(
+      'true',
+    );
+    await click(button('Войти'));
+    expect(state.openMaster).toHaveBeenCalledExactlyOnceWith(address);
+  });
+
+  it('only looks up owners while the list is expanded and a relay is present', async () => {
+    state.tab = 'screens';
+    state.devices.mockReturnValue([gateway]);
+    render();
+    await settle();
+    expect(state.query).not.toHaveBeenCalled();
+    state.tab = 'devices';
+    render();
+    await settle();
+    expect(rows()).toEqual(['Через GMIB 192.168.23.11', 'relay']);
+    state.devices.mockReturnValue([{ ...gateway, path: `Charon ${ip}:9761` }]);
+    render();
+    await act(() => vi.advanceTimersByTimeAsync(9000));
+    expect(rows()).toEqual(['relay']);
+    expect(state.query).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the gateway visible and stops polling if the owner endpoint is missing', async () => {
+    state.devices.mockReturnValue([gateway]);
+    state.query.mockResolvedValue({ error: { status: 404 } });
+    render();
+    await settle();
+    await act(() => vi.advanceTimersByTimeAsync(9000));
+    expect(rows()).toEqual(['relay']);
+    expect(state.query).toHaveBeenCalledOnce();
   });
 
   it('shows connection help on demand and dismisses it without submitting or losing edits', async () => {
