@@ -1,4 +1,7 @@
+import { isIPv4 } from 'node:net';
 import os, { type NetworkInterfaceInfo } from 'node:os';
+
+import type { RemoteService } from './bonjour';
 
 type NetworkInterfaces = NodeJS.Dict<NetworkInterfaceInfo[]>;
 
@@ -7,7 +10,14 @@ type AddressRecord = {
   data: unknown;
 };
 
-const isIPv4 = (info: NetworkInterfaceInfo): boolean => info.family === 'IPv4' && !info.internal;
+// Across subnets the packet sender can be an mDNS reflector. Prefer the
+// sending interface only if it belongs to the advertised host.
+export function getServiceHosts({ addresses, referer }: RemoteService): string[] {
+  const advertised = new Set(addresses.filter(isIPv4));
+  if (!advertised.size) return [referer.address];
+  if (advertised.delete(referer.address)) return [referer.address, ...advertised];
+  return [...advertised];
+}
 
 export const selectMdnsInterfaces = (
   interfaces: NetworkInterfaces = os.networkInterfaces(),
@@ -16,7 +26,7 @@ export const selectMdnsInterfaces = (
     new Set(
       Object.values(interfaces)
         .flatMap(entries => entries ?? [])
-        .filter(isIPv4)
+        .filter(info => info.family === 'IPv4' && !info.internal)
         .map(info => info.address),
     ),
   );

@@ -35,12 +35,15 @@ type Discovery = Parameters<CharonMaster['start']>[2];
 // Mimic DNS-SD publication/goodbye, keeping the real MasterBrowser decisions,
 // NiBUS servers and TCP streams. No packets leave the test machine.
 function network() {
-  const ads = new Map<string, ServiceOptions & { referer: { address: string } }>();
+  const ads = new Map<
+    string,
+    ServiceOptions & { referer: { address: string }; addresses: string[] }
+  >();
   const browsers = new Set<EventEmitter>();
   const notify = (event: string) => {
     queueMicrotask(() => browsers.forEach(browser => browser.emit(event)));
   };
-  const host = (address: string) =>
+  const host = (address: string, addresses: string[] = []) =>
     ({
       find() {
         const browser = Object.assign(new EventEmitter(), {
@@ -52,7 +55,7 @@ function network() {
         return browser;
       },
       publish(options: ServiceOptions) {
-        ads.set(options.name, { ...options, referer: { address } });
+        ads.set(options.name, { ...options, referer: { address }, addresses });
         notify('up');
         return {
           stop() {
@@ -95,6 +98,64 @@ it('only subscribes to supported GMIB hosts and never to the gateway TCP port', 
     await Promise.resolve();
   }
   master.stop();
+});
+
+it('tries the advertised GMIB addresses behind an mDNS reflector and keeps the working one', async () => {
+  vi.useFakeTimers();
+  const connect = vi.spyOn(Socket.prototype, 'connect').mockReturnThis();
+  const { host } = network();
+  const master = new CharonMaster();
+  const service = stub();
+  master.start(service, identity, host('192.0.2.43'));
+  master.sync([gateway]);
+  const addresses = ['fe80::1', '192.0.2.14', '192.0.2.100', '192.0.2.100', '192.0.2.24'];
+  const peer = host('192.0.2.81', addresses);
+  const ad = {
+    name: 'other',
+    type: 'gmib-charon',
+    port: 9001,
+    txt: {
+      gateway: '192.0.2.14',
+      role: 'master',
+      identifier: 'other',
+      rank: '0.3',
+      version: '5.8.2',
+    },
+  };
+  peer.publish(ad);
+  await Promise.resolve();
+  expect(connect.mock.calls.map(args => args.slice(0, 2))).toEqual([[9001, '192.0.2.100']]);
+  // The first network is unreachable. The second serves the physical Charon port.
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(connect.mock.calls.map(args => args.slice(0, 2))).toEqual([
+    [9001, '192.0.2.100'],
+    [9001, '192.0.2.24'],
+  ]);
+  const socket = connect.mock.instances[1];
+  service.server.broadcast = vi.fn().mockResolvedValue(undefined);
+  socket.emit('ports', [
+    {
+      portInfo: { path: direct, category: 'charon' },
+      description: { category: 'charon', mib: 'charon' },
+    },
+  ]);
+  expect(master.list().discovered).toEqual([
+    { address: '192.0.2.14', remember: false, status: 'relay', owner: '192.0.2.24' },
+  ]);
+  const client = new Socket();
+  service.server.ports[relay].addConnection(client);
+  expect(connect.mock.calls[2].slice(0, 2)).toEqual([9001, '192.0.2.24']);
+  addresses.reverse();
+  peer.publish(ad);
+  await Promise.resolve();
+  expect(connect).toHaveBeenCalledTimes(3);
+  expect(service.syncCharonGateways).toHaveBeenLastCalledWith([]);
+  socket.emit('close');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(connect.mock.calls[3].slice(0, 2)).toEqual([9001, '192.0.2.24']);
+  master.stop();
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(connect).toHaveBeenCalledTimes(4);
 });
 
 it('elects a single owner without NovaStar and prefers its master only for gateways that it sees', async () => {
@@ -304,7 +365,7 @@ it('shares a single Charon socket across three NiBUS servers and hands it off af
       node.master.start(
         node.service,
         { ...identity, identifier: node.host },
-        discovery.host(node.host),
+        discovery.host('192.0.2.81', [node.host]),
       );
       // One client cannot see gateway advertisements directly.
       node.master.sync(node === c ? [] : [gateway]);

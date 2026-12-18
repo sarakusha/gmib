@@ -91,14 +91,19 @@ export class CharonRelay {
   private socket?: IPCClient;
   private retry?: NodeJS.Timeout;
   private timeout?: NodeJS.Timeout;
+  private index = 0;
 
   constructor(
     private readonly server: Server,
-    readonly target: NibusTarget,
+    private readonly targets: readonly NibusTarget[],
     private gateways: ReadonlySet<string>,
     private readonly changed: (address: string, available: boolean) => void,
   ) {
     this.open();
+  }
+
+  get target(): NibusTarget {
+    return this.targets[this.index];
   }
 
   addresses(): IterableIterator<string> {
@@ -128,8 +133,10 @@ export class CharonRelay {
     const watch = () => {
       if (this.socket !== socket) return;
       clearTimeout(this.timeout);
-      if (!ready || !socket.isOnline)
-        this.timeout = setTimeout(() => socket.destroy(), 10000).unref();
+      if (!ready || !socket.isOnline) {
+        const timeout = !ready && this.targets.length > 1 ? 2500 : 10000;
+        this.timeout = setTimeout(() => socket.destroy(), timeout).unref();
+      }
     };
     watch();
     client.on('online', watch);
@@ -160,11 +167,14 @@ export class CharonRelay {
         this.remove(address);
       }
     });
-    socket.once('error', error => debug(`Master NiBUS: ${error.message}`));
+    socket.once('error', error => debug('Master NiBUS %s: %s', this.target.host, error.message));
     socket.once('close', () => {
       if (this.socket !== socket) return;
       this.close();
-      this.retry = setTimeout(() => this.open(), retryMs).unref();
+      // Retry a known working interface first. If it cannot supply a port
+      // list, try the remaining addresses before waiting for another round.
+      if (!ready) this.index = (this.index + 1) % this.targets.length;
+      this.retry = setTimeout(() => this.open(), ready || !this.index ? retryMs : 0).unref();
     });
   }
 

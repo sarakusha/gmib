@@ -9,6 +9,7 @@ import type { RequestHandler } from 'http-proxy-middleware';
 
 import master, { isLocalhost } from './MasterBrowser';
 import bonjour, { type RemoteService } from './bonjour';
+import { getServiceHosts } from './bonjourInterface';
 import config, { port as currentPort } from './config';
 import localConfig from './localConfig';
 import { hasLocalNovastarTransport } from './localNovastarTransport';
@@ -162,14 +163,7 @@ const getLocalPeer = (): MasterElectionPeer => ({
   version,
 });
 
-// An mDNS reflector sends the packet from its own address. The A records
-// belong to the GMIB host named by SRV. Prefer the sender only on a direct link.
-const getMasterHost = ({ addresses, referer }: RemoteService): string => {
-  const advertised = addresses.filter(isIPv4);
-  return advertised.includes(referer.address)
-    ? referer.address
-    : (advertised[0] ?? referer.address);
-};
+const getMasterHost = (remote: RemoteService): string => getServiceHosts(remote)[0];
 
 const isLocalService = (remote: RemoteService): boolean =>
   remote.txt.identifier === identifier || isLocalhost(getMasterHost(remote));

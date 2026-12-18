@@ -7,6 +7,7 @@ import { supportsFeature } from '/@common/capabilities';
 import { type CharonEntry, type CharonList, isCharonAddress } from '/@common/charon';
 import type bonjour from './bonjour';
 import type { RemoteService } from './bonjour';
+import { getServiceHosts } from './bonjourInterface';
 import { prepareCharon } from './charonGreeting';
 import { charonPath, CharonRelay, type NibusTarget } from './charonRelay';
 import {
@@ -18,14 +19,14 @@ import {
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:charon`);
 const serviceType = 'gmib-charon';
 type Discovery = Pick<typeof bonjour, 'find' | 'publish'>;
-type Candidate = MasterElectionPeer & { target?: NibusTarget; provisional: boolean };
+type Candidate = MasterElectionPeer & { targets?: NibusTarget[]; provisional: boolean };
 type Advertisement = {
   record: ReturnType<Discovery['publish']>;
   provisional: boolean;
   owner?: string;
 };
 type Identity = { identifier: string; version: string; rank: number };
-type Subscription = { target: NibusTarget; addresses: Set<string> };
+type Subscription = { targets: NibusTarget[]; addresses: Set<string> };
 type Busy = { target?: NibusTarget; timer?: NodeJS.Timeout; verified?: boolean };
 
 export function localAddresses(): Set<string> {
@@ -44,9 +45,10 @@ function ownerTarget(host: string, gateway: string): NibusTarget | undefined {
 // A candidate redirected by BUSY tells its followers where the physical port lives.
 function candidates(remotes: RemoteService[], local: string) {
   const best = new Map<string, Candidate>();
-  for (const { txt, port, referer } of remotes) {
+  const own = localAddresses();
+  for (const remote of remotes) {
+    const { txt, port } = remote;
     const peer = { ...parseMasterElectionPeer(txt), provisional: txt.provisional === '1' };
-    const host = referer.address;
     const address = txt.gateway;
     if (
       !isCharonAddress(address) ||
@@ -56,15 +58,22 @@ function candidates(remotes: RemoteService[], local: string) {
       !peer.version ||
       !supportsFeature('charonMaster', peer.version, true) ||
       !Number.isFinite(peer.rank) ||
-      !isCharonAddress(host) ||
       !Number.isInteger(port) ||
       port <= 0 ||
       port > 65535 ||
       port === 9761
     )
       continue;
-    const target = txt.owner ? ownerTarget(txt.owner, address) : { host, port };
-    if (target && preferred(peer, best.get(address))) best.set(address, { ...peer, target });
+    if (!preferred(peer, best.get(address))) continue;
+    if (txt.owner) {
+      const target = ownerTarget(txt.owner, address);
+      if (target) best.set(address, { ...peer, targets: [target] });
+      continue;
+    }
+    const targets = getServiceHosts(remote)
+      .filter(host => isCharonAddress(host) && host !== address && !own.has(host))
+      .map(host => ({ host, port }));
+    if (targets.length) best.set(address, { ...peer, targets });
   }
   return best;
 }
@@ -336,10 +345,15 @@ export class CharonMaster {
 
     const subscriptions = new Map<string, Subscription>();
     for (const [address, owner] of best) {
-      const target = owner.target ?? this.busy.get(address)?.target;
-      if (target) {
-        const key = `${target.host}:${target.port}`;
-        const subscription = subscriptions.get(key) ?? { target, addresses: new Set<string>() };
+      const busy = this.busy.get(address)?.target;
+      const targets = owner.targets ?? (busy && [busy]);
+      if (targets) {
+        // A records may arrive in a different order on every refresh.
+        const key = targets
+          .map(({ host, port }) => `${host}:${port}`)
+          .sort()
+          .join(',');
+        const subscription = subscriptions.get(key) ?? { targets, addresses: new Set<string>() };
         subscription.addresses.add(address);
         subscriptions.set(key, subscription);
       } else if (eligible(address) && !this.direct.has(address) && !this.pending.has(address)) {
@@ -365,11 +379,14 @@ export class CharonMaster {
         relay.close();
       }
     }
-    for (const [key, { target, addresses }] of subscriptions) {
+    for (const [key, { targets, addresses }] of subscriptions) {
       const relay = this.relays.get(key);
       if (relay) relay.publish();
       else
-        this.relays.set(key, new CharonRelay(service.server, target, addresses, this.relayChanged));
+        this.relays.set(
+          key,
+          new CharonRelay(service.server, targets, addresses, this.relayChanged),
+        );
     }
   };
 
