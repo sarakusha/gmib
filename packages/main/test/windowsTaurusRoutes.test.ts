@@ -24,6 +24,8 @@ type ScenarioResult = {
 
 const id = 'USB\\VID_2207&PID_0013\\26707A000004040';
 const powershell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+const powerShellTimeout = 15_000;
+
 function runPowerShellScenarios(): boolean {
   // The Windows job exercises the same PowerShell executable as GMIB.
   if (process.platform === 'win32') return true;
@@ -70,6 +72,8 @@ describe('Taurus route commands', () => {
 
 describe.skipIf(!runPowerShellScenarios())(
   'actual PowerShell remediation with mocked Windows providers',
+  // A cold PowerShell start on Windows CI can exceed the default five seconds.
+  { timeout: powerShellTimeout },
   () => {
     const scenario = (name: string, generated?: string) => {
       const folder =
@@ -92,7 +96,7 @@ describe.skipIf(!runPowerShellScenarios())(
           args.push('-AutomaticScript', scriptPath);
         }
         return JSON.parse(
-          execFileSync(powershell, args, { encoding: 'utf8', timeout: 15_000 }),
+          execFileSync(powershell, args, { encoding: 'utf8', timeout: powerShellTimeout }),
         ) as ScenarioResult;
       } finally {
         if (folder) rmSync(folder, { recursive: true, force: true });
