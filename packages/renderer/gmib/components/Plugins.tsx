@@ -53,6 +53,12 @@ const permissionLabels: Record<PluginPermission, string> = {
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+// Both slots contain block-level stacks, chips and alerts.
+const pluginTextSlots = {
+  primary: { component: 'div' },
+  secondary: { component: 'div' },
+} as const;
+
 const PluginDescription: React.FC<{
   manifest: PluginCatalogEntry['manifest'];
   extra?: React.ReactNode;
@@ -351,6 +357,7 @@ const Plugins: React.FC = () => {
                       sx={{ pr: 19, py: 2 }}
                     >
                       <ListItemText
+                        slotProps={pluginTextSlots}
                         primary={
                           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                             <Typography sx={{ fontWeight: 500 }}>{manifest.name}</Typography>
@@ -454,6 +461,7 @@ const Plugins: React.FC = () => {
                     sx={{ pr: 43, py: 2 }}
                   >
                     <ListItemText
+                      slotProps={pluginTextSlots}
                       primary={
                         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                           <Typography sx={{ fontWeight: 500 }}>{manifest.name}</Typography>

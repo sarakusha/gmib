@@ -106,6 +106,7 @@ describe('remote plugins', () => {
   it('uses the actual session version and labels the target host', async () => {
     const view = await mount();
     expect(state.list).toHaveBeenCalledOnce();
+    expect(view.container.querySelector('p div')).toBeNull();
     expect(view.container.textContent).toContain('192.0.2.10:9002');
     expect(button(view.container, 'Пульт').disabled).toBe(true);
     expect(view.container.textContent).toContain('только на компьютере с этим плагином');
