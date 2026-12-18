@@ -83,6 +83,7 @@ wss.on('connection', (ws: AliveWebSocket, req) => {
 });
 
 const events = [
+  'novastarSourceChanged',
   'add',
   'change',
   'illuminance',

@@ -89,6 +89,8 @@ const gmibApi = {
     nibus.setLogLevel(logLevel);
   },
   identify,
+  openNovastarMaster: (address: string): Promise<boolean> =>
+    ipcRenderer.invoke('openNovastarMaster', address),
   initializeNovastar: (): Promise<boolean> =>
     gmibParams.then(params => Boolean(Reflect.get(params, import.meta.env.VITE_ANNOUNCE_NOVASTAR))),
   getLicenseState: (): Promise<LicenseRuntimeState | undefined> =>

@@ -25,12 +25,11 @@ import './hid';
 import kioskMode from './kioskMode';
 import {
   activateMainWindow,
-  createAppWindow,
   createMainWindow,
+  openGmibLink,
   persistLocalWindowState,
 } from './mainWindow';
-import { createGmibLinkOpener, installGmibProtocol } from './gmibProtocol';
-import { findManagedWindow, getAllGmibParams } from './windowStore';
+import { installGmibProtocol } from './gmibProtocol';
 import { installWindowOpenHandler, toggleOutputWindowsVisibility } from './openHandler';
 import outputVisibilityAccelerator from './outputVisibilityAccelerator';
 import { startScheduler } from './scheduler';
@@ -66,17 +65,7 @@ const gmibProtocol = installGmibProtocol(app, {
   kiosk: kioskMode,
   activate: activateMainWindow,
   onError: message => debug(message),
-  open: createGmibLinkOpener({
-    localPort: +(process.env['NIBUS_PORT'] ?? 9001),
-    activateLocal: activateMainWindow,
-    find: ({ host, port }) => {
-      const existing = getAllGmibParams().find(
-        params => params.host.toLowerCase() === host && params.nibusPort === port,
-      );
-      return existing ? findManagedWindow(existing.id) : undefined;
-    },
-    create: ({ host, port }) => createAppWindow(port, host),
-  }),
+  open: openGmibLink,
 });
 
 /**

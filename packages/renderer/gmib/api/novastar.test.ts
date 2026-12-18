@@ -4,12 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const transport = vi.hoisted(() => ({
   baseQuery: vi.fn(),
   open: undefined as (() => void) | undefined,
+  message: undefined as ((event: MessageEvent<string>) => void) | undefined,
 }));
 
 vi.mock('../../common/authBaseQuery', () => ({ default: transport.baseQuery }));
 vi.mock('./novastarConnection', () => ({
   connectNovastarEvents: vi.fn((_url, options: { onOpen: () => void }) => {
     transport.open = options.onOpen;
+    transport.message = options.onMessage;
     return vi.fn();
   }),
 }));
@@ -59,6 +61,74 @@ afterEach(() => {
   window.dispatchEvent(new Event('pagehide'));
   vi.clearAllMocks();
   window.history.replaceState({}, '', '/');
+});
+
+describe('NovaStar local USB and network master', () => {
+  const local = { path: '/COM4', isSerial: true, connected: true };
+  const remote = { path: 'taurus:123', taurus: { address: '192.168.0.10' } };
+  const partial = (status = 'auth') => ({
+    data: [local],
+    meta: {
+      response: new Response(null, {
+        headers: {
+          'x-from': '192.168.23.24:9002',
+          'x-novastar-status': status,
+        },
+      }),
+    },
+  });
+
+  it.each([
+    ['', undefined, true],
+    ['?host=rk&version=5.8.1', undefined, false],
+    ['?host=rk&version=5.8.2', undefined, true],
+    ['?host=rk&version=5.9.0', undefined, true],
+    ['?host=rk&version=5.8.2', '5.8.1', false],
+    ['?host=rk', undefined, true],
+  ] as const)(
+    'keeps USB usable and gates the master sign-in hint (%s, %s)',
+    async (search, version, supported) => {
+      const { api, store } = await load(true, search, version);
+      transport.baseQuery.mockResolvedValueOnce(partial());
+      const list = await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+      expect(list.ids).toEqual(['/COM4']);
+      expect(list.masterIssue).toEqual(
+        supported ? { kind: 'auth', address: '192.168.23.24:9002' } : undefined,
+      );
+      expect(transport.baseQuery).toHaveBeenCalledOnce();
+      store.dispatch(api.util.resetApiState());
+    },
+  );
+
+  it('updates network devices after login without losing USB or adding a subscription', async () => {
+    const { api, store, requests } = await load();
+    transport.baseQuery
+      .mockResolvedValueOnce(partial())
+      .mockResolvedValueOnce({ data: [local, remote] });
+    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+    transport.message?.(
+      new MessageEvent('message', {
+        data: JSON.stringify({ event: 'novastarSourceChanged', data: [] }),
+      }),
+    );
+    const snapshot = () => api.endpoints.getNovastars.select()(store.getState()).data;
+    await vi.waitFor(() => expect(snapshot()?.ids).toEqual(['/COM4', 'taurus:123']));
+    expect(snapshot()?.masterIssue).toBeUndefined();
+    expect(requests).toEqual([true, false]);
+    store.dispatch(api.util.resetApiState());
+  });
+
+  it('retains the real HTTP error for a direct denial or missing route', async () => {
+    const { api, store } = await load(true, '?host=rk');
+    for (const status of [401, 404]) {
+      const error = { status, data: { identifier: 'rk' } };
+      transport.baseQuery.mockResolvedValueOnce({ error });
+      await expect(store.dispatch(api.endpoints.getNovastars.initiate()).unwrap()).rejects.toEqual(
+        error,
+      );
+    }
+    store.dispatch(api.util.resetApiState());
+  });
 });
 
 describe('NovaStar event snapshot recovery', () => {

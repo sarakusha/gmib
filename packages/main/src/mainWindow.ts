@@ -14,7 +14,13 @@ import { shouldShowLocalWindow } from './mainWindowVisibility';
 import type { CloseEvent, ManagedWindow } from './managedWindow';
 import relaunch, { needRestart } from './relaunch';
 import { createTabbedWindow, getTabbedWindowItems } from './tabbedWindow';
-import store, { getAllScreenParams, registerGmib } from './windowStore';
+import { createGmibLinkOpener } from './gmibProtocol';
+import store, {
+  findManagedWindow,
+  getAllGmibParams,
+  getAllScreenParams,
+  registerGmib,
+} from './windowStore';
 
 import Deferred from '/@common/Deferred';
 import { isGmib, isPlayer } from '/@common/WindowParams';
@@ -183,6 +189,18 @@ export const activateMainWindow = (): ManagedWindow => {
   browserWindow.focus();
   return browserWindow;
 };
+
+export const openGmibLink = createGmibLinkOpener({
+  localPort: localHttpPort - 1,
+  activateLocal: activateMainWindow,
+  find: ({ host, port }) => {
+    const existing = getAllGmibParams().find(
+      params => params.host.toLowerCase() === host && params.nibusPort === port,
+    );
+    return existing ? findManagedWindow(existing.id) : undefined;
+  },
+  create: ({ host, port }) => createAppWindow(port, host),
+});
 
 export const getMainWindow = (): ManagedWindow | null => mainWindow;
 

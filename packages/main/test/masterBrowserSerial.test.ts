@@ -14,8 +14,12 @@ vi.mock('net', async importOriginal => ({
   ...(await importOriginal<typeof Net>()),
   connect: vi.fn(),
 }));
-vi.mock('../src/screen', () => ({}));
-vi.mock('../src/licenseState', () => ({}));
+vi.mock('@novastar/net', async importOriginal => ({
+  ...(await importOriginal<typeof import('@novastar/net')>()),
+  findNetDevices: async () => [],
+}));
+vi.mock('../src/screen', () => ({ getScreens: async () => [] }));
+vi.mock('../src/licenseState', () => ({ hasLicenseCapability: () => false }));
 vi.mock('../src/localConfig', () => ({ default: { get: () => 'local' } }));
 
 const topology = readFileSync(new URL('./fixtures/novastar-test.scr', import.meta.url));
@@ -24,13 +28,13 @@ const attach = () => master.createSerialConnection('COM4', 9001, 'localhost');
 
 // NiBUS keeps the bridge open even when the sender is off. Exercise the real
 // NovaStar encoder, response decoder and timeout with a sender that has no DVI.
-async function bridge(initialPower = false) {
+async function bridge(initialPower = false, host = 'localhost', path = 'COM4') {
   let powered = initialPower;
   const requests: number[] = [];
   const socket = new Duplex({
     read() {},
     write(chunk: Buffer, _, done) {
-      if (chunk.toString() !== 'COM4') {
+      if (chunk.toString() !== path) {
         const request = new Packet(chunk);
         requests.push(request.address);
         if (powered && request.destination === 0) {
@@ -52,7 +56,7 @@ async function bridge(initialPower = false) {
     },
   });
   vi.mocked(connect).mockReturnValueOnce(socket as Socket);
-  const ready = attach();
+  const ready = master.createSerialConnection(path, 9001, host);
   socket.emit('connect');
   await ready;
   return {
@@ -76,10 +80,10 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await master.close();
   master.removeAllListeners();
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
 it('waits for power, loses it and recovers again without reconnecting the USB bridge', async () => {
@@ -129,6 +133,54 @@ it('retries immediately on manual search, even with network discovery disabled',
   expect(port.requests).toHaveLength(3);
   await master.discover();
   expect(port.requests).toHaveLength(3);
+});
+
+it('probes and reads only local USB while the master can still list legacy forwards', async () => {
+  const local = await bridge(true);
+  const forwarded = await bridge(true, '192.0.2.2');
+  await Promise.all([master.discoverSerial(), master.discoverSerial()]);
+  expect(local.requests).toHaveLength(1);
+  expect(forwarded.requests).toEqual([]);
+  await master.discover();
+  expect(forwarded.requests).toHaveLength(1);
+  expect(await master.getLocalSerials()).toMatchObject([{ path: id, isSerial: true }]);
+  expect(forwarded.requests).toHaveLength(1);
+  expect(await master.getAll()).toMatchObject([
+    { path: id, isSerial: true },
+    { path: '192.0.2.2/COM4', isSerial: true },
+  ]);
+});
+
+it('keeps active and unpowered local bridges when yielding the network master role', async () => {
+  vi.spyOn(master, 'openBroadcastDetector').mockImplementation(() => {});
+  master.open();
+  await master.discover();
+  const local = await bridge(true);
+  const pending = await bridge(false, 'localhost', '/dev/ttyUSB0');
+  const forwarded = await bridge(true, '192.0.2.2');
+  await vi.advanceTimersByTimeAsync(2000);
+  const configurationId = add.mock.calls[0][0].configurationId;
+  const closing = master.closeNetwork();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await closing).toBe(true);
+  expect(remove).toHaveBeenCalledExactlyOnceWith('192.0.2.2/COM4');
+  expect(forwarded.socket.destroyed).toBe(true);
+  expect(local.socket.destroyed).toBe(false);
+  expect(pending.socket.destroyed).toBe(false);
+  pending.power(true);
+  await master.discoverSerial();
+  expect(await master.getLocalSerials()).toMatchObject([
+    { path: id, isSerial: true, configurationId },
+    { path: '/dev/ttyUSB0', isSerial: true },
+  ]);
+  expect(connect).toHaveBeenCalledTimes(3);
+
+  await master.close();
+  expect(local.socket.destroyed).toBe(true);
+  expect(pending.socket.destroyed).toBe(true);
+  expect(await master.getAll()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(32000);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('stops checking a detached bridge and ignores its pending timeout after reattachment', async () => {
@@ -187,7 +239,11 @@ it('keeps the pending serial port when a Taurus USB network interface appears', 
   vi.useFakeTimers();
   const localTransport = vi.fn(() => false);
   vi.doMock('../src/localNovastarTransport', () => ({ hasLocalNovastarTransport: localTransport }));
-  vi.doMock('electron', () => ({ app: { on: vi.fn(), once: vi.fn() }, ipcMain: { on: vi.fn() } }));
+  vi.doMock('electron', () => ({
+    app: { on: vi.fn(), once: vi.fn() },
+    ipcMain: { on: vi.fn(), handle: vi.fn() },
+  }));
+  vi.doMock('../src/localGmibSender', () => ({ requireLocalGmibSender: vi.fn() }));
   vi.doMock('../src/bonjour', () => ({ default: { find: () => ({ on: vi.fn(), services: [] }) } }));
   vi.doMock('../src/config', () => ({
     default: { get: () => true, onDidChange: vi.fn() },

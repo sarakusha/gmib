@@ -13,6 +13,9 @@ afterAll(() => vi.unstubAllGlobals());
 const state = vi.hoisted(() => ({
   devices: vi.fn<() => unknown[]>(() => []),
   novastars: vi.fn<() => unknown[]>(() => []),
+  masterIssue: vi.fn(),
+  openMaster: vi.fn(),
+  remote: true,
   discover: vi.fn(),
   refetch: vi.fn(),
   reloadNibus: vi.fn(),
@@ -23,10 +26,16 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../../common/authBaseQuery', () => ({ default: state.query }));
-vi.mock('/@common/remote', () => ({ isRemoteSession: true, version: '5.8.1' }));
+vi.mock('/@common/remote', () => ({
+  get isRemoteSession() {
+    return state.remote;
+  },
+  version: '5.8.1',
+}));
 vi.mock('../api/novastar', () => ({
   useNovastars: () => ({
     novastars: state.novastars(),
+    masterIssue: state.masterIssue(),
     isUninitialized: false,
     refetch: state.refetch,
   }),
@@ -47,11 +56,20 @@ vi.mock('../store/selectors', () => ({
 vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: state.enqueueSnackbar }) }));
 
 describe('Devices refresh', () => {
+  const address = '192.168.23.24:9002';
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
+  const login = () =>
+    [...container.querySelectorAll('button')].find(b => b.textContent === 'Войти');
+  const signIn = () =>
+    act(async () => {
+      login()!.click();
+      await Promise.resolve();
+    });
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('openNovastarMaster', state.openMaster.mockResolvedValue(true));
     Object.defineProperty(window, 'nibus', {
       configurable: true,
       value: { reloadDevices: state.reloadNibus },
@@ -69,6 +87,50 @@ describe('Devices refresh', () => {
     container.remove();
     state.devices.mockReset();
     state.novastars.mockReset();
+    state.masterIssue.mockReset();
+    state.remote = true;
+  });
+
+  it('offers sign-in even without devices and opens only the selected master on click', async () => {
+    state.remote = false;
+    state.masterIssue.mockReturnValue({ kind: 'auth', address });
+    act(() => root.render(<Devices />));
+    expect(
+      container.querySelector('[aria-controls="devices"]')?.getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(container.textContent).toContain('Мастер NovaStar 192.168.23.24');
+    expect(container.textContent).not.toContain(':9002');
+    expect(state.openMaster).not.toHaveBeenCalled();
+    await signIn();
+    expect(state.openMaster).toHaveBeenCalledExactlyOnceWith(address);
+    expect(state.enqueueSnackbar).not.toHaveBeenCalled();
+
+    state.masterIssue.mockReturnValue(undefined);
+    act(() => root.render(<Devices />));
+    expect(login()).toBeUndefined();
+    expect(container.textContent).not.toContain('Мастер NovaStar');
+  });
+
+  it('keeps a custom port visible and handles a change of master before sign-in', async () => {
+    state.remote = false;
+    state.masterIssue.mockReturnValue({ kind: 'auth', address: '192.168.23.24:9102' });
+    state.openMaster.mockResolvedValueOnce(false);
+    act(() => root.render(<Devices />));
+    expect(container.textContent).toContain('192.168.23.24:9102');
+    await signIn();
+    expect(state.openMaster).toHaveBeenCalledExactlyOnceWith('192.168.23.24:9102');
+    expect(state.enqueueSnackbar).toHaveBeenCalledWith(expect.stringContaining('Повторите поиск'), {
+      variant: 'info',
+    });
+  });
+
+  it('directs a remote user to sign in on the remote computer without a local action', () => {
+    state.masterIssue.mockReturnValue({ kind: 'auth', address });
+    act(() => root.render(<Devices />));
+    expect(container.textContent).toContain('На удалённом компьютере');
+    expect(container.textContent).toContain('192.168.23.24');
+    expect(login()).toBeUndefined();
+    expect(state.openMaster).not.toHaveBeenCalled();
   });
 
   it('distinguishes network devices, serial ports and downstream NiBUS devices', () => {
@@ -130,6 +192,57 @@ describe('Devices refresh', () => {
       },
     );
   });
+
+  it('leaves auth feedback to the refreshed list and allows the next retry', async () => {
+    state.discover.mockReturnValue({ unwrap: vi.fn().mockRejectedValue({ status: 401 }) });
+    state.refetch.mockReturnValue({
+      unwrap: () => Promise.resolve({ masterIssue: { kind: 'auth', address } }),
+    });
+    await refresh(container);
+    await refresh(container);
+    expect(state.reloadNibus).toHaveBeenCalledTimes(2);
+    expect(state.refetch).toHaveBeenCalledTimes(2);
+    expect(state.enqueueSnackbar).not.toHaveBeenCalled();
+  });
+
+  it('reports an unavailable master once after a failed search without offering login', async () => {
+    const masterIssue = { kind: 'unavailable', address };
+    state.remote = false;
+    state.masterIssue.mockReturnValue(masterIssue);
+    act(() => root.render(<Devices />));
+    expect(login()).toBeUndefined();
+    expect(state.enqueueSnackbar).not.toHaveBeenCalled();
+    state.discover.mockReturnValue({ unwrap: vi.fn().mockRejectedValue({ status: 503 }) });
+    state.refetch.mockReturnValue({ unwrap: () => Promise.resolve({ masterIssue }) });
+    await refresh(container);
+    expect(state.enqueueSnackbar).toHaveBeenCalledExactlyOnceWith(
+      'Мастер NovaStar 192.168.23.24 недоступен',
+      { variant: 'error' },
+    );
+  });
+
+  it.each([
+    [{ status: 401 }, { status: 503 }, 'Нет доступа к устройствам NovaStar/Taurus'],
+    [
+      { status: 'PARSING_ERROR', originalStatus: 401 },
+      { status: 503 },
+      'Нет доступа к устройствам NovaStar/Taurus',
+    ],
+    [{ status: 503 }, { status: 401 }, 'Нет доступа к устройствам NovaStar/Taurus'],
+    [{ status: 503 }, { status: 503 }, 'Не удалось повторить поиск NovaStar/Taurus'],
+  ])(
+    'reports one error when discovery (%j) and list (%j) both fail on an older host',
+    async (discoverError, listError, message) => {
+      state.discover.mockReturnValue({ unwrap: vi.fn().mockRejectedValue(discoverError) });
+      state.refetch.mockReturnValue({ unwrap: vi.fn().mockRejectedValue(listError) });
+      await refresh(container);
+      expect(state.reloadNibus).toHaveBeenCalledOnce();
+      expect(state.refetch).toHaveBeenCalledOnce();
+      expect(state.enqueueSnackbar).toHaveBeenCalledExactlyOnceWith(message, { variant: 'error' });
+      expect(login()).toBeUndefined();
+      expect(state.openMaster).not.toHaveBeenCalled();
+    },
+  );
 
   it('ignores repeated clicks while discovery is in progress', async () => {
     let resolveDiscovery!: () => void;

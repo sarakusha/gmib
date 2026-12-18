@@ -120,6 +120,7 @@ describe('preload entrypoint bridge contracts', () => {
         'log',
         'setLogLevel',
         'identify',
+        'openNovastarMaster',
         'initializeNovastar',
         'getLicenseState',
         'getDeviceName',
@@ -130,6 +131,9 @@ describe('preload entrypoint bridge contracts', () => {
       ].sort(),
     );
     const api = Object.fromEntries(mock.exposed) as GmibApi;
+    mock.invoke.mockResolvedValueOnce(true);
+    await expect(api.openNovastarMaster('192.168.23.24:9002')).resolves.toBe(true);
+    expect(mock.invoke).toHaveBeenCalledWith('openNovastarMaster', '192.168.23.24:9002');
     const licenseState = { status: 'active' };
     mock.once.get('gmib-params')?.({}, { licenseState, info: { name: 'Test device' } });
     await expect(api.getLicenseState()).resolves.toBe(licenseState);

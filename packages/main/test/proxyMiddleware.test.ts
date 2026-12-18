@@ -15,7 +15,12 @@ const service = {
 };
 
 const app = new EventEmitter();
-const send = vi.fn();
+const ipc = Object.assign(new EventEmitter(), { handle: vi.fn() });
+const openGmibLink = vi.fn();
+const requireLocalGmibSender = vi.fn();
+const getOutgoingSecret = vi.fn<() => Promise<Buffer | undefined>>();
+const usb = { path: '/COM4', isSerial: true, connected: true };
+const t60 = { path: 'taurus:123', taurus: { address: '192.168.0.10' } };
 const browser = Object.assign(new EventEmitter(), {
   services: [] as (typeof service)[],
   update: vi.fn(),
@@ -24,6 +29,10 @@ const publish = vi.fn(() => ({ updateTxt: vi.fn(), stop: (done: () => void) => d
 const createProxy = vi.fn((options: Options) => createProxyMiddleware(options));
 const master = {
   rank: 0.1,
+  emit: vi.fn(),
+  discoverSerial: vi.fn(async () => {}),
+  getLocalSerials: vi.fn(async () => [usb]),
+  closeNetwork: vi.fn(),
   registerGmibAddresses: vi.fn(),
   unregisterGmibAddresses: vi.fn(),
   open: vi.fn(),
@@ -37,7 +46,8 @@ beforeEach(async () => {
   vi.clearAllMocks();
   browser.services = [];
   browser.update.mockReset();
-  vi.doMock('electron', () => ({ app, ipcMain: new EventEmitter() }));
+  getOutgoingSecret.mockResolvedValue(undefined);
+  vi.doMock('electron', () => ({ app, ipcMain: ipc }));
   vi.doMock('http-proxy-middleware', () => ({ createProxyMiddleware: createProxy }));
   vi.doMock('../src/bonjour', () => ({ default: { find: () => browser, publish } }));
   vi.doMock('../src/MasterBrowser', () => ({
@@ -51,15 +61,17 @@ beforeEach(async () => {
   }));
   vi.doMock('../src/localConfig', () => ({ default: { get: () => 'local' } }));
   vi.doMock('../src/mainWindow', () => ({
-    waitWebContents: () => Promise.resolve({ send, isDestroyed: () => false }),
+    openGmibLink,
   }));
   vi.doMock('../src/relaunch', () => ({}));
-  vi.doMock('../src/secret', () => ({ getOutgoingSecret: () => Promise.resolve() }));
+  vi.doMock('../src/secret', () => ({ getOutgoingSecret }));
+  vi.doMock('../src/localGmibSender', () => ({ requireLocalGmibSender }));
   await import('../src/proxyMiddleware');
 });
 
 afterEach(() => {
   app.emit('before-quit');
+  ipc.removeAllListeners();
   app.removeAllListeners();
   browser.removeAllListeners();
   vi.useRealTimers();
@@ -93,7 +105,7 @@ it('ignores a reflected local announcement on arrival and during the election', 
   await vi.advanceTimersByTimeAsync(8100);
   expect(createProxy).not.toHaveBeenCalled();
   expect(master.open).toHaveBeenCalledOnce();
-  expect(send).not.toHaveBeenCalled();
+  expect(master.emit).toHaveBeenCalledExactlyOnceWith('novastarSourceChanged');
 });
 
 it('waits for synchronous mDNS expiry to finish before starting a single local election', async () => {
@@ -125,18 +137,18 @@ it('recognizes the same master when its last announcement expires on another int
   expect(master.open).toHaveBeenCalledOnce();
 });
 
-it('refreshes existing ports after a master change, including promotion by TXT update', async () => {
+it('refreshes the network snapshot after a master change, including promotion by TXT update', async () => {
   browser.emit('up', { ...service, txt: { ...service.txt, role: 'candidate' } });
   await vi.advanceTimersByTimeAsync(1200);
-  expect(send).not.toHaveBeenCalled();
+  expect(master.emit).not.toHaveBeenCalled();
   browser.emit('update', service);
   browser.emit('update', service);
   await vi.advanceTimersByTimeAsync(1200);
-  expect(send.mock.calls).toEqual([['reloadDevices']]);
+  expect(master.emit).toHaveBeenCalledExactlyOnceWith('novastarSourceChanged');
   browser.emit('down', service);
   await vi.advanceTimersByTimeAsync(4200);
   expect(master.open).toHaveBeenCalledOnce();
-  expect(send.mock.calls).toEqual([['reloadDevices'], ['reloadDevices']]);
+  expect(master.emit.mock.calls).toEqual([['novastarSourceChanged'], ['novastarSourceChanged']]);
 });
 
 it('limits TCP connection time without timing out a connected controller operation', async () => {
@@ -254,3 +266,133 @@ it.each([false, true])(
     }
   },
 );
+
+async function withFollower(
+  action: (url: string, upstream: express.Express, announce: () => void) => Promise<void>,
+) {
+  const { default: router } = await import('../src/proxyMiddleware');
+  const app = express();
+  app.use(express.json(), router);
+  app.use('/novastar', (_req, res) => res.status(200).send('local'));
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const remote = { ...service, addresses: ['127.0.0.1'], port };
+    await action('http://127.0.0.1:' + port + '/novastar', app, () => browser.emit('up', remote));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+it('keeps USB registration and commands local before election and with an unauthorized master', async () => {
+  await withFollower(async (url, upstream, announce) => {
+    const forwarded: string[] = [];
+    upstream.use('/api/novastar', (req, res) => {
+      forwarded.push(req.path);
+      res.status(401).json({ identifier: 'remote' });
+    });
+    const post = (path: string, device: string) =>
+      fetch(url + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: device }),
+        signal: AbortSignal.timeout(2000),
+      });
+    expect(await (await post('/serial', 'COM4')).text()).toBe('local');
+    announce();
+    for (const [path, device] of [
+      ['/serial', '/dev/tty.usbserial'],
+      ['/reload', '/COM4'],
+      ['/telemetry/start', '/dev/tty.usbserial'],
+      ['/configuration/apply-card', '/COM4'],
+      ['/configuration/calibration', '/COM4'],
+    ])
+      expect(await (await post(path, device)).text()).toBe('local');
+    expect((await post('/discover', '')).status).toBe(401);
+    expect(master.discoverSerial).toHaveBeenCalledOnce();
+    const snapshot = await fetch(url);
+    expect(snapshot.status).toBe(200);
+    expect(snapshot.headers.get('x-novastar-status')).toBe('auth');
+    expect(snapshot.headers.get('x-from')).toBe(new URL(url).host);
+    expect(await snapshot.json()).toEqual([usb]);
+    expect(forwarded).toEqual(['/discover', '/']);
+    expect(master.open).not.toHaveBeenCalled();
+  });
+});
+
+it('offers only the elected master, refreshes after login and never imports its USB addresses', async () => {
+  const { default: sign } = await import('../../common/generateSignature');
+  await withFollower(async (url, upstream, announce) => {
+    upstream.get('/api/novastar', (req, res) => {
+      const expected = sign(
+        Buffer.from('1234', 'hex'),
+        'GET',
+        '/api/novastar',
+        Number(req.headers['x-ni-timestamp']),
+      );
+      if (
+        req.headers['x-ni-identifier'] !== 'local' ||
+        req.headers['x-ni-signature'] !== expected
+      ) {
+        res.status(401).end();
+        return;
+      }
+      res.json([
+        usb,
+        { path: '/dev/tty.old' },
+        { path: '192.168.20.43/COM5', isSerial: true },
+        t60,
+      ]);
+    });
+    announce();
+    const { host, port } = new URL(url);
+    const open = ipc.handle.mock.calls.find(([key]) => key === 'openNovastarMaster')![1];
+    const sender = {};
+    expect(open(sender, '192.168.20.55:9002')).toBe(false);
+    expect(openGmibLink).not.toHaveBeenCalled();
+    expect((await fetch(url)).headers.get('x-novastar-status')).toBe('auth');
+    expect(open(sender, host)).toBe(true);
+    expect(requireLocalGmibSender).toHaveBeenCalledWith(sender);
+    expect(openGmibLink).toHaveBeenCalledExactlyOnceWith({
+      host: '127.0.0.1',
+      port: Number(port) - 1,
+    });
+    master.emit.mockClear();
+    ipc.emit('setRemoteSecret', {}, 'other', 0x1234n);
+    expect(master.emit).not.toHaveBeenCalled();
+    ipc.emit('setRemoteSecret', {}, 'remote', 0x1234n);
+    expect(master.emit).toHaveBeenCalledExactlyOnceWith('novastarSourceChanged');
+    const response = await fetch(url);
+    expect(response.headers.has('x-novastar-status')).toBe(false);
+    expect(await response.json()).toEqual([usb, t60]);
+  });
+});
+
+it('neither drops USB on a failed network read nor accepts a stale master list', async () => {
+  await withFollower(async (url, upstream, announce) => {
+    const pending = Promise.withResolvers<express.Response>();
+    upstream.get('/api/novastar', (_req, res) => pending.resolve(res));
+    announce();
+    const list = fetch(url);
+    const res = await pending.promise;
+    browser.emit('down', service);
+    res.json([t60]);
+    expect(await (await list).json()).toEqual([usb]);
+  });
+});
+
+it('reports a lost HTTP response once without starting an election loop or dropping USB', async () => {
+  await withFollower(async (url, upstream, announce) => {
+    upstream.get('/api/novastar', req => req.socket.destroy());
+    announce();
+    const response = await fetch(url);
+    expect(response.headers.get('x-novastar-status')).toBe('unavailable');
+    expect(await response.json()).toEqual([usb]);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(master.emit).toHaveBeenCalledExactlyOnceWith('novastarSourceChanged');
+    expect(master.open).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+});

@@ -110,25 +110,36 @@ export const selectSerials = (state: EntityState<Novastar, string>): Novastar[] 
 // Allow for a master election, but bound both steps of a refresh even on older hosts.
 const discoveryTimeoutMs = 20_000;
 
+type NovastarSnapshot = EntityState<Novastar, string> & {
+  masterIssue?: { kind: 'auth' | 'unavailable'; address: string };
+};
+
 const novastarApi = createApi({
   baseQuery,
   reducerPath: 'novastarApi',
   tagTypes: ['TaurusConfiguration'],
   endpoints: build => ({
-    getNovastars: build.query<EntityState<Novastar, string>, void>({
-      query: () => ({
-        url: 'novastar',
-        timeout: discoveryTimeoutMs,
-        responseHandler: async response => {
-          const result: Novastar[] = response.ok ? ((await response.json()) as Novastar[]) : [];
-          // if (response.status === 401) {
-          //   (result as any).host = response.headers.get('x-from');
-          // }
-          return result;
-        },
-      }),
-      transformResponse: (response: Novastar[]) =>
-        adapter.addMany(adapter.getInitialState(), response),
+    getNovastars: build.query<NovastarSnapshot, void>({
+      queryFn: async (_, api, _extraOptions, query) => {
+        const result = await query({
+          url: 'novastar',
+          timeout: discoveryTimeoutMs,
+          responseHandler: 'content-type',
+        });
+        if (result.error) return { error: result.error, meta: result.meta };
+        if (!Array.isArray(result.data)) return { error: { status: 502, data: undefined } };
+        const data: NovastarSnapshot = adapter.addMany(adapter.getInitialState(), result.data);
+        const version = (api.getState() as RootState).config?.version ?? remoteVersion;
+        if (supportsFeature('novastarLocalUsb', version, isRemoteSession)) {
+          const headers = result.meta?.response?.headers;
+          const kind = headers?.get('x-novastar-status');
+          const address = headers?.get('x-from');
+          if (address && (kind === 'auth' || kind === 'unavailable')) {
+            return { data: { ...data, masterIssue: { kind, address } } };
+          }
+        }
+        return { data };
+      },
     }),
     reload: build.mutation<Novastar, string>({
       query: path => ({
@@ -364,6 +375,7 @@ export const useNovastars = () => {
     skip: !enabled,
     selectFromResult: ({ data, ...other }) => ({
       novastars: data && selectNovastars(data),
+      masterIssue: data?.masterIssue,
       ...other,
     }),
   });
@@ -574,25 +586,27 @@ export const sse: Middleware = api => {
     }
   });
   let disposed = false;
+  const refreshSnapshot = () => {
+    void initializeNovastar.then(async enabled => {
+      if (!enabled || disposed) return;
+      // RTK Query deduplicates even forced requests while a query is pending.
+      // Let the pre-reconnect request settle before replacing its snapshot.
+      await dispatch(novastarApi.util.getRunningQueryThunk('getNovastars', undefined));
+      if (disposed) return;
+      // Reconnecting the event stream does not replay missed add/remove events.
+      // Force a fresh snapshot without adding a permanent query subscription.
+      void dispatch(
+        novastarApi.endpoints.getNovastars.initiate(undefined, {
+          subscribe: false,
+          forceRefetch: true,
+        }),
+      );
+    });
+  };
+  evtSource.addEventListener('novastarSourceChanged', refreshSnapshot);
   const disconnect = connectNovastarEvents(`ws://${host}:${+port + 1}`, {
     onMessage,
-    onOpen: () => {
-      void initializeNovastar.then(async enabled => {
-        if (!enabled || disposed) return;
-        // RTK Query deduplicates even forced requests while a query is pending.
-        // Let the pre-reconnect request settle before replacing its snapshot.
-        await dispatch(novastarApi.util.getRunningQueryThunk('getNovastars', undefined));
-        if (disposed) return;
-        // Reconnecting the event stream does not replay missed add/remove events.
-        // Force a fresh snapshot without adding a permanent query subscription.
-        void dispatch(
-          novastarApi.endpoints.getNovastars.initiate(undefined, {
-            subscribe: false,
-            forceRefetch: true,
-          }),
-        );
-      });
-    },
+    onOpen: refreshSnapshot,
   });
   const dispose = () => {
     disposed = true;

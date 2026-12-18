@@ -93,6 +93,7 @@ const getLocalAddresses = (): string[] =>
 export const isLocalhost = (address: string) =>
   address === 'localhost' || getLocalAddresses().includes(address);
 interface MasterBrowserEvents {
+  novastarSourceChanged: () => void;
   add: (device: Novastar) => void;
   remove: (path: string) => void;
   update: (device: Novastar) => void;
@@ -183,6 +184,8 @@ class SafeScreenConfigurator extends ScreenConfigurator {
   }
 
   timeout: NodeJS.Timeout | undefined;
+
+  pollTimer?: NodeJS.Timeout;
 }
 
 type SerialPort = {
@@ -195,6 +198,7 @@ type SerialPort = {
 type TaurusControl = {
   info: TaurusPlayerInfo;
   client?: TaurusClient;
+  pendingClient?: TaurusClient;
   connecting?: Promise<void>;
   configurationBusy?: boolean;
   telemetryBusy?: boolean;
@@ -261,14 +265,16 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       setTimeout(() => this.telemetry.cache.delete(address), 0);
       return undefined;
     }
-    const clearTelemetry = () => this.telemetry.cache.delete(address);
+    const clearTelemetry = () => {
+      if (this.telemetry.cache.get(address) === telemetry) this.telemetry.cache.delete(address);
+    };
     if (controller && !controller.isSerial)
       controller.session.connection.once('close', clearTelemetry);
     else taurusClient?.connection.stream.once('close', clearTelemetry);
     const loader = controller
       ? new NovastarLoader(controller)
       : new TaurusTelemetryLoader(taurusClient as TaurusClient);
-    return {
+    const telemetry: NovastarTelemetry = {
       start: options => {
         if (controller) {
           if (controller.isBusy || controller.mappingRequest)
@@ -318,15 +324,14 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       },
       cancel: () => loader.cancel(),
     };
+    return telemetry;
   });
 
   private finder: NodeJS.Timeout | undefined;
 
-  private running = false;
+  private network?: Options;
 
   private discovery?: Promise<void>;
-
-  private discoveryOptions: Options = { interval: 30000 };
 
   private sensors = new Map<string, number>();
 
@@ -379,7 +384,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         configurationId: controller.configurationId,
       });
       void this.reload(address, true);
-      setTimeout(() => {
+      controller.pollTimer = setTimeout(() => {
         void this.updateState(address);
       }, 30000).unref();
     }
@@ -409,24 +414,28 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   };
 
   private closeHandler = (address: string) => {
-    this.emit('remove', address);
-    this.novastarControls.delete(address);
+    this.removeController(address);
   };
 
-  private removeSerialController(address: string): void {
+  private removeController(address: string): void {
     const controller = this.novastarControls.get(address);
-    if (!controller?.isSerial) return;
+    if (!controller) return;
+    clearTimeout(controller.pollTimer);
     clearTimeout(controller.timeout);
-    const telemetry: NovastarTelemetry | undefined = this.telemetry.cache.get(address);
-    void telemetry?.cancel();
-    this.telemetry.cache.delete(address);
+    this.clearTelemetry(address);
     this.sensors.delete(address);
     this.novastarControls.delete(address);
     this.emit('remove', address);
   }
 
+  private clearTelemetry(address: string): void {
+    const telemetry: NovastarTelemetry | undefined = this.telemetry.cache.get(address);
+    void telemetry?.cancel();
+    this.telemetry.cache.delete(address);
+  }
+
   private handleTimeout(address: string, controller: SafeScreenConfigurator): void {
-    if (controller.isSerial) this.removeSerialController(address);
+    if (controller.isSerial) this.removeController(address);
     else controller.session.close();
   }
 
@@ -454,7 +463,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     this.sensors.set(address, attempts);
 
     if (!controller.isSerial) {
-      setTimeout(() => {
+      controller.pollTimer = setTimeout(() => {
         void this.updateState(address);
       }, 30000).unref();
     }
@@ -847,7 +856,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
     this.#unknownPath.delete(screenId.path);
     if (
-      await controller.WriteBrightness(percent, getScreenWriteTarget(controller, screenId.screen))
+      (await controller.WriteBrightness(
+        percent,
+        getScreenWriteTarget(controller, screenId.screen),
+      )) &&
+      this.novastarControls.get(screenId.path) === controller
     ) {
       clearTimeout(controller.timeout);
       controller.timeout = setTimeout(() => {
@@ -924,9 +937,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
 
   private removeTaurus(path: string, control: TaurusControl): void {
     if (this.taurusControls.get(path) !== control) return;
-    clearTimeout(control.timeout);
-    control.client?.close();
     this.taurusControls.delete(path);
+    clearTimeout(control.timeout);
+    this.clearTelemetry(path);
+    control.pendingClient?.close();
+    control.client?.close();
     this.emit('remove', path);
   }
 
@@ -945,7 +960,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       taurus: this.getTaurusState(control),
     });
     clearTimeout(control.timeout);
-    if (!control.loginFailed && this.running && hasLicenseCapability('taurus')) {
+    if (!control.loginFailed && this.network && hasLicenseCapability('taurus')) {
       control.timeout = setTimeout(() => {
         void this.connectTaurus(path).catch(() => undefined);
       }, 1000);
@@ -983,8 +998,16 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           port: control.info.tcpPort,
           privacy: control.info.privacy,
         });
+        if (this.taurusControls.get(path) !== control) {
+          client.close();
+          throw new Error('Соединение с Taurus изменилось');
+        }
+        control.pendingClient = client;
         const result = await client.login({ sn: control.info.sn, password });
+        if (this.taurusControls.get(path) !== control)
+          throw new Error('Соединение с Taurus изменилось');
         if (!result.logined) throw new Error('Taurus login was rejected');
+        control.pendingClient = undefined;
         const connectedClient = client;
         control.client = connectedClient;
         control.ethernet = { id: randomUUID(), host };
@@ -1008,6 +1031,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         });
         await this.updateTaurusState(path);
       } catch (error) {
+        control.pendingClient = undefined;
+        if (this.taurusControls.get(path) !== control) throw error;
         client?.close();
         control.loginFailed = error instanceof TaurusResponseError;
         this.emit('change', path, {
@@ -1040,6 +1065,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         client.getVideoConfiguration(),
         client.getCurrentVideoSource(),
       ]);
+    if (this.taurusControls.get(path) !== control || control.client !== client) return;
     if (brightness.status === 'rejected' && illuminance.status === 'rejected') {
       client.close();
       this.handleTaurusDisconnect(
@@ -1049,7 +1075,6 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       );
       return;
     }
-    if (control.client !== client) return;
     if (brightness.status === 'fulfilled') control.brightness = brightness.value.ratio;
     if (illuminance.status === 'fulfilled') {
       control.illuminance = illuminance.value;
@@ -1125,6 +1150,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       if (control.connecting) await control.connecting;
       else await this.connectTaurus(path);
     }
+    if (this.taurusControls.get(path) !== control)
+      throw new Error('Соединение с Taurus изменилось');
     if (!control.client) throw new Error('Taurus authentication is required');
     return { control, client: control.client };
   }
@@ -1482,8 +1509,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   openBroadcastDetector() {
+    const { network } = this;
     void this.closeBroadcastDetector().then(() => {
-      if (!this.running) return;
+      if (!network || this.network !== network) return;
       const broadcastDetector = dgram.createSocket('udp4');
       broadcastDetector.bind(UDP_PORT, () => {
         // debug(`listen on ${UDP_PORT}`);
@@ -1497,6 +1525,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       });
       broadcastDetector.on('message', (msg, remote) => {
         // debug(`MULTICAST: ${msg}, ${JSON.stringify(remote)}`);
+        if (this.broadcastDetector !== broadcastDetector) return;
         if (msg.toString().startsWith(REQ)) this.emitBroadcastDetected(remote.address);
       });
       broadcastDetector.once('error', err => debug(`error while detector: ${err.message}`));
@@ -1520,16 +1549,16 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     });
   }
 
-  private async findDevices(): Promise<void> {
-    const { dest } = this.discoveryOptions;
+  private async findDevices(network: Options): Promise<void> {
+    const { dest } = network;
     await this.closeBroadcastDetector();
-    if (!this.running) return;
+    if (this.network !== network) return;
     const screens = await getScreens();
-    if (!this.running) return;
+    if (this.network !== network) return;
     const hardAddresses = flatten(
       await asyncSerial(screens, screen => getAddressesForScreen(screen.id)),
     ).filter(address => reIPv4.test(address));
-    if (!this.running) return;
+    if (this.network !== network) return;
     hardAddresses.forEach(address => {
       if (!this.hasNetDevice(address)) net.open(address);
     });
@@ -1538,7 +1567,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       findNetDevices(dest),
       discoverLicensedTaurus(taurusAllowed, dest, discoverTaurusPlayers),
     ]);
-    if (!this.running) return;
+    if (this.network !== network) return;
     this.openBroadcastDetector();
     const taurusAddresses = new Set(taurusPlayers.map(player => player.address));
     addresses.forEach(address => {
@@ -1557,36 +1586,43 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   async discover(): Promise<void> {
-    const pending = [...this.serialPorts.keys()].filter(id => !this.novastarControls.has(id));
-    await Promise.all([this.discoverNetwork(), ...pending.map(id => this.checkSerial(id))]);
+    await Promise.all([this.discoverNetwork(), this.discoverSerial(false)]);
+  }
+
+  async discoverSerial(localOnly = true): Promise<void> {
+    const pending = [...this.serialPorts.keys()].filter(
+      id => (!localOnly || id.startsWith('/')) && !this.novastarControls.has(id),
+    );
+    await Promise.all(pending.map(id => this.checkSerial(id)));
   }
 
   private async discoverNetwork(): Promise<void> {
-    if (!this.running) return;
+    const { network } = this;
+    if (!network) return;
     clearTimeout(this.finder);
     if (this.discovery) return this.discovery;
-    const discovery = this.findDevices();
+    const discovery = this.findDevices(network);
     this.discovery = discovery;
     try {
       await discovery;
     } finally {
       if (this.discovery === discovery) this.discovery = undefined;
-      if (this.running) {
+      if (this.network === network) {
         this.finder = setTimeout(
           () =>
             void this.discoverNetwork().catch(error =>
               debug(`NovaStar discovery failed: ${(error as Error).message}`),
             ),
-          this.discoveryOptions.interval ?? 30000,
+          network.interval ?? 30000,
         );
       }
     }
   }
 
   open({ dest, interval = 30000 }: Options = {}): boolean {
-    if (this.running) return false;
-    this.running = true;
-    this.discoveryOptions = { dest, interval };
+    if (this.network) return false;
+    // A discovery from a previous master term may finish after we reopen.
+    this.network = { dest, interval };
 
     net.on('open', this.openHandler);
     net.on('disconnect', this.disconnectHandler);
@@ -1600,30 +1636,42 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     return true;
   }
 
-  async close(): Promise<boolean> {
-    for (const port of this.serialPorts.values()) {
-      port.connection?.close();
-      port.socket.destroy();
-    }
-    this.serialPorts.clear();
-    if (!this.running) return false;
-    this.running = false;
+  close(): Promise<boolean> {
+    this.serialPorts.forEach((port, id) => this.closeSerialPort(id, port));
+    return this.closeNetwork();
+  }
+
+  /** Yield network discovery and legacy forwarded ports, keeping local USB bridges alive. */
+  async closeNetwork(): Promise<boolean> {
+    this.serialPorts.forEach((port, id) => {
+      if (!id.startsWith('/')) this.closeSerialPort(id, port);
+    });
+    if (!this.network) return false;
+    this.network = undefined;
+    this.discovery = undefined;
     clearTimeout(this.finder);
     net.off('open', this.openHandler);
     net.off('disconnect', this.disconnectHandler);
     net.off('close', this.closeHandler);
-    Object.keys(net.sessions).forEach(address => net.close(address));
-    [...this.novastarControls.values()].forEach(control => control.session.close());
-    this.novastarControls.clear();
-    [...this.taurusControls.values()].forEach(control => {
-      clearTimeout(control.timeout);
-      control.client?.close();
+    this.novastarControls.forEach((controller, address) => {
+      if (controller.isSerial) return;
+      this.removeController(address);
+      controller.session.close();
     });
-    this.taurusControls.clear();
-    await this.closeBroadcastDetector();
+    Object.entries(net.sessions).forEach(([address, session]) => {
+      // @novastar/net 3.0.0 may retry a destroyed socket after a disconnect.
+      if (session.connection.stream?.destroyed) {
+        session.connection.once('open', () => {
+          if (!this.network && net.sessions[address] === session) net.close(address);
+        });
+      }
+      net.close(address);
+    });
+    this.taurusControls.forEach((control, path) => this.removeTaurus(path, control));
     this.externalBroadcastDetection.reset();
+    await this.closeBroadcastDetector();
     await delay(0);
-    this.emit('close');
+    if (!this.network) this.emit('close');
     return true;
   }
 
@@ -1631,10 +1679,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   getDiscoveredTaurusSerials = (): string[] =>
     [...this.taurusControls.values()].map(control => control.info.sn);
 
-  getAll = (): Promise<Novastar[]> => {
-    debug(`getAll: ${[...this.novastarControls.keys(), ...this.taurusControls.keys()].join(', ')}`);
-    const controllers = Promise.all(
-      [...this.novastarControls.entries()].map(async ([address, controller]) => {
+  private async getControllers(localOnly: boolean): Promise<Novastar[]> {
+    const entries = [...this.novastarControls.entries()].filter(
+      ([path, controller]) => !localOnly || (controller.isSerial && path.startsWith('/')),
+    );
+    const controllers = await Promise.all(
+      entries.map(async ([address, controller]) => {
         const novastar = await this.getNovastar(address, true);
         if (this.novastarControls.get(address) !== controller) return undefined;
         return (
@@ -1649,8 +1699,16 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         );
       }),
     );
-    return controllers.then(items => [
-      ...items.filter(notEmpty),
+    return controllers.filter(notEmpty);
+  }
+
+  getLocalSerials = (): Promise<Novastar[]> => this.getControllers(true);
+
+  getAll = async (): Promise<Novastar[]> => {
+    debug(`getAll: ${[...this.novastarControls.keys(), ...this.taurusControls.keys()].join(', ')}`);
+    const controllers = await this.getControllers(false);
+    return [
+      ...controllers,
       ...[...this.taurusControls.entries()].map(([path, control]) => ({
         path,
         isBusy: Boolean(control.connecting || control.configurationBusy || control.telemetryBusy),
@@ -1659,7 +1717,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         connected: true,
         taurus: this.getTaurusState(control),
       })),
-    ]);
+    ];
   };
 
   private async probeSerial(id: string, connection: Connection<TcpSocket>): Promise<void> {
@@ -1667,7 +1725,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     controller.isSerial = true;
     // A reply without DVI input is valid. Only enumerate the screen once the sender responds.
     const signal = await controller.ReadHasDVISignalIn();
-    if (signal == null || !connection.isConnected) return;
+    if (
+      signal == null ||
+      !connection.isConnected ||
+      this.serialPorts.get(id)?.connection !== connection
+    )
+      return;
     this.novastarControls.set(id, controller);
     this.emit('add', {
       path: id,
@@ -1693,11 +1756,20 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       .catch(error => debug(`Serial check failed for ${id}: ${error}`))
       .finally(() => {
         port.checking = undefined;
-        if (port.connection?.isConnected) {
+        if (this.serialPorts.get(id) === port && port.connection?.isConnected) {
           port.timer = setTimeout(() => void this.checkSerial(id), 30000).unref();
         }
       });
     return port.checking;
+  }
+
+  private closeSerialPort(id: string, port: SerialPort): void {
+    if (this.serialPorts.get(id) !== port) return;
+    clearTimeout(port.timer);
+    this.serialPorts.delete(id);
+    this.removeController(id);
+    if (port.connection?.isConnected) port.connection.close();
+    port.socket.destroy();
   }
 
   createSerialConnection(path: string, port: number, host = ''): Promise<void> {
@@ -1717,17 +1789,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         }
       });
       socket.once('connect', () => {
+        if (this.serialPorts.get(id) !== serial) return;
         socket.write(path);
         const connection = new Connection(socket);
         serial.connection = connection;
-        connection.once('close', () => {
-          clearTimeout(serial.timer);
-          if (this.serialPorts.get(id) === serial) {
-            this.serialPorts.delete(id);
-            this.removeSerialController(id);
-          }
-          socket.destroy();
-        });
+        connection.once('close', () => this.closeSerialPort(id, serial));
         serial.timer = setTimeout(() => void this.checkSerial(id), 1000).unref();
         resolve();
       });

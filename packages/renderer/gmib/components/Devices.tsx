@@ -7,6 +7,7 @@ import UsbIcon from '@mui/icons-material/Usb';
 import type { Interpolation } from '@mui/material';
 import {
   Box,
+  Button,
   CircularProgress,
   Collapse,
   IconButton,
@@ -28,6 +29,7 @@ import { useDiscoverMutation, useNovastars } from '../api/novastar';
 import { useGetAddressesQuery } from '../api/screens';
 import CharonDialog from '../dialogs/CharonDialog';
 import { useDispatch, useSelector } from '../store';
+import { isFetchBaseQueryError } from '../store/authMiddleware';
 import type { TabValues } from '../store/currentSlice';
 import { setCurrentDevice, setCurrentTab } from '../store/currentSlice';
 import type { DeviceStateWithParent } from '../store/devicesSlice';
@@ -48,6 +50,7 @@ import Address from '@nibus/core/Address';
 
 import { reAddress } from '/@common/config';
 import type { Novastar } from '/@common/novastar';
+import { isRemoteSession } from '/@common/remote';
 
 const tabName = 'devices';
 
@@ -122,6 +125,44 @@ function isNetworkController({ taurus, isSerial, path }: Novastar): boolean {
   return Boolean(taurus) || (isSerial === undefined ? /^\d/.test(path) : !isSerial);
 }
 
+const displayMasterAddress = (address: string) => address.replace(/:9002$/, '');
+
+function refreshError(error: unknown, fallback: string): string {
+  if (
+    isFetchBaseQueryError(error) &&
+    (error.status === 401 || (error.status === 'PARSING_ERROR' && error.originalStatus === 401))
+  ) {
+    return 'Нет доступа к устройствам NovaStar/Taurus';
+  }
+  return fallback;
+}
+
+function MasterLogin({ address }: { address: string }) {
+  const { enqueueSnackbar } = useSnackbar();
+  const openMaster = async () => {
+    try {
+      if (!(await window.openNovastarMaster(address))) {
+        enqueueSnackbar('Мастер NovaStar сменился. Повторите поиск', { variant: 'info' });
+      }
+    } catch {
+      enqueueSnackbar('Не удалось открыть окно входа на мастер NovaStar', { variant: 'error' });
+    }
+  };
+  return (
+    <Box component="li" sx={{ display: 'flex', alignItems: 'center', px: 2, py: 0.5, gap: 1 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+        {isRemoteSession ? 'На удалённом компьютере войдите на мастер NovaStar' : 'Мастер NovaStar'}{' '}
+        {displayMasterAddress(address)}
+      </Typography>
+      {!isRemoteSession && (
+        <Button size="small" onClick={() => void openMaster()}>
+          Войти
+        </Button>
+      )}
+    </Box>
+  );
+}
+
 const Devices: React.FC = () => {
   const dispatch = useDispatch();
   const { enqueueSnackbar } = useSnackbar();
@@ -129,7 +170,13 @@ const Devices: React.FC = () => {
   const current = useSelector(selectCurrentDeviceId);
   const { data: addresses = [] } = useGetAddressesQuery();
   const tab = useSelector(selectCurrentTab);
-  const { novastars = [], refetch: refetchNovastars, isUninitialized } = useNovastars();
+  const {
+    novastars = [],
+    masterIssue,
+    refetch: refetchNovastars,
+    isUninitialized,
+  } = useNovastars();
+  const loginAddress = masterIssue?.kind === 'auth' ? masterIssue.address : undefined;
   const [discoverNovastar] = useDiscoverMutation();
   const canAddCharon = supportsManualCharon(useSelector(selectSessionVersion));
   const [charonOpen, setCharonOpen] = useState(false);
@@ -148,19 +195,26 @@ const Devices: React.FC = () => {
         } catch {
           enqueueSnackbar('Не удалось повторить поиск устройств NiBUS', { variant: 'error' });
         }
+        let message: string | undefined;
         try {
           await discoverNovastar().unwrap();
-        } catch {
-          enqueueSnackbar('Не удалось повторить поиск NovaStar/Taurus', { variant: 'error' });
+        } catch (error) {
+          message = refreshError(error, 'Не удалось повторить поиск NovaStar/Taurus');
         }
         try {
-          if (!isUninitialized) await refetchNovastars().unwrap();
-        } catch {
-          enqueueSnackbar('Не удалось обновить список NovaStar/Taurus', { variant: 'error' });
+          const snapshot = isUninitialized ? undefined : await refetchNovastars().unwrap();
+          const issue = snapshot?.masterIssue;
+          if (issue?.kind === 'auth') return; // The list already offers sign-in.
+          if (issue?.kind === 'unavailable') {
+            message = `Мастер NovaStar ${displayMasterAddress(issue.address)} недоступен`;
+          }
+        } catch (error) {
+          message = refreshError(error, message ?? 'Не удалось обновить список NovaStar/Taurus');
         } finally {
           reloadInProgress.current = false;
           setReloading(false);
         }
+        if (message) enqueueSnackbar(message, { variant: 'error' });
       })();
     },
     [discoverNovastar, enqueueSnackbar, isUninitialized, refetchNovastars],
@@ -237,15 +291,16 @@ const Devices: React.FC = () => {
     [canAddCharon, reloading, reloadHandler],
   );
   const items = getItems(addresses, devices);
-  const hasDevices = devices.length + novastars.length > 0;
+  const hasItems = devices.length + novastars.length > 0 || Boolean(loginAddress);
   const list = (
     <AccordionList
       name={tabName}
       title={title}
-      expanded={tab === 'devices' && hasDevices}
-      selected={tab === 'devices' && !hasDevices}
+      expanded={tab === 'devices' && hasItems}
+      selected={tab === 'devices' && !hasItems}
       onChange={currentTab => dispatch(setCurrentTab(currentTab as TabValues))}
     >
+      {loginAddress && <MasterLogin address={loginAddress} />}
       <TransitionGroup>
         {items.map(({ name, device }) => {
           const { id, connected, path, mib, isEmptyAddress, parent, address, category } = device;

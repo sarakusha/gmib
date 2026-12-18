@@ -39,7 +39,7 @@ app.use(
     crossOriginResourcePolicy: { policy: 'cross-origin' },
   }),
 );
-app.use(cors({ origin: '*', exposedHeaders: ['x-ni-identifier', 'x-from'] }));
+app.use(cors({ origin: '*', exposedHeaders: ['x-ni-identifier', 'x-from', 'x-novastar-status'] }));
 !isDevRuntime && app.use(preventLoadSourceMap);
 
 app.use((_, res, next) => {

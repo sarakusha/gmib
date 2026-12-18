@@ -1,11 +1,8 @@
 import { app, ipcMain } from 'electron';
 
-import { isGmib } from '/@common/WindowParams';
 import type { WindowsTaurusRouteStatus } from '/@common/windowsTaurusRoutes';
 import master from './MasterBrowser';
-import { findParamsByWebContentsId } from './windowStore';
-import { port as localHttpPort } from './config';
-import { getGmibWindowUrl } from './mainWindowUrl';
+import { requireLocalGmibSender } from './localGmibSender';
 import { createWindowsTaurusRoutes } from './windowsTaurusRoutes';
 import {
   buildLinuxTaurusAutomaticCommand,
@@ -17,30 +14,6 @@ import {
 
 const windows = createWindowsTaurusRoutes();
 const supported = process.platform === 'win32' || process.platform === 'linux';
-
-export const requireLocalTaurusRouteSender = (event: Electron.IpcMainInvokeEvent): void => {
-  const params = findParamsByWebContentsId(event.sender.id);
-  if (
-    !isGmib(params) ||
-    params.host !== 'localhost' ||
-    !event.senderFrame ||
-    event.senderFrame !== event.sender.mainFrame
-  ) {
-    throw new Error('Проверка USB-сети доступна только в локальном окне GMIB');
-  }
-  const expected = new URL(
-    getGmibWindowUrl(
-      localHttpPort,
-      params.nibusPort,
-      params.host,
-      import.meta.env.DEV && !app.isPackaged ? import.meta.env.VITE_DEV_SERVER_URL : undefined,
-    ),
-  );
-  const actual = new URL(event.senderFrame.url);
-  if (event.senderFrame.origin !== expected.origin || actual.pathname !== expected.pathname) {
-    throw new Error('Запрос проверки сети из недоверенной страницы');
-  }
-};
 
 const inspect = async (): Promise<WindowsTaurusRouteStatus> => {
   const state =
@@ -69,11 +42,11 @@ const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
 
 void app.whenReady().then(() => {
   ipcMain.handle('windowsTaurusRoutes:inspect', event => {
-    requireLocalTaurusRouteSender(event);
+    requireLocalGmibSender(event);
     return serialize(inspect);
   });
   ipcMain.handle('windowsTaurusRoutes:repair', (event, deviceId: unknown) => {
-    requireLocalTaurusRouteSender(event);
+    requireLocalGmibSender(event);
     return serialize(async () => {
       if (!supported || typeof deviceId !== 'string') throw new Error('Неподдерживаемая операция');
       const state = await inspect();
@@ -88,7 +61,7 @@ void app.whenReady().then(() => {
     });
   });
   ipcMain.handle('windowsTaurusRoutes:commands', (event, deviceId: unknown) => {
-    requireLocalTaurusRouteSender(event);
+    requireLocalGmibSender(event);
     return serialize(async () => {
       if (!supported || typeof deviceId !== 'string') throw new Error('Неподдерживаемая операция');
       const state = await inspect();
@@ -105,7 +78,7 @@ void app.whenReady().then(() => {
     enabled: unknown,
     copy: boolean,
   ) => {
-    requireLocalTaurusRouteSender(event);
+    requireLocalGmibSender(event);
     return serialize(async () => {
       if (!supported || typeof deviceId !== 'string' || typeof enabled !== 'boolean')
         throw new Error('Неподдерживаемая операция');
