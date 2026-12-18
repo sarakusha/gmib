@@ -25,6 +25,7 @@ for required_file in \
   gmib-provision.service \
   setup-linux-kiosk.sh \
   gmib-kiosk-launch.sh \
+  gmib-wait-for-drm.sh \
   gmib-hide-cursor.c \
   clone.conf \
   gmib-prepare-clone \
@@ -117,6 +118,7 @@ install -m 0755 -o "$KIOSK_USER" -g "$KIOSK_GROUP" \
 install -d -m 0755 /usr/local/libexec/gmib-kiosk
 install -m 0644 "$PAYLOAD_DIR/gmib-hide-cursor.c" /usr/local/libexec/gmib-kiosk/
 install -m 0755 "$PAYLOAD_DIR/setup-linux-kiosk.sh" \
+  "$PAYLOAD_DIR/gmib-wait-for-drm.sh" \
   "$PAYLOAD_DIR/gmib-kiosk-launch.sh" /usr/local/libexec/gmib-kiosk/
 /usr/local/libexec/gmib-kiosk/setup-linux-kiosk.sh \
   --user "$KIOSK_USER" \

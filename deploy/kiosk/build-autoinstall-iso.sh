@@ -296,6 +296,7 @@ install -m 0644 "$SCRIPT_DIR/gmib-provision.service" "$payload_dir/"
 install -m 0755 "$SCRIPT_DIR/install-target.sh" "$payload_dir/"
 install -m 0755 "$REPO_ROOT/scripts/setup-linux-kiosk.sh" "$payload_dir/"
 install -m 0755 "$REPO_ROOT/scripts/gmib-kiosk-launch.sh" "$payload_dir/"
+install -m 0755 "$REPO_ROOT/scripts/gmib-wait-for-drm.sh" "$payload_dir/"
 install -m 0644 "$REPO_ROOT/scripts/gmib-hide-cursor.c" "$payload_dir/"
 
 install -m 0755 "$SCRIPT_DIR/gmib-prepare-clone" "$SCRIPT_DIR/gmib-clone-personalize" \
@@ -410,6 +411,7 @@ manifest="$payload_dir/SHA256SUMS"
     read-ssh-public-keys.sh \
     gmib-hide-cursor.c \
     gmib-kiosk-launch.sh \
+    gmib-wait-for-drm.sh \
     gmib-provision.service \
     gmib.AppImage \
     image-release \

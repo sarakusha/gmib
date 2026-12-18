@@ -40,7 +40,7 @@ def main():
         root = Path(temporary)
         payload = root / "payload"
         payload.mkdir()
-        for name in ("setup-linux-kiosk.sh", "gmib-kiosk-launch.sh", "gmib-hide-cursor.c"):
+        for name in ("setup-linux-kiosk.sh", "gmib-kiosk-launch.sh", "gmib-wait-for-drm.sh", "gmib-hide-cursor.c"):
             (payload / name).write_bytes((REPO / "scripts" / name).read_bytes())
         libexec = root / "usr/local/libexec"
         staged = libexec / "gmib-kiosk"
@@ -50,9 +50,11 @@ def main():
             # come only from the temporary payload and the resulting staged tree.
             isolated = block.replace("/usr/local/libexec", shlex.quote(str(libexec)))
             subprocess.run(["bash", "-euc", isolated], env=env, check=True)
-        installed = libexec / "gmib-kiosk-launch"
-        assert installed.read_bytes() == (payload / "gmib-kiosk-launch.sh").read_bytes()
-        assert installed.stat().st_mode & 0o777 == 0o755
+        for helper in ("gmib-kiosk-launch", "gmib-wait-for-drm"):
+            installed = libexec / helper
+            assert installed.read_bytes() == (payload / (helper + ".sh")).read_bytes()
+            assert installed.stat().st_mode & 0o777 == 0o755
+        assert setup.index("ExecStartPre=/usr/local/libexec/gmib-wait-for-drm\n") < setup.index("ExecStart=/usr/bin/cage ")
         assert (staged / "setup-linux-kiosk.sh").stat().st_mode & 0o777 == 0o755
         assert (staged / "gmib-hide-cursor.c").read_bytes() == (payload / "gmib-hide-cursor.c").read_bytes()
     print("installer kiosk staging test passed")

@@ -59,6 +59,15 @@ DMI product UUID therefore receive separate enrollment identities and VPN profil
 uninitialized, or invalid machine ID stops provisioning before changing the hostname or contacting
 the enrollment service. Cloned operating systems must have distinct machine IDs before activation;
 do not regenerate the machine ID on an already activated installation.
+
+Before starting Cage, the service waits for udev to initialize both DRM devices (`card` and
+`render`) on the primary Intel (`i915`, `xe`) or AMD (`amdgpu`) graphics adapter. Cage starts
+as soon as both devices are ready. If they are still missing after 30 seconds, systemd retries
+two seconds later. The check does not require a connected monitor. On machines with multiple
+display adapters, the service selects the boot adapter via `boot_vga`. If the selection is
+ambiguous or the driver differs, Cage starts without this extra wait. Updating the AppImage
+alone does not install this check.
+
 Normal kiosk boots hide kernel and systemd status messages while retaining them in `journalctl`.
 The Ubuntu installer remains verbose so installation failures are visible.
 The installed system uses Ubuntu's `ffmpeg` package and provides `/usr/bin/ffmpeg` and

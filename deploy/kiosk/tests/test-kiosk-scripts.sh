@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 KIOSK_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 python3 "$SCRIPT_DIR/test-installer-kiosk-staging.py"
+bash "$SCRIPT_DIR/test-wait-for-drm.sh"
 work_dir="$(mktemp -d)"
 cleanup() {
   rm -rf "$work_dir"

@@ -81,6 +81,7 @@ apt-get install -y \
   dbus-user-session \
   ffmpeg \
   gcc \
+  kmod \
   libc6-dev \
   libasound2t64 \
   libatk-bridge2.0-0t64 \
@@ -129,6 +130,7 @@ cc -shared -fPIC -O2 -Wall -Wextra \
 chmod 0755 /usr/local/lib/gmib-hide-cursor.so
 install -d -m 0755 /usr/local/libexec
 install -m 0755 "$SCRIPT_DIR/gmib-kiosk-launch.sh" /usr/local/libexec/gmib-kiosk-launch
+install -m 0755 "$SCRIPT_DIR/gmib-wait-for-drm.sh" /usr/local/libexec/gmib-wait-for-drm
 
 install -m 0644 /dev/stdin /etc/pam.d/gmib-cage <<'EOF'
 auth           required        pam_unix.so nullok
@@ -158,6 +160,7 @@ Environment="GMIB_KIOSK_MODE=1"
 Environment="LD_PRELOAD=/usr/local/lib/gmib-hide-cursor.so"
 Environment="TERM=linux"
 ExecStartPre=/usr/bin/clear
+ExecStartPre=/usr/local/libexec/gmib-wait-for-drm
 ExecStart=/usr/bin/cage -- /usr/local/libexec/gmib-kiosk-launch ${GMIB_EXECUTABLE} --no-sandbox --kiosk-mode --ozone-platform=wayland
 KillMode=control-group
 Restart=always

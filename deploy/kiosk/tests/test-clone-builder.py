@@ -134,7 +134,8 @@ class CloneBuilderTest(unittest.TestCase):
         for name in ('clone.conf', 'gmib-prepare-clone', 'gmib-clone-personalize',
                      'gmib-clone-personalize.service', 'gmib-clone-identity.conf',
                      'gmib-configure', 'gmib-kiosk-setup', 'gmib-kiosk-setup.conf', 'setup.conf',
-                     'select-install-disk', 'import-installer-ssh-keys', 'read-ssh-public-keys.sh'):
+                     'select-install-disk', 'import-installer-ssh-keys', 'read-ssh-public-keys.sh',
+                     'gmib-wait-for-drm.sh'):
             self.assertTrue((payload / name).is_file(), name)
             self.assertIn(f'  {name}\n', (payload / 'SHA256SUMS').read_text())
         self.assertIn('CLONE_IMAGE=1', (payload / 'clone.conf').read_text())
