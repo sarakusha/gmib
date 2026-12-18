@@ -1,4 +1,5 @@
 import { flag, promisifyAll, promisifyGet, promisifyRun, removeNull, uniqueField } from './db';
+import kioskMode from './kioskMode';
 
 import type { NullableOptional, WithRequiredProp } from '/@common/helpers';
 import type { PlayerMapping } from '/@common/video';
@@ -78,7 +79,12 @@ export const getPlayerMappingById = promisifyGet(
 export const getPlayerMappingsForPlayer = promisifyAll(
   'SELECT * FROM playerMapping WHERE player = ?',
   (id: number) => id,
-  toPlayerMapping,
+  // Cage positions content inside the full display. Apply this only to runtime
+  // output and health checks, leaving CRUD, exports and desktop settings intact.
+  row => {
+    const mapping = toPlayerMapping(row);
+    return kioskMode ? { ...mapping, kiosk: true, transparent: true } : mapping;
+  },
 );
 
 export const updatePlayerMapping = promisifyRun(

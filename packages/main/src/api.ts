@@ -1,7 +1,7 @@
 import { updateObservedPlayerCurrent } from './screen';
 import { cancelFinitePlayback, isFinitePlaybackActive } from './finitePlaybackRegistry';
 import { invalidatePlaybackOutputs } from './playbackOutputState';
-import { BrowserWindow, app as electronApp } from 'electron';
+import { app as electronApp } from 'electron';
 import fs from 'fs';
 import os from 'node:os';
 import path from 'path';
@@ -29,6 +29,7 @@ import {
   updateGmibSchedulerJob,
 } from './gmibScheduler';
 import { getSensors } from './history';
+import kioskMode from './kioskMode';
 import localConfig from './localConfig';
 import { getOperatingSystem } from './operatingSystem';
 import {
@@ -122,14 +123,9 @@ import type { Screen } from '/@common/video';
 import { getIncomingSecret } from './secret';
 import { srpAuthRouter } from './srpAuthRuntime';
 import { broadcast } from './server';
-import { updateTest } from './screenOutput';
+import { reloadScreenOutput, updateTest } from './screenOutput';
 import { checkForUpdatesNoInteractive, updateAndRestart } from './updater';
-import {
-  findPlayerWindow,
-  findScreenParams,
-  findScreenWindow,
-  getAllScreenParams,
-} from './windowStore';
+import { findPlayerWindow, findScreenWindow, getAllScreenParams } from './windowStore';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:api`);
 
@@ -526,16 +522,13 @@ api.put('/screen', async (req, res, next) => {
   }
 });
 
-api.put('/screen/:id/reload', (req, res) => {
-  const params = findScreenParams(+req.params.id);
-  if (params) {
-    const win = BrowserWindow.fromId(params.id);
-    if (win) {
-      win.reload();
-      return res.end();
-    }
+api.put('/screen/:id/reload', async (req, res, next) => {
+  try {
+    if (await reloadScreenOutput(+req.params.id)) res.end();
+    else res.sendStatus(404);
+  } catch (error) {
+    next(error);
   }
-  return res.sendStatus(404);
 });
 
 api.get('/address', (req, res, next) => {
@@ -846,6 +839,7 @@ api.get('/announce', async (req, res) => {
     licenseState: getLicenseState(),
     ...(licenseSession && { licenseSession }),
     key: await machineId,
+    ...(kioskMode && { kioskMode: true }),
     autostart: localConfig.get('autostart'),
     exactWindowPlacement: localConfig.get('exactWindowPlacement'),
     info: {
@@ -910,6 +904,10 @@ api.post('/update', (req, res) => {
 });
 
 api.post('/autostart', (req, res) => {
+  if (kioskMode) {
+    res.status(409).send('Запуском GMIB в режиме киоска управляет системная служба');
+    return;
+  }
   const { value } = req.body;
   localConfig.set('autostart', !!value);
   res.end();

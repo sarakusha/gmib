@@ -3,6 +3,7 @@ import type { LicenseRuntimeStatus } from '/@common/license';
 type LocalWindowVisibility = {
   licenseStatus: LicenseRuntimeStatus;
   kiosk: boolean;
+  previouslyActivated: boolean;
   autostart: boolean;
   hidden: boolean;
 };
@@ -10,7 +11,10 @@ type LocalWindowVisibility = {
 export const shouldShowLocalWindow = ({
   licenseStatus,
   kiosk,
+  previouslyActivated,
   autostart,
   hidden,
 }: LocalWindowVisibility): boolean =>
-  licenseStatus !== 'active' || (!kiosk && !autostart && !hidden);
+  kiosk
+    ? licenseStatus === 'unlicensed' && !previouslyActivated
+    : licenseStatus !== 'active' || (!autostart && !hidden);

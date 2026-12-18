@@ -22,6 +22,7 @@ export const localConfigSchema: Schema<LocalConfig> = {
   exactWindowPlacement: { type: 'boolean', default: false },
   linuxPreferSoftwareDecoding: { type: 'boolean', default: false },
   localGmibHidden: { type: 'boolean', default: false },
+  kioskActivated: { type: 'boolean' },
   localPlayerTabs: {
     type: 'array',
     items: { type: 'integer' },

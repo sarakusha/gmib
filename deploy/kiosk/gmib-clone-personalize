@@ -14,7 +14,7 @@ import time
 ROOT = Path('/')
 STATE = Path('/var/lib/gmib-clone/state.json')
 LOCAL_KEYS = (
-    'announce', 'iv', 'signedLicense', 'pritunlUserId', 'knock', 'identifier',
+    'announce', 'iv', 'signedLicense', 'kioskActivated', 'pritunlUserId', 'knock', 'identifier',
     'salt', 'verifier', 'remoteAuth', 'hosts', 'health', 'taurusPasswords',
     'taurusConfigurationBackups',
 )

@@ -26,7 +26,7 @@ import { usePlayer } from '../api/player';
 import { toHexId } from '../utils';
 
 import { supportsFeature } from '/@common/capabilities';
-import { isRemoteSession, version } from '/@common/remote';
+import { isRemoteSession, kioskMode, version } from '/@common/remote';
 
 type Props = {
   id?: number | null;
@@ -198,6 +198,7 @@ const PlayerMappingDialog: React.FC<Props> = ({ playerId, open, onClose, id }) =
   const isObjectFitSupported = supportsFeature('playerObjectFit', version, isRemoteSession);
   const isShaderSupported = supportsFeature('playerShaders', version, isRemoteSession);
   const isZIndexSupported = supportsFeature('windowZIndex', version, isRemoteSession);
+  const kioskOutput = kioskMode && supportsFeature('kioskMode', version, isRemoteSession);
   const validDisplays = [
     ...displays.map(display => display.id),
     DefaultDisplays.None,
@@ -366,14 +367,20 @@ const PlayerMappingDialog: React.FC<Props> = ({ playerId, open, onClose, id }) =
                 >
                   <FormControlLabel
                     control={
-                      <Checkbox checked={values.kiosk} onChange={handleChange} name="kiosk" />
+                      <Checkbox
+                        checked={kioskOutput || values.kiosk}
+                        disabled={kioskOutput}
+                        onChange={handleChange}
+                        name="kiosk"
+                      />
                     }
                     label="На весь экран"
                   />
                   <FormControlLabel
                     control={
                       <Checkbox
-                        checked={values.transparent}
+                        checked={kioskOutput || values.transparent}
+                        disabled={kioskOutput}
                         onChange={handleChange}
                         name="transparent"
                       />
@@ -392,8 +399,14 @@ const PlayerMappingDialog: React.FC<Props> = ({ playerId, open, onClose, id }) =
                   label="Всегда сверху"
                 />
                 <FormHelperText>
-                  На Windows рекомендуется выбрать один из режимов <i>На весь экран</i> или{' '}
-                  <i>Прозрачность</i>.
+                  {kioskOutput ? (
+                    'В режиме киоска полноэкранный вывод и прозрачность включаются автоматически. Координаты задают положение видео внутри экрана.'
+                  ) : (
+                    <>
+                      На Windows рекомендуется выбрать один из режимов <i>На весь экран</i> или{' '}
+                      <i>Прозрачность</i>.
+                    </>
+                  )}
                 </FormHelperText>
                 {isObjectFitSupported && (
                   <FormControl fullWidth margin="normal">

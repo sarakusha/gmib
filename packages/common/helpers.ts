@@ -306,6 +306,7 @@ export type LocalConfig = {
   health: Health;
   localGmibHidden: boolean;
   localPlayerTabs?: number[];
+  kioskActivated?: boolean;
   salt?: string;
   verifier?: string;
   remoteAuth?: RemoteAuthCredentials;

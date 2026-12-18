@@ -63,6 +63,13 @@ const shouldShowCurrentLocalWindow = (): boolean =>
   shouldShowLocalWindow({
     licenseStatus: getLicenseState().status,
     kiosk: kioskMode,
+    previouslyActivated:
+      kioskMode &&
+      Boolean(
+        localConfig.get('kioskActivated') ||
+        localConfig.get('signedLicense') ||
+        localConfig.get('announce'),
+      ),
     autostart: localConfig.get('autostart'),
     hidden: localConfig.get('localGmibHidden'),
   });
@@ -73,6 +80,8 @@ const shouldPersistHiddenLocalGmib = (closingId: number): boolean => {
 };
 
 export const persistLocalWindowState = (): void => {
+  // Background kiosk tabs are runtime workers. Preserve the desktop session.
+  if (kioskMode) return;
   const visible = getVisibleWindowParams();
   const localPlayerTabs = visible.filter(isLocalPlayer).map(({ playerId }) => playerId);
   const hasLocalGmib = visible.some(params => isGmib(params) && params.host === 'localhost');
@@ -94,6 +103,7 @@ export const createAppWindow = (
   const browserWindow = createTabbedWindow(
     `${name ?? 'gmib'} (${address})` /* getTitle(port, hostName) */,
     gmibPreload,
+    kioskMode && (!isLocal || !shouldShowCurrentLocalWindow()),
   );
   if (isLocal) {
     browserWindow.once('ready-to-show', () => {
@@ -153,6 +163,10 @@ export const createAppWindow = (
 };
 
 export const createMainWindow = (): ManagedWindow => {
+  // Remember successful activation even if the license is later removed.
+  // This flag controls presentation only and never grants license rights.
+  if (kioskMode && getLicenseState().status === 'active' && !localConfig.get('kioskActivated'))
+    localConfig.set('kioskActivated', true);
   if (!kioskMode && !hasPersistedLocalTabs()) localConfig.set('localGmibHidden', false);
   if (!mainWindow) {
     const browserWindow = (mainWindow = createAppWindow());
@@ -219,8 +233,10 @@ export function createTestWindow(
     y,
     frame: false,
     // backgroundColor: '#000',
-    focusable: false,
-    fullscreenable: false,
+    focusable: kioskMode,
+    fullscreenable: kioskMode,
+    fullscreen: kioskMode,
+    kiosk: kioskMode,
     // simpleFullscreen: true,
     show: false,
     alwaysOnTop: true,

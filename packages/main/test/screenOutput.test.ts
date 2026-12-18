@@ -7,20 +7,33 @@ const mock = vi.hoisted(() => ({
   windows: new Map<number, any>(),
   params: new Map<number, any>(),
   hidden: false,
+  kiosk: false,
+  license: 'active',
+  createView: vi.fn(),
   createWindow: vi.fn(),
   arrange: vi.fn(),
   getScreen: vi.fn(),
 }));
+vi.mock('../src/kioskMode', () => ({
+  get default() {
+    return mock.kiosk;
+  },
+}));
 vi.mock('electron', () => ({
+  WebContentsView: class {
+    constructor() {
+      return mock.createView();
+    }
+  },
   BrowserWindow: { fromId: (id: number) => mock.windows.get(id) },
   screen: {
     getPrimaryDisplay: () => ({ id: 1, bounds: { x: 0, y: 0 } }),
-    getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0 } }],
+    getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }],
   },
 }));
 vi.mock('../src/config', () => ({ port: 9001 }));
 vi.mock('../src/machineId', () => ({ default: Promise.resolve('machine') }));
-vi.mock('../src/licenseState', () => ({ getLicenseState: () => ({ status: 'active' }) }));
+vi.mock('../src/licenseState', () => ({ getLicenseState: () => ({ status: mock.license }) }));
 vi.mock('../src/mainWindow', () => ({ createTestWindow: mock.createWindow }));
 vi.mock('../src/openHandler', () => ({
   arrangeOutputWindows: mock.arrange,
@@ -34,13 +47,14 @@ vi.mock('../src/outputVisibility', () => ({ isScreenOutputHidden: () => mock.hid
 vi.mock('../src/windowStore', () => ({
   createSearchParams: () => new URLSearchParams(),
   findScreenParams: (id: number) => mock.params.get(id),
+  findScreenWindow: (id: number) => mock.windows.get(mock.params.get(id)?.id),
   isEqualOptions: (scr: Screen, prev: Screen) => scr.test === prev.test,
   registerScreen: (window: { id: number }, scr: Screen) => {
     mock.params.set(scr.id, { ...scr, id: window.id });
   },
 }));
 
-import { getScreenOutputError, updateTest } from '../src/screenOutput';
+import { getScreenOutputError, reloadScreenOutput, updateTest } from '../src/screenOutput';
 
 const scr: Screen = {
   id: 9,
@@ -78,7 +92,10 @@ const createWindow = () => {
       window.visible = true;
     }),
     close: vi.fn(),
+    reload: vi.fn(),
     setKiosk: vi.fn(),
+    contentView: { addChildView: vi.fn() },
+    setBounds: vi.fn(),
     setAlwaysOnTop: vi.fn(),
     setPosition: vi.fn(),
     setSize: vi.fn(),
@@ -97,6 +114,8 @@ beforeEach(() => {
   mock.windows.clear();
   mock.params.clear();
   mock.hidden = false;
+  mock.kiosk = false;
+  mock.license = 'active';
   mock.getScreen.mockResolvedValue(scr);
   window = createWindow();
   mock.createWindow.mockReturnValue(window);
@@ -106,6 +125,71 @@ afterEach(() => {
 });
 
 describe('screen output loading', () => {
+  it('places a test page inside a transparent fullscreen kiosk window, moves it and closes its renderer', async () => {
+    mock.kiosk = true;
+    const contents = Object.assign(new EventEmitter(), {
+      userAgent: 'test',
+      isDestroyed: () => false,
+      loadURL: vi.fn(),
+      insertCSS: vi.fn(),
+      close: vi.fn(),
+    });
+    const view = { webContents: contents, setBounds: vi.fn(), setBackgroundColor: vi.fn() };
+    mock.createView.mockReturnValue(view);
+    const page = { ...scr, left: 40, top: 32, width: 1280, height: 426, outputTransparent: false };
+    await updateTest(page);
+    expect(mock.createWindow).toHaveBeenCalledWith(1920, 1080, 0, 0);
+    expect(window.setKiosk).toHaveBeenCalledWith(true);
+    expect(window.setPosition).not.toHaveBeenCalled();
+    expect(window.setSize).not.toHaveBeenCalled();
+    expect(window.contentView.addChildView).toHaveBeenCalledWith(view);
+    expect(view.setBackgroundColor).toHaveBeenCalledWith('#00000000');
+    expect(view.setBounds).toHaveBeenCalledWith({ x: 40, y: 32, width: 1280, height: 426 });
+    expect(contents.loadURL).toHaveBeenCalledOnce();
+    expect(window.loadURL).not.toHaveBeenCalled();
+    expect(contents.insertCSS).toHaveBeenCalledWith(
+      expect.not.stringContaining('background: transparent'),
+    );
+    const moved = { ...page, top: 458, height: 54, outputTransparent: true };
+    mock.getScreen.mockResolvedValue(moved);
+    const moving = updateTest(moved, true);
+    expect(await reloadScreenOutput(page.id)).toBe(true);
+    await moving;
+    expect(contents.loadURL).toHaveBeenCalledTimes(3);
+    expect(window.reload).not.toHaveBeenCalled();
+    expect(mock.createView).toHaveBeenCalledOnce();
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 40, y: 458, width: 1280, height: 54 });
+    expect(contents.insertCSS).toHaveBeenLastCalledWith(
+      expect.stringContaining('background: transparent'),
+    );
+    expect(window.visible).toBe(true);
+    window.emit('closed');
+    expect(contents.close).toHaveBeenCalledOnce();
+  });
+
+  it('only reloads existing outputs and keeps native reload on desktops', async () => {
+    expect(await reloadScreenOutput(scr.id)).toBe(false);
+    await updateTest(scr);
+    expect(await reloadScreenOutput(scr.id)).toBe(true);
+    expect(window.reload).toHaveBeenCalledOnce();
+    expect(mock.getScreen).not.toHaveBeenCalled();
+  });
+
+  it.each(['unlicensed', 'expired'])(
+    'keeps test pages off the activation or blank screen when %s',
+    async status => {
+      mock.kiosk = true;
+      mock.license = status;
+      await updateTest(scr);
+      expect(mock.createWindow).not.toHaveBeenCalled();
+      mock.kiosk = false;
+      await updateTest(scr);
+      expect(window.visible).toBe(true);
+      expect(window.setKiosk).toHaveBeenCalledWith(false);
+      expect(window.setSize).toHaveBeenCalledWith(800, 400);
+    },
+  );
+
   it('hides an HTTP error page and reloads it on the next show with identical options', async () => {
     window.loadURL.mockImplementationOnce(async () => {
       window.webContents.emit('did-navigate', {}, window.webContents.getURL(), 404, 'Not Found');

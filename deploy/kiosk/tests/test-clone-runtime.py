@@ -42,7 +42,7 @@ class CloneTests(unittest.TestCase):
         self.write('/home/gmib/customer/identity', 'customer-managed')
         self.write('/home/gmib/.config/gmib/gmib-local.json', json.dumps({
             'signedLicense': 'secret', 'announce': 'legacy', 'iv': 'vector', 'identifier': 'parent',
-            'remoteAuth': {'secret': 'value'}, 'autoUpdate': True,
+            'remoteAuth': {'secret': 'value'}, 'autoUpdate': True, 'kioskActivated': True,
         }))
         self.write('/var/lib/gmib-provision/complete', 'parent-profile')
         self.write('/var/lib/systemd/random-seed', 'parent-seed')

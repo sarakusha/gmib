@@ -10,6 +10,7 @@ import debounce from 'lodash/debounce';
 import sortBy from 'lodash/sortBy';
 
 import { listExternalMibs } from './externalMibs';
+import { isKioskHost } from './kioskMode';
 import localConfig from './localConfig';
 import { linuxAutostart } from './linux';
 import relaunch from './relaunch';
@@ -216,7 +217,9 @@ const remoteMenu = (params?: WindowParams): AppMenuItem | undefined => {
       {
         label: 'Автозапуск',
         type: 'checkbox',
+        visible: !isKioskHost(gmibParams),
         click: () => {
+          if (isKioskHost(gmibParams)) return;
           void (async () => {
             const value = !gmibParams.autostart;
             try {

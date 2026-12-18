@@ -45,6 +45,7 @@ export type GmibWindowParams = CommonWindowParams & {
   info?: Partial<Host>;
   machineId?: string;
   licenseState?: LicenseRuntimeState;
+  kioskMode?: boolean;
   autostart?: boolean;
   exactWindowPlacement?: boolean;
   update: (update: Partial<Pick<GmibWindowParams, GmibVariables>>) => GmibWindowParams;

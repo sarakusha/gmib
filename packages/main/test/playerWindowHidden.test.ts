@@ -8,6 +8,9 @@ const mock = vi.hoisted(() => ({
   register: vi.fn(),
   watch: vi.fn(),
   getPlayer: vi.fn(),
+  getPlayers: vi.fn(),
+  kiosk: false,
+  config: vi.fn(),
   activateMain: vi.fn(),
   auth: vi.fn(),
   resolveMain: undefined as undefined | (() => void),
@@ -15,7 +18,14 @@ const mock = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { once: vi.fn(), isPackaged: true }, dialog: {} }));
 vi.mock('../src/authRequest', () => ({ default: mock.auth }));
 vi.mock('../src/db', () => ({ dbReady: Promise.resolve() }));
-vi.mock('../src/localConfig', () => ({ default: { get: vi.fn() } }));
+vi.mock('../src/localConfig', () => ({ default: { get: mock.config } }));
+vi.mock('../src/config', () => ({ port: 19002 }));
+vi.mock('../src/kioskMode', () => ({
+  get default() {
+    return mock.kiosk;
+  },
+  isKioskHost: () => mock.kiosk,
+}));
 vi.mock('../src/mainWindow', () => ({
   default: new Promise<void>(resolve => {
     mock.resolveMain = resolve;
@@ -30,7 +40,7 @@ vi.mock('../src/playerOutputHealth', () => ({ watchPlayerOutput: mock.watch }));
 vi.mock('../src/relaunch', () => ({ default: vi.fn(), needRestart: vi.fn() }));
 vi.mock('../src/screen', () => ({
   getPlayer: mock.getPlayer,
-  getPlayers: vi.fn(),
+  getPlayers: mock.getPlayers,
   isPlayerActive: vi.fn(),
   updateShowPlayer: vi.fn(),
 }));
@@ -42,7 +52,7 @@ vi.mock('../src/windowStore', () => ({
 }));
 
 import type { GmibWindowParams } from '/@common/WindowParams';
-import { openPlayer } from '../src/playerWindow';
+import { launchPlayers, openPlayer } from '../src/playerWindow';
 
 const params = { id: 0, type: 'gmib', host: 'localhost', nibusPort: 19001 } as GmibWindowParams;
 const createWindow = () =>
@@ -60,11 +70,33 @@ const createWindow = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mock.kiosk = false;
   mock.find.mockReturnValue(undefined);
   mock.getPlayer.mockResolvedValue({ id: 1, name: 'Local' });
 });
 
 describe('hidden local player startup', () => {
+  it('ignores restored tabs and starts only playing kiosk playlists before local UI registration', async () => {
+    mock.kiosk = true;
+    mock.config.mockImplementation(key => (key === 'localPlayerTabs' ? [1, 2] : false));
+    mock.getPlayers.mockResolvedValue([
+      { id: 1, autoPlay: true, playlistId: 7 },
+      { id: 2, autoPlay: false, playlistId: 8 },
+      { id: 3, autoPlay: true },
+    ]);
+    const window = createWindow();
+    mock.create.mockReturnValue(window);
+    await launchPlayers();
+    await vi.waitFor(() => expect(mock.register).toHaveBeenCalledOnce());
+    window.emit('ready-to-show');
+    expect(mock.getPlayer).toHaveBeenCalledExactlyOnceWith(1);
+    expect(mock.create).toHaveBeenCalledWith(expect.anything(), expect.anything(), true);
+    expect(window.loadURL.mock.calls[0][0]).toContain('kioskMode=1');
+    expect(window.show).not.toHaveBeenCalled();
+    expect(mock.activateMain).not.toHaveBeenCalled();
+    expect(mock.config).not.toHaveBeenCalledWith('localPlayerTabs');
+  });
+
   it('opens before the main GMIB window exists without activating any tab', async () => {
     const window = createWindow();
     mock.create.mockReturnValue(window);

@@ -8,7 +8,9 @@ import type { Player } from '/@common/video';
 
 import authRequest from './authRequest';
 import { dbReady } from './db';
+import kioskMode, { isKioskHost } from './kioskMode';
 import localConfig from './localConfig';
+import { getLocalPlayerConnection } from './localPlayerConnection';
 import main, { activateMainWindow } from './mainWindow';
 import type { CloseEvent, ManagedWindow } from './managedWindow';
 import { installWindowOpenHandler } from './openHandler';
@@ -114,7 +116,8 @@ export const openPlayer = async (
   id: number,
   options?: Options,
 ): Promise<ManagedWindow | undefined> => {
-  const { gmibParams = getAllGmibParams()[0], hidden = false } = options ?? {};
+  const gmibParams = options?.gmibParams ?? getLocalPlayerConnection();
+  const hidden = kioskMode || options?.hidden;
   const { host, nibusPort, info } = gmibParams;
   const isRemote = host !== 'localhost';
   let player: Player | undefined;
@@ -145,6 +148,7 @@ export const openPlayer = async (
       port: `${nibusPort}`,
     });
     if (info?.version) query.set('version', info.version);
+    if (isKioskHost(gmibParams)) query.set('kioskMode', '1');
     const url =
       isDevRuntime && import.meta.env.VITE_DEV_SERVER_URL
         ? `${import.meta.env.VITE_DEV_SERVER_URL}player.html?${query.toString()}`
@@ -153,6 +157,7 @@ export const openPlayer = async (
     browserWindow = createTabbedWindow(
       isRemote ? `${info?.name ?? host}:${title}` : title,
       isRemote ? remotePreload : preload,
+      kioskMode,
     );
     registerPlayer(browserWindow, { host, port: nibusPort, playerId: id }, gmibParams);
     isQuitting = false;
@@ -246,7 +251,8 @@ export const openPlayer = async (
 export const launchPlayers = async () => {
   await dbReady;
   const players = await getPlayers();
-  const localPlayerTabs = localConfig.get('localPlayerTabs');
+  // In kiosk mode only the player's saved playback state controls startup.
+  const localPlayerTabs = kioskMode ? undefined : localConfig.get('localPlayerTabs');
   if (localPlayerTabs) {
     const gmibParams = await waitForLocalGmibParams();
     const restored = gmibParams

@@ -10,6 +10,8 @@ import { findById } from '/@common/helpers';
 import { port } from './config';
 import machineId from './machineId';
 import { getLicenseState } from './licenseState';
+import kioskMode from './kioskMode';
+import { placeKioskScreen } from './kioskScreenView';
 import { createTestWindow } from './mainWindow';
 import { arrangeOutputWindows, configureOutputWindowInteractivity } from './openHandler';
 import { getPage } from './page';
@@ -18,6 +20,7 @@ import { isScreenOutputHidden } from './outputVisibility';
 import {
   createSearchParams,
   findScreenParams,
+  findScreenWindow,
   isEqualOptions,
   registerScreen,
 } from './windowStore';
@@ -83,7 +86,11 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
   }
   const page = scr.test ? await getPage(scr.test) : undefined;
   if (win?.isDestroyed()) return;
-  if (!display || !page || (!page.permanent && getLicenseState().status !== 'active')) {
+  if (
+    !display ||
+    !page ||
+    ((kioskMode || !page.permanent) && getLicenseState().status !== 'active')
+  ) {
     win?.hide();
     return;
   }
@@ -95,19 +102,28 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
     '${resources}',
     process.resourcesPath,
   );
-  const windowBounds = {
-    x: scr.left + display.bounds.x,
-    y: scr.top + display.bounds.y,
-    width: scr.width,
-    height: scr.height,
-  };
+  const windowBounds = kioskMode
+    ? display.bounds
+    : {
+        x: scr.left + display.bounds.x,
+        y: scr.top + display.bounds.y,
+        width: scr.width,
+        height: scr.height,
+      };
   const isNewWindow = !win;
   const testWindow =
     win ??
     createTestWindow(windowBounds.width, windowBounds.height, windowBounds.x, windowBounds.y);
   configureOutputWindowInteractivity(testWindow);
   registerScreen(testWindow, scr);
-  const contents = testWindow.webContents;
+  const contents = kioskMode
+    ? placeKioskScreen(testWindow, {
+        x: scr.left,
+        y: scr.top,
+        width: scr.width,
+        height: scr.height,
+      })
+    : testWindow.webContents;
   const unavailable = () => testWindow.isDestroyed() || contents.isDestroyed();
   const recordError = (message: string) => {
     if (unavailable()) return;
@@ -145,10 +161,15 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
       if (retryTimer) clearTimeout(retryTimer);
     });
   }
-  testWindow.setKiosk(false);
   testWindow.setAlwaysOnTop(true, 'screen-saver');
-  testWindow.setPosition(windowBounds.x, windowBounds.y);
-  testWindow.setSize(windowBounds.width, windowBounds.height);
+  if (kioskMode) {
+    testWindow.setBounds(windowBounds, false);
+    testWindow.setKiosk(true);
+  } else {
+    testWindow.setKiosk(false);
+    testWindow.setPosition(windowBounds.x, windowBounds.y);
+    testWindow.setSize(windowBounds.width, windowBounds.height);
+  }
   if (page.userAgent && !contents.userAgent.includes(page.userAgent)) {
     void machineId.then(mid => {
       if (unavailable()) return;
@@ -159,7 +180,8 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
     testWindow.hide();
     loadErrors.delete(testWindow);
     try {
-      await testWindow.loadURL(url);
+      if (kioskMode) await contents.loadURL(url);
+      else await testWindow.loadURL(url);
       if (unavailable() || loadErrors.has(testWindow)) return;
       await contents.insertCSS(
         scr.outputTransparent ? `${hideCursorCSS}\n${transparentOutputCSS}` : hideCursorCSS,
@@ -181,3 +203,22 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
 
 export const updateTest = (scr: Screen, force = false): Promise<void> =>
   queueUpdate(scr.id, () => updateTestImpl(scr, force));
+
+export const reloadScreenOutput = async (id: number): Promise<boolean> => {
+  const window = findScreenWindow(id);
+  if (!window || window.isDestroyed()) return false;
+  if (!kioskMode) {
+    window.reload();
+    return true;
+  }
+  // The kiosk host is empty. Reload the page and its CSS using the latest
+  // geometry, after any in-flight change to this screen has finished.
+  let found = false;
+  await queueUpdate(id, async () => {
+    const current = await getScreen(id);
+    if (!current || window.isDestroyed()) return;
+    found = true;
+    await updateTestImpl(current, true);
+  });
+  return found;
+};

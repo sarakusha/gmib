@@ -24,6 +24,7 @@ type Tab = {
   title: string;
   view: WebContentsView;
   window: TabWindow;
+  backgroundOnly: boolean;
   hidden: boolean;
   destroyed: boolean;
 };
@@ -53,6 +54,7 @@ class TabWindow extends EventEmitter implements ManagedWindow {
   }
 
   focus() {
+    if (this.tab.backgroundOnly) return;
     this.manager.activate(this.tab.id);
     this.webContents.focus();
   }
@@ -145,7 +147,7 @@ class TabbedWindow {
     this.layout();
   }
 
-  createTab(title: string, webPreferences: WebPreferences): ManagedWindow {
+  createTab(title: string, webPreferences: WebPreferences, backgroundOnly: boolean): ManagedWindow {
     const view = new WebContentsView({ webPreferences });
     const tab = {
       // Tab handles share windowStore with native BrowserWindow handles. Keep
@@ -153,7 +155,8 @@ class TabbedWindow {
       id: -view.webContents.id,
       title,
       view,
-      hidden: false,
+      backgroundOnly,
+      hidden: backgroundOnly,
       destroyed: false,
     } as Omit<Tab, 'window'>;
     const window = new TabWindow(this, tab);
@@ -167,7 +170,7 @@ class TabbedWindow {
     view.webContents.on('page-title-updated', (event: Event) => {
       event.preventDefault();
     });
-    if (this.activeId === undefined) this.select(tab.id);
+    if (!backgroundOnly && this.activeId === undefined) this.select(tab.id);
     this.render();
     this.layout();
     emitChange();
@@ -176,7 +179,7 @@ class TabbedWindow {
 
   activate(id: number) {
     const tab = this.tabs.find(item => item.id === id);
-    if (!tab || tab.destroyed) return;
+    if (!tab || tab.destroyed || tab.backgroundOnly) return;
     tab.hidden = false;
     this.select(id);
     this.window.contentView.addChildView(tab.view);
@@ -596,7 +599,11 @@ const getManager = () => {
   return manager;
 };
 
-export const createTabbedWindow = (title: string, preload: string): ManagedWindow => {
+export const createTabbedWindow = (
+  title: string,
+  preload: string,
+  backgroundOnly = false,
+): ManagedWindow => {
   const webPreferences: WebPreferences = {
     webviewTag: false,
     preload,
@@ -605,7 +612,7 @@ export const createTabbedWindow = (title: string, preload: string): ManagedWindo
     contextIsolation: true,
     sandbox: false,
   };
-  return getManager().createTab(title, webPreferences);
+  return getManager().createTab(title, webPreferences, backgroundOnly);
 };
 
 export const getTabbedBrowserWindow = (): BrowserWindow | undefined => manager?.window;

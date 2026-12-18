@@ -21,6 +21,7 @@ export type FeatureName =
   | 'novastarEthernetDiagnostics'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
+  | 'kioskMode'
   | 'playerEngine'
   | 'playerConfiguration'
   | 'playerObjectFit'
@@ -69,6 +70,7 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarEthernetDiagnostics: '5.8.1',
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
+  kioskMode: '5.8.4',
   playerEngine: '4.11.0',
   playerConfiguration: '5.6.10',
   playerObjectFit: '4.11.1',
@@ -121,6 +123,8 @@ export const supportsFeature = (
 ): boolean => {
   if (!isRemoteSession) return true;
   const comparison = compareVersions(version, minimumVersions[feature]);
-  // Full configuration writes have no endpoint-level fallback for an unknown field.
-  return comparison === undefined ? feature !== 'novastarMasterPriority' : comparison >= 0;
+  // A full configuration write and a kiosk-specific UI both require a known host version.
+  if (comparison === undefined)
+    return feature !== 'novastarMasterPriority' && feature !== 'kioskMode';
+  return comparison >= 0;
 };

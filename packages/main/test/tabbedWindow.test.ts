@@ -66,6 +66,27 @@ const create = async () => {
 };
 
 describe('window tab selection history', () => {
+  it('keeps kiosk workers out of the visible tabs even on show, focus and tab switching', async () => {
+    const api = await import('../src/tabbedWindow');
+    const main = api.createTabbedWindow('GMIB', '/test/preload', true);
+    const player = api.createTabbedWindow('Player', '/test/preload', true);
+    main.hide();
+    player.show();
+    main.focus();
+    api.activateNextTabbedWindow();
+    api.activateTabbedWindow(player.id);
+    expect(api.getTabbedWindowById(player.id)).toBe(player);
+    expect(api.getActiveTabbedWindow()).toBeUndefined();
+    expect(api.getTabbedWindowItems()).toEqual([]);
+    expect(api.getTabbedBrowserWindow()?.isVisible()).toBe(false);
+    expect(mocks.windowFocus).not.toHaveBeenCalled();
+    const activation = api.createTabbedWindow('Activation', '/test/preload');
+    activation.show();
+    expect(api.getActiveTabbedWindow()).toBe(activation);
+    activation.hide();
+    expect(api.getTabbedBrowserWindow()?.isVisible()).toBe(false);
+  });
+
   it('returns through the previous selected tabs instead of the first tab', async () => {
     const { a, b, c, getActiveTabbedWindow } = await create();
     a.show();

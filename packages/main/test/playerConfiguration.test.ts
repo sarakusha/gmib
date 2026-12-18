@@ -10,8 +10,14 @@ const mocks = await vi.hoisted(async () => {
   const pathModule = await import('node:path');
   return {
     root: await fsModule.mkdtemp(pathModule.join(osModule.tmpdir(), 'gmib-player-config-')),
+    kiosk: false,
   };
 });
+vi.mock('../src/kioskMode', () => ({
+  get default() {
+    return mocks.kiosk;
+  },
+}));
 vi.mock('electron', () => ({ app: { getPath: () => mocks.root, on: vi.fn(), quit: vi.fn() } }));
 vi.mock('electron-log', () => ({ default: { log: vi.fn() } }));
 
@@ -23,7 +29,11 @@ import {
   withIsolatedDatabaseTransaction,
 } from '../src/db';
 import { exportPlayerConfiguration, importPlayerConfiguration } from '../src/playerConfiguration';
-import { getPlayerMappings, insertPlayerMapping } from '../src/playerMapping';
+import {
+  getPlayerMappings,
+  getPlayerMappingsForPlayer,
+  insertPlayerMapping,
+} from '../src/playerMapping';
 import { getPlayers, insertPlayer } from '../src/screen';
 
 const fixture = (): PlayerConfiguration => ({
@@ -65,6 +75,7 @@ const fixture = (): PlayerConfiguration => ({
 });
 
 beforeEach(async () => {
+  mocks.kiosk = false;
   await dbReady;
   await promisifyRun('DROP TRIGGER IF EXISTS reject_import_mapping')();
   await promisifyRun('DELETE FROM playerMapping')();
@@ -75,6 +86,37 @@ beforeEach(async () => {
 afterAll(async () => {
   await closeDatabase();
   await fs.rm(mocks.root, { recursive: true, force: true });
+});
+
+it('overrides fullscreen and transparency only at runtime in the kiosk', async () => {
+  const { lastID: player } = await insertPlayer({ name: 'Борода' });
+  await insertPlayerMapping({
+    player,
+    name: 'Output',
+    left: 0,
+    top: 458,
+    width: 1280,
+    height: 54,
+    display: -1,
+    kiosk: false,
+    transparent: false,
+    zIndex: 10,
+  });
+  const [stored] = await getPlayerMappings();
+  expect(stored).toMatchObject({ kiosk: false, transparent: false });
+  mocks.kiosk = true;
+  expect(await getPlayerMappingsForPlayer(player)).toEqual([
+    { ...stored, kiosk: true, transparent: true },
+  ]);
+  expect(await getPlayerMappings()).toEqual([stored]);
+  expect((await exportPlayerConfiguration([])).players[0].mappings[0]).toMatchObject({
+    kiosk: false,
+    transparent: false,
+    top: 458,
+    height: 54,
+  });
+  mocks.kiosk = false;
+  expect(await getPlayerMappingsForPlayer(player)).toEqual([stored]);
 });
 
 it('appends clones with fresh relationships and unique names, preserving existing data', async () => {
