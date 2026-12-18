@@ -277,7 +277,11 @@ Let's Encrypt key: an installer kept in storage would stop enrolling after certi
 
 ## Installation
 
-Write the ISO to the installer USB in raw/DD mode (for example, with Rufus or Etcher). After the raw
+Starting with **5.8.3-patch4**, copy the ISO file to a Ventoy USB drive and select it in the
+Ventoy menu. When booting a virtual ISO or when the installation device cannot be uniquely
+identified, the installer skips customer SSH key import and retains the built-in administrator key.
+
+To add customer SSH keys, write the ISO in raw/DD mode with Rufus or Etcher. After the raw
 write, the same USB automatically exposes a 16 MiB FAT partition labeled `GMIB-SETUP` with
 `authorized_keys`. Add customer public keys there before booting or installing. The customer private
 keys stay on their laptop. An empty or comments-only file keeps the built-in administrator key. A bad,
@@ -299,8 +303,8 @@ depend on its reported capacity being accurate. Do not use the default image on 
 multiple internal disks: build that batch with `--target-disk`, `--target-model`, or
 `--target-serial` instead.
 
-The installer powers the computer off when complete. Remove the USB drive, power it on, and enter a
-one-time enrollment code on the provisioning screen. After the VPN connects, the machine reboots and
+The installer powers the computer off when complete. Remove the USB drive, power it on, select option 1,
+and enter a one-time enrollment code. After the VPN connects, the machine reboots and
 starts the GMIB kiosk automatically.
 
 Use `sudo gmib-zabbix-configure status` for sanitized monitoring state or
@@ -340,7 +344,7 @@ For a rebuild of the same version, pass `--image-revision patch1` to add `-patch
 `-ubuntu`. The server script forwards the revision to the publisher automatically.
 For manual builds, include the suffix in the filename and pass the same option to both
 the builder and `publish-image.sh`. The manifest and `/etc/gmib/image-release` record the
-revision separately from the GMIB version. The published 5.8.3 image retains its `-patch3` suffix.
+revision separately from the GMIB version. The 5.8.3 Ventoy fix explicitly uses revision `patch4`.
 
 Since version 5.6.7, supervised updates avoid launching a second AppImage. The kiosk service
 restarts the session with its full arguments and cleans up child processes.

@@ -33,15 +33,18 @@ def select_partition(mount, devices):
         raise RuntimeError('Cannot identify the ISO mounted at /cdrom.')
     if not re.fullmatch(r'[0-9]+:[0-9]+', mounted[0].get('maj:min', '')):
         raise RuntimeError('Cannot identify the installation media kernel device ID.')
+    # Ventoy exposes the ISO as a virtual device. Its backing USB partitions
+    # are not the ISO's setup partition, even if one has the expected label.
+    if re.fullmatch(r'/dev/(?:mapper/ventoy|dm-[0-9]+|loop[0-9]+|sr[0-9]+)',
+                    mounted[0].get('source') or ''):
+        return None
     rows = list(flatten(devices.get('blockdevices', [])))
     source = [row for row in rows if row.get('maj:min') == mounted[0].get('maj:min')]
-    if len(source) != 1:
-        raise RuntimeError('Cannot uniquely identify the installation media device.')
-    source = source[0]
-    if source.get('type') not in ('disk', 'part'):
-        # Optical drives and ISO-file boot (e.g. loop/Ventoy) have no supported
-        # writable sibling. Never search unrelated USB disks as a fallback.
+    # A virtual device can be missing or repeated under several parents.
+    # Only import keys when the installation disk is unambiguous.
+    if len(source) != 1 or source[0].get('type') not in ('disk', 'part'):
         return None
+    source = source[0]
     if source['type'] == 'part':
         parent = source.get('pkname')
         disks = [row for row in rows if row.get('name') == parent and row.get('type') == 'disk']
@@ -171,7 +174,7 @@ def merge_keys(target, user, keys):
 def import_keys(target, user):
     device = discover_partition()
     if device is None:
-        print('GMIB-SETUP partition not present on the installation media; built-in SSH keys retained.')
+        print('No uniquely linked GMIB-SETUP partition; skipping customer SSH keys and retaining the built-in key.')
         return
     with tempfile.TemporaryDirectory(prefix='gmib-setup-') as temporary:
         command('mount', '-t', 'vfat', '-o', 'ro,nosuid,nodev,noexec', device, temporary)

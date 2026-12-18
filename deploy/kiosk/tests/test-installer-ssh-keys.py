@@ -78,6 +78,28 @@ class InstallerKeyTests(unittest.TestCase):
             mount = {'filesystems': [{'source': '/dev/sr0', 'maj:min': '11:0', 'fstype': 'iso9660'}]}
             self.assertIsNone(helper.select_partition(mount, devices))
 
+    def test_virtual_iso_never_imports_keys_from_backing_or_unrelated_disks(self):
+        for source in ('/dev/mapper/ventoy', '/dev/dm-0', '/dev/loop0', '/dev/sr0'):
+            with self.subTest(source=source):
+                # Even a misleading physical match must not enable an import.
+                mount = {'filesystems': [dict(MOUNT['filesystems'][0], source=source)]}
+                self.assertIsNone(helper.select_partition(mount, inventory()))
+
+    def test_unresolved_or_repeated_iso_device_keeps_builtin_access_without_mounting(self):
+        mount = {'filesystems': [{'source': '/dev/disk/by-label/GMIB_KIOSK_2404',
+                                  'maj:min': '252:0', 'fstype': 'iso9660'}]}
+        for count in (0, 2):
+            with self.subTest(matches=count):
+                devices = inventory()
+                for disk in devices['blockdevices'][:count]:
+                    disk['children'].append({'name': '/dev/mapper/ventoy', 'type': 'dm',
+                                             'pkname': disk['name'], 'maj:min': '252:0'})
+                with patch.object(helper, 'command', side_effect=[json.dumps(mount),
+                                                                  json.dumps(devices)]) as command:
+                    helper.import_keys(self.target, 'admin')
+                self.assertEqual([call.args[0] for call in command.call_args_list], ['findmnt', 'lsblk'])
+                self.assertEqual(self.authorized.read_text(), self.original)
+
     def test_multiple_siblings_or_nonfat_partition_are_errors(self):
         devices = inventory()
         devices['blockdevices'][0]['children'].append(dict(devices['blockdevices'][0]['children'][1],
