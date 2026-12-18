@@ -296,16 +296,19 @@ exposing it as a filesystem while keeping it available to the OS. The extra boot
 disappeared on the tested AMI firmware; reading the partition was verified on macOS and Linux.
 Windows visibility and other firmware implementations have not been physically verified.
 
-Writing this ISO to USB and booting it starts an unattended install that **erases the selected target
-disk without confirmation**. Starting with 5.8.3-patch5 the default selects the largest detected
-internal SATA, PCIe NVMe or eMMC disk (eMMC requires boot0 and boot1). USB, SD cards, virtual
-devices and the physical disks backing the installer, including Ventoy, are excluded. If the
-media cannot be traced, the disk inventory changes, no disk qualifies or the largest size is
-tied, installation stops before partitioning.
+Starting with 5.8.3-patch6 the local console asks for confirmation before partitioning.
+Use Up/Down and Enter to select a disk. The largest appears first. If only one disk qualifies,
+the installer goes straight to confirmation. **Installation erases the entire selected disk.**
+Check its model, capacity and serial number. Cancel is selected by default. Press Right and Enter
+to install. Backspace returns to the list. Esc cancels. After cancellation, press F5 to retry
+or use the power button to shut down. Older images can erase a disk without confirmation.
 
-Back up data and disconnect unnecessary drives, especially external eSATA drives. For unusual
-hardware, build with one of `--target-disk`, `--target-model` or `--target-serial`. These options
-bypass automatic filtering, so specify a unique target.
+The menu lists detected internal SATA, PCIe NVMe and eMMC disks (eMMC requires boot0 and boot1).
+USB, SD cards, virtual devices and the physical disks backing the installer, including Ventoy,
+are excluded. Missing targets, console errors or disk changes during selection stop partitioning.
+Back up data and disconnect unnecessary drives, especially external eSATA drives.
+As of patch6, `--target-disk`, `--target-model` and `--target-serial` narrow the eligible list
+and still require local confirmation.
 
 The installer powers the computer off when complete. Remove the USB drive, power it on, select option 1,
 and enter a one-time enrollment code. After the VPN connects, the machine reboots and

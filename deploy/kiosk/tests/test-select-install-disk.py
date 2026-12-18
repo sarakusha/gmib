@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Exercise the early disk selector on synthetic sysfs trees only."""
+import curses
+import json
 import os
 from pathlib import Path
 import runpy
+import select
+import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 selector = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'select-install-disk'))
 SATA = 'pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sda'
@@ -29,7 +34,7 @@ class DiskSelectionTest(unittest.TestCase):
     def disk(self, path, size):
         node = self.root / 'devices' / path
         (node / 'slaves').mkdir(parents=True)
-        for flag, value in [('ro', 0), ('removable', 0), ('size', size)]:
+        for flag, value in [('ro', 0), ('removable', 0), ('size', size), ('diskseq', 123)]:
             (node / flag).write_text(str(value) + '\n')
         (self.root / 'class/block' / node.name).symlink_to(node)
         return node
@@ -49,7 +54,11 @@ class DiskSelectionTest(unittest.TestCase):
 
     def select(self):
         disks = selector['eligible_disks'](self.root, self.mountinfo)
-        return selector['select_install_disk'](self.root, disks)
+        choices = selector['disk_choices']({node: selector['disk_info'](node, size)
+                                            for node, size in disks.items()}, 'largest', '')
+        if not choices:
+            raise RuntimeError('No eligible disks')
+        return selector['select_install_disk'](self.root, *choices[0])
 
     def test_largest_across_buses(self):
         mmc = self.disk(MMC, 64)
@@ -68,8 +77,9 @@ class DiskSelectionTest(unittest.TestCase):
         (nvme / 'size').write_text('1024')
         self.assertEqual(self.select(), {'path': '/dev/nvme0n1', 'devpath': '/devices/' + NVME, 'size': 'largest'})
         (nvme / 'size').write_text('512')
-        with self.assertRaisesRegex(RuntimeError, 'largest'):
-            self.select()
+        candidates = {node: selector['disk_info'](node, 512) for node in (sata, nvme)}
+        choices = selector['disk_choices'](candidates, 'largest', '')
+        self.assertEqual([node for node, info in choices], [nvme, sata])
 
     def test_ventoy_multiple_backing_devices_and_direct_media(self):
         sata = self.disk(SATA, 1024)
@@ -137,10 +147,114 @@ class DiskSelectionTest(unittest.TestCase):
 
     def test_unstable_enumeration_aborts_before_writing(self):
         with patch('subprocess.run') as run, patch('time.sleep'), \
-                patch.dict(selector['main'].__globals__, scan=unittest.mock.Mock(side_effect=[{}, {SATA: 1}])):
+                patch.dict(selector['main'].__globals__, scan=Mock(side_effect=[{}, {SATA: 1}])):
             run.return_value.returncode = 1
             with self.assertRaisesRegex(RuntimeError, 'changed'):
-                selector['main']()
+                selector['main']('5.8.3', 'largest', '')
+
+
+class MenuTest(unittest.TestCase):
+    def setUp(self):
+        self.large = dict(path='/dev/sda', sectors=1000000000, sequence=12, model='Test_SSD',
+                          serial='ABC123', identifier='123', label='Test SSD', bus='SATA')
+        self.small = dict(self.large, path='/dev/nvme0n1', sectors=500000000, sequence=34,
+                          serial='XYZ123', identifier='456', label='Test NVMe', bus='NVMe')
+        self.disks = {Path('/sys/devices/' + NVME): self.small, Path('/sys/devices/' + SATA): self.large}
+
+    def menu(self, disks, *keys):
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        screen.getch.side_effect = keys
+        with patch('curses.curs_set'), patch('curses.flushinp'):
+            return selector['disk_menu'](screen, '5.8.3-patch6', disks)
+
+    def test_confirm_single_or_non_default_disk(self):
+        self.assertEqual(self.menu([self.large], curses.KEY_RIGHT, 10), '/dev/sda')
+        self.assertEqual(self.menu([self.large, self.small], curses.KEY_DOWN, 10, curses.KEY_RIGHT, 10),
+                         '/dev/nvme0n1')
+        self.assertEqual(self.menu([self.large, self.small], 10, curses.KEY_RIGHT, 10), '/dev/sda')
+
+    def test_no_implicit_confirmation(self):
+        for disks, keys in [([], [10, curses.KEY_RIGHT, 10]), ([self.large], [10, 10, curses.KEY_RIGHT, 10]),
+                            ([self.large], [curses.KEY_RIGHT, 27, 10]),
+                            ([self.large], [curses.KEY_RIGHT, curses.KEY_LEFT, 10]),
+                            ([self.large, self.small], [10, 10, 10]),
+                            ([self.large, self.small], [10, curses.KEY_RIGHT, 127, 10, 10]),
+                            ([self.large, self.small], [27, curses.KEY_RIGHT, 10])]:
+            with self.subTest(keys=keys), self.assertRaisesRegex(RuntimeError, 'input failed'):
+                self.menu(disks, *keys, curses.ERR)
+
+    def test_linux_terminal_cancel_retry_and_select(self):
+        # Exercise ncurses key decoding on a pseudo-terminal, never an actual VT.
+        code = """import curses, json, runpy, sys
+menu = runpy.run_path(sys.argv[1])['disk_menu']
+choice = curses.wrapper(menu, '5.8.3-patch6', json.loads(sys.argv[2]))
+print('Confirmed:', choice)
+"""
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        env = dict(os.environ, TERM='linux', LC_ALL='C.UTF-8', LINES='24', COLUMNS='80')
+        proc = subprocess.Popen([sys.executable, '-c', code, selector['__file__'],
+                                 json.dumps([self.large, self.small])], env=env,
+                                stdin=slave, stdout=slave, stderr=slave)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+
+        def expect(text):
+            data = b''
+            while text.encode() not in data:
+                if not select.select([master], [], [], 4)[0]:
+                    self.fail(f'Missing {text!r}: {data.decode(errors="replace")!r}')
+                data += os.read(master, 8192)
+
+        expect('Выберите диск')
+        os.write(master, b'\r')
+        expect('ВНИМАНИЕ')
+        os.write(master, b'\r')
+        expect('отменена')
+        self.assertIsNone(proc.poll())
+        os.write(master, b'\x1b[[E')  # Linux F5
+        expect('Выберите диск')
+        os.write(master, b'\x1b[B\r')  # Down, Enter
+        expect('ВНИМАНИЕ')
+        os.write(master, b'\x1b[C\r')  # Right, Enter
+        expect('Confirmed: /dev/nvme0n1')
+        self.assertEqual(proc.wait(timeout=4), 0)
+
+    def test_filters_only_narrow_menu(self):
+        for field, pattern, expected in [('largest', '', [self.large, self.small]),
+                                         ('path', '/dev/sda', [self.large]),
+                                         ('serial', 'XYZ*', [self.small]), ('model', 'Other*', [])]:
+            choices = selector['disk_choices'](self.disks, field, pattern)
+            self.assertEqual([info for _, info in choices], expected)
+
+    def run_installer(self, answer, last):
+        configure = Mock()
+        run = selector['main']
+        with patch('subprocess.run') as cmd, patch('time.sleep'), patch.dict(
+                run.__globals__, configure=configure, prompt=Mock(return_value=answer),
+                scan=Mock(side_effect=[self.disks, self.disks, last])):
+            cmd.return_value.returncode = 1
+            try:
+                run('5.8.3-patch6', 'largest', '')
+            except Exception:
+                configure.assert_not_called()
+                raise
+        return configure
+
+    def test_only_confirmed_disk_reaches_subiquity(self):
+        config = self.run_installer('/dev/nvme0n1', self.disks)
+        config.assert_called_once_with(Path('/autoinstall.yaml'),
+                                       dict(path='/dev/nvme0n1', devpath='/devices/' + NVME,
+                                            serial='XYZ123', size='largest'))
+
+    def test_replacement_or_invalid_choice_aborts(self):
+        swapped = {node: dict(info, sequence=99) for node, info in self.disks.items()}
+        for name, inventory in [('/dev/sda', swapped), ('/dev/sda', {}), ('', self.disks),
+                                ('/dev/sdb', self.disks)]:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                self.run_installer(name, inventory)
 
 
 if __name__ == '__main__':

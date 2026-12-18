@@ -48,10 +48,9 @@ Optional:
   --hostname HOSTNAME         Temporary hostname. Default: gmib-kiosk.
   -h, --help                  Show this help.
 
-By default, the installer selects the largest internal SATA, PCIe NVMe or eMMC
-disk, excluding installation media. No match or tied largest disks abort installation.
-Explicit target options override this policy. The installer erases the selected
-disk without confirmation and powers off. Remove the USB drive before first boot.
+Select an internal SATA, PCIe NVMe or eMMC disk and confirm erasure on the
+local console. The largest eligible disk is highlighted first. Target options
+filter the list and still require confirmation. Remove the USB drive after poweroff.
 After writing the ISO in raw/DD mode, put customer public SSH keys in
 authorized_keys on the GMIB-SETUP partition of the same USB drive.
 EOF
@@ -225,27 +224,18 @@ if [[ -n "$BOOTSTRAP_TLS_PIN" ]] &&
   echo "Invalid --bootstrap-tls-pin." >&2
   exit 1
 fi
-early_commands=""
 case "$TARGET_SELECTOR" in
-  largest)
-    # Never leave a generic disk match if the early command is skipped.
-    storage_match="        path: '/dev/gmib-no-target-selected'"
-    early_commands='  early-commands:
-    - [python3, /cdrom/gmib-installer/select-install-disk]'
-    ;;
   path)
     if [[ ! "$TARGET_VALUE" =~ ^/dev/[a-zA-Z0-9._-]+$ ]]; then
       echo "Invalid --target-disk path." >&2
       exit 1
     fi
-    storage_match="        path: '$TARGET_VALUE'"
     ;;
   model | serial)
     if [[ -z "$TARGET_VALUE" ]] || [[ "$TARGET_VALUE" =~ [[:space:]\'] ]]; then
       echo "The target $TARGET_SELECTOR glob must not contain whitespace or single quotes." >&2
       exit 1
     fi
-    storage_match="        $TARGET_SELECTOR: '$TARGET_VALUE'"
     ;;
 esac
 if [[ ! "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
@@ -346,7 +336,8 @@ cat >"$work_dir/autoinstall.yaml" <<EOF
 #cloud-config
 autoinstall:
   version: 1
-$early_commands
+  early-commands:
+    - [python3, /cdrom/gmib-installer/select-install-disk, '$GMIB_VERSION${IMAGE_REVISION:+-$IMAGE_REVISION}', '$TARGET_SELECTOR', '$TARGET_VALUE']
   source:
     id: ubuntu-server-minimal
   locale: ru_RU.UTF-8
@@ -382,7 +373,8 @@ $ssh_authorized_keys
     layout:
       name: direct
       match:
-$storage_match
+        # Cannot match a disk until the console confirms the target.
+        path: '/dev/gmib-no-target-selected'
   packages:
     - ca-certificates
     - curl

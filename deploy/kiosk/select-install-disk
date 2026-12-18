@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Bind Subiquity to one internal disk before it starts partitioning."""
+import curses
+from fnmatch import fnmatchcase
+import json
 import os
 from pathlib import Path
 import re
@@ -36,6 +39,12 @@ def installation_disks(sysfs, mountinfo):
     return backing_disks(sysfs / 'dev/block' / mounts[0][2], set())
 
 
+def properties(node):
+    lines = subprocess.check_output(['udevadm', 'info', '--query=property', '--path', str(node)],
+                                    text=True, timeout=10).splitlines()
+    return dict(line.split('=', 1) for line in lines if '=' in line)
+
+
 def internal_disk(node, sysfs):
     """Require positive bus evidence, including for USB bridges reporting RM=0."""
     path = node.relative_to(sysfs / 'devices')
@@ -44,9 +53,7 @@ def internal_disk(node, sysfs):
     if re.fullmatch(r'sd[a-z]+', node.name):
         if not any(re.fullmatch(r'ata\d+', part) for part in path.parts):
             return False
-        props = subprocess.check_output(['udevadm', 'info', '--query=property', '--path', str(node)],
-                                        text=True, timeout=10).splitlines()
-        if 'ID_ATA_SATA=1' not in props:
+        if properties(node).get('ID_ATA_SATA') != '1':
             return False
     elif re.fullmatch(r'nvme\d+n[1-9]\d*', node.name):
         if (node.parent / 'transport').read_text().strip() != 'pcie':
@@ -85,19 +92,145 @@ def eligible_disks(sysfs, mountinfo):
     return candidates
 
 
-def select_install_disk(sysfs, candidates):
-    if not candidates:
-        raise RuntimeError('No eligible internal SATA, PCIe NVMe or eMMC disk.')
-    largest = max(candidates.values())
-    winners = [disk for disk, size in candidates.items() if size == largest]
-    if len(winners) != 1:
-        raise RuntimeError('Several internal disks share the largest capacity.')
-    disk = winners[0]
+def disk_info(node, sectors):
+    props = properties(node)
+    bus = 'NVMe' if node.name.startswith('nvme') else 'eMMC' if node.name.startswith('mmc') else 'SATA'
+    model = props.get('ID_MODEL', '')
+    serial = props.get('ID_SERIAL', '')
+    label = model.replace('_', ' ')
+    for attr in ('device/model', 'device/name'):
+        if not label and (node / attr).is_file():
+            label = (node / attr).read_text(errors='replace').strip()
+    # Linux diskseq changes on replacement, even if name and capacity are reused.
+    return dict(path='/dev/' + node.name, bus=bus, model=model, serial=serial,
+                label=label or bus, identifier=props.get('ID_SERIAL_SHORT') or serial,
+                sectors=sectors, sequence=int((node / 'diskseq').read_text()))
+
+
+def disk_choices(candidates, selector, pattern):
+    if selector not in ('largest', 'path', 'serial', 'model'):
+        raise RuntimeError('Invalid disk selector.')
+    choices = [(node, info) for node, info in candidates.items()
+               if selector == 'largest' or (info[selector] and fnmatchcase(info[selector], pattern))]
+    return sorted(choices, key=lambda pair: (-pair[1]['sectors'], pair[1]['path']))
+
+
+def select_install_disk(sysfs, disk, info):
     devpath = '/' + str(disk.relative_to(sysfs))
     if not re.fullmatch(r'/devices/[a-zA-Z0-9_./:+-]+', devpath):
         raise RuntimeError('Cannot match the hardware path literally.')
     # Subiquity ANDs these constraints. The size key also excludes disks in use.
-    return {'path': '/dev/' + disk.name, 'devpath': devpath, 'size': 'largest'}
+    match = {'path': '/dev/' + disk.name, 'devpath': devpath, 'size': 'largest'}
+    if info['serial'] and not any(c in info['serial'] for c in '*?['):
+        match['serial'] = info['serial']
+    return match
+
+
+def disk_menu(screen, version, disks):
+    """Run on a dedicated Linux VT. Only an explicit confirmation returns a disk."""
+    screen.keypad(True)
+    curses.curs_set(0)
+    index = 0
+    phase = 'choose' if len(disks) > 1 else 'confirm' if disks else 'empty'
+    install = False
+    enter = (10, 13, curses.KEY_ENTER)
+
+    def line(row, text, attr=0):
+        safe = ''.join(c if c.isprintable() else '?' for c in text)
+        screen.addnstr(top + row, left, safe, width, attr)
+
+    def summary(disk):
+        size = disk['sectors'] * 512 / 1e9
+        return f"{disk['path']:<16} {disk['bus']:<5} {size:8.1f} ГБ  {disk['label']}"
+
+    curses.flushinp()
+    while True:
+        height, columns = screen.getmaxyx()
+        if height < 16 or columns < 64:
+            raise RuntimeError('Console too small for disk confirmation.')
+        width = min(78, columns - 2)
+        left = (columns - width) // 2
+        top = max(0, (height - 20) // 2)
+        screen.erase()
+        line(0, 'УСТАНОВКА GMIB KIOSK  ' + version, curses.A_BOLD)
+        line(1, '-' * width)
+        if phase in ('cancel', 'empty'):
+            line(4, 'Установка отменена.' if phase == 'cancel' else 'Нет подходящих внутренних дисков.',
+                 curses.A_BOLD)
+            line(6, 'Данные на дисках не изменены.')
+            line(8, 'Выключите компьютер кнопкой питания и извлеките флешку.')
+            if disks:
+                line(10, 'F5 - вернуться к установке')
+        elif phase == 'choose':
+            line(3, f'Выберите диск для установки  ({index + 1} из {len(disks)})', curses.A_BOLD)
+            rows = min(8, height - top - 11)
+            start = max(0, min(index - rows // 2, len(disks) - rows))
+            for pos, disk in enumerate(disks[start:start + rows], start):
+                active = pos == index
+                line(5 + pos - start, ('> ' if active else '  ') + summary(disk),
+                     curses.A_REVERSE if active else 0)
+            line(6 + rows, 'Серийный номер: ' + (disks[index]['identifier'] or 'не указан'))
+            line(8 + rows, 'Вверх/вниз - выбор    Enter - далее    Esc - отмена')
+        else:
+            disk = disks[index]
+            line(3, 'Проверьте диск перед установкой', curses.A_BOLD)
+            line(5, summary(disk))
+            line(6, 'Серийный номер: ' + (disk['identifier'] or 'не указан'))
+            line(8, 'ВНИМАНИЕ! Все разделы и данные на этом диске', curses.A_BOLD)
+            line(9, 'будут безвозвратно удалены.', curses.A_BOLD)
+            line(11, '[ Отмена ]', 0 if install else curses.A_REVERSE)
+            screen.addstr(top + 11, left + 18, '[ Установить ]', curses.A_REVERSE if install else 0)
+            line(13, 'Влево/вправо - выбор    Enter - подтвердить    Esc - отмена')
+            if len(disks) > 1:
+                line(14, 'Backspace - вернуться к списку дисков')
+        screen.refresh()
+        key = screen.getch()
+        if key == curses.ERR:
+            raise RuntimeError('Console input failed.')
+        if phase in ('cancel', 'empty'):
+            if disks and key == curses.KEY_F5:
+                phase = 'choose' if len(disks) > 1 else 'confirm'
+                install = False
+                curses.flushinp()
+        elif key == 27:
+            phase = 'cancel'
+        elif phase == 'choose':
+            if key == curses.KEY_UP:
+                index = max(0, index - 1)
+            elif key == curses.KEY_DOWN:
+                index = min(len(disks) - 1, index + 1)
+            elif key in enter:
+                phase = 'confirm'
+                install = False
+                curses.flushinp()
+        elif key in (curses.KEY_BACKSPACE, 8, 127) and len(disks) > 1:
+            phase = 'choose'
+        elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            install = key == curses.KEY_RIGHT
+        elif key in enter:
+            if install:
+                return disk['path']
+            phase = 'cancel'
+
+
+def console(directory):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise RuntimeError('A local console is required.')
+    subprocess.run(['setfont', '/usr/share/consolefonts/Uni2-Fixed16.psf.gz'], check=True)
+    version, disks = json.loads((directory / 'menu').read_text())
+    path = curses.wrapper(disk_menu, version, disks)
+    (directory / 'confirmed').write_text(path)
+
+
+def prompt(version, choices):
+    # Subiquity logs early commands via systemd-cat, with no interactive stdin.
+    # Require a fresh response as well as a successful openvt exit.
+    with tempfile.TemporaryDirectory(prefix='gmib-disk-', dir='/run') as temp:
+        directory = Path(temp)
+        (directory / 'menu').write_text(json.dumps([version, [info for node, info in choices]]))
+        subprocess.run(['openvt', '-c', '9', '-s', '-w', '--', sys.executable, __file__,
+                        '--console', temp], check=True, env=dict(os.environ, TERM='linux', LC_ALL='C.UTF-8'))
+        return (directory / 'confirmed').read_text()
 
 
 def configure(config, match):
@@ -117,23 +250,34 @@ def configure(config, match):
 
 def scan():
     subprocess.run(['udevadm', 'settle', '--timeout=30'], check=True)
-    return eligible_disks(Path('/sys'), Path('/proc/self/mountinfo').read_text())
+    disks = eligible_disks(Path('/sys'), Path('/proc/self/mountinfo').read_text())
+    return {node: disk_info(node, size) for node, size in disks.items()}
 
 
-def main():
+def main(version, selector, pattern):
     if subprocess.run(['systemd-detect-virt', '--vm', '--quiet']).returncode != 1:
         raise RuntimeError('Automatic disk selection requires physical hardware.')
     candidates = scan()
     time.sleep(3)
     if scan() != candidates:
         raise RuntimeError('Internal disk list changed during detection.')
-    match = select_install_disk(Path('/sys'), candidates)
+    choices = disk_choices(candidates, selector, pattern)
+    confirmed = prompt(version, choices)
+    if scan() != candidates:
+        raise RuntimeError('Internal disks changed during confirmation.')
+    selected = [(node, info) for node, info in choices if info['path'] == confirmed]
+    if len(selected) != 1:
+        raise RuntimeError('No unique confirmed installation disk.')
+    match = select_install_disk(Path('/sys'), *selected[0])
     configure(Path('/autoinstall.yaml'), match)
     print('GMIB installation disk:', match['path'], match['devpath'])
 
 
 if __name__ == '__main__':
     try:
-        main()
+        if len(sys.argv) == 3 and sys.argv[1] == '--console':
+            console(Path(sys.argv[2]))
+        else:
+            main(*sys.argv[1:])
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f'GMIB installation disk: {error}')

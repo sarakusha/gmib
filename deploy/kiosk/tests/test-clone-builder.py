@@ -148,11 +148,11 @@ class CloneBuilderTest(unittest.TestCase):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         config = (self.capture / 'autoinstall.yaml').read_text()
-        self.assertIn('early-commands:\n    - [python3, /cdrom/gmib-installer/select-install-disk]', config)
+        self.assertIn("early-commands:\n    - [python3, /cdrom/gmib-installer/select-install-disk, '5.7.6', 'largest', '']", config)
         self.assertIn("path: '/dev/gmib-no-target-selected'", config)
         self.assertNotIn('size: largest', config)
 
-    def test_explicit_target_bypasses_automatic_selection(self):
+    def test_explicit_target_still_requires_confirmation(self):
         for option, field, value in [('disk', 'path', '/dev/sdb'), ('model', 'model', 'SSD*'),
                                      ('serial', 'serial', 'X123')]:
             with self.subTest(option=option), tempfile.TemporaryDirectory() as capture:
@@ -160,9 +160,9 @@ class CloneBuilderTest(unittest.TestCase):
                 result = self.build(revision=option, extra=('--target-' + option, value))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 config = (Path(capture) / 'autoinstall.yaml').read_text()
-                self.assertIn(f"{field}: '{value}'", config)
-                self.assertNotIn('early-commands', config)
-                self.assertNotIn('gmib-no-target-selected', config)
+                self.assertIn(f"select-install-disk, '5.7.6-{option}', '{field}', '{value}']", config)
+                self.assertIn("path: '/dev/gmib-no-target-selected'", config)
+                self.assertNotIn(f"{field}: '{value}'", config)
 
     def test_customer_partition_and_import_are_wired_into_default_image(self):
         import json
