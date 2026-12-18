@@ -76,7 +76,7 @@ class CloneBuilderTest(unittest.TestCase):
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.root / 'key')],
                        check=True, capture_output=True)
 
-    def build(self, variant=False, revision=None):
+    def build(self, variant=False, revision=None, extra=()):
         suffix = f'-{revision}' if revision else ''
         output = self.root / f'gmib-kiosk-5.7.6{suffix}-ubuntu-24.04.4-amd64.iso'
         args = ['bash', str(KIOSK / 'build-autoinstall-iso.sh'),
@@ -89,7 +89,7 @@ class CloneBuilderTest(unittest.TestCase):
             args.append('--clone-image')
         if revision is not None:
             args += ['--image-revision', revision]
-        return subprocess.run(args, env=self.env, text=True, capture_output=True)
+        return subprocess.run(args + list(extra), env=self.env, text=True, capture_output=True)
 
     def test_multiple_built_in_keys_are_rejected(self):
         first = (self.root / 'key.pub').read_text().split()[:2]
@@ -134,7 +134,7 @@ class CloneBuilderTest(unittest.TestCase):
         for name in ('clone.conf', 'gmib-prepare-clone', 'gmib-clone-personalize',
                      'gmib-clone-personalize.service', 'gmib-clone-identity.conf',
                      'gmib-configure', 'gmib-kiosk-setup', 'gmib-kiosk-setup.conf', 'setup.conf',
-                     'import-installer-ssh-keys', 'read-ssh-public-keys.sh'):
+                     'select-install-disk', 'import-installer-ssh-keys', 'read-ssh-public-keys.sh'):
             self.assertTrue((payload / name).is_file(), name)
             self.assertIn(f'  {name}\n', (payload / 'SHA256SUMS').read_text())
         self.assertIn('CLONE_IMAGE=1', (payload / 'clone.conf').read_text())
@@ -143,6 +143,26 @@ class CloneBuilderTest(unittest.TestCase):
         self.assertIn("IMAGE_NAME='gmib-kiosk-5.7.6-ubuntu-24.04.4-amd64.iso'", release)
         self.assertEqual((payload / 'setup.conf').read_text(), "ADMIN_USER='admin'\n")
         subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=payload, check=True, capture_output=True)
+
+    def test_default_disk_selection_fails_closed(self):
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = (self.capture / 'autoinstall.yaml').read_text()
+        self.assertIn('early-commands:\n    - [python3, /cdrom/gmib-installer/select-install-disk]', config)
+        self.assertIn("path: '/dev/gmib-no-target-selected'", config)
+        self.assertNotIn('size: largest', config)
+
+    def test_explicit_target_bypasses_automatic_selection(self):
+        for option, field, value in [('disk', 'path', '/dev/sdb'), ('model', 'model', 'SSD*'),
+                                     ('serial', 'serial', 'X123')]:
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as capture:
+                self.env['CAPTURE'] = capture
+                result = self.build(revision=option, extra=('--target-' + option, value))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                config = (Path(capture) / 'autoinstall.yaml').read_text()
+                self.assertIn(f"{field}: '{value}'", config)
+                self.assertNotIn('early-commands', config)
+                self.assertNotIn('gmib-no-target-selected', config)
 
     def test_customer_partition_and_import_are_wired_into_default_image(self):
         import json

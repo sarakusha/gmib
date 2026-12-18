@@ -48,9 +48,10 @@ Optional:
   --hostname HOSTNAME         Temporary hostname. Default: gmib-kiosk.
   -h, --help                  Show this help.
 
-By default, the installer selects the largest disk that is not the installation
-media. The generated installer erases that disk without confirmation and powers
-off when complete. Remove the USB drive before the first boot.
+By default, the installer selects the largest internal SATA, PCIe NVMe or eMMC
+disk, excluding installation media. No match or tied largest disks abort installation.
+Explicit target options override this policy. The installer erases the selected
+disk without confirmation and powers off. Remove the USB drive before first boot.
 After writing the ISO in raw/DD mode, put customer public SSH keys in
 authorized_keys on the GMIB-SETUP partition of the same USB drive.
 EOF
@@ -224,9 +225,13 @@ if [[ -n "$BOOTSTRAP_TLS_PIN" ]] &&
   echo "Invalid --bootstrap-tls-pin." >&2
   exit 1
 fi
+early_commands=""
 case "$TARGET_SELECTOR" in
   largest)
-    storage_match="        size: largest"
+    # Never leave a generic disk match if the early command is skipped.
+    storage_match="        path: '/dev/gmib-no-target-selected'"
+    early_commands='  early-commands:
+    - [python3, /cdrom/gmib-installer/select-install-disk]'
     ;;
   path)
     if [[ ! "$TARGET_VALUE" =~ ^/dev/[a-zA-Z0-9._-]+$ ]]; then
@@ -294,6 +299,7 @@ install -m 0755 "$APPIMAGE" "$payload_dir/gmib.AppImage"
 install -m 0644 "$PRITUNL_DEB" "$payload_dir/pritunl-client.deb"
 install -m 0644 "$ZABBIX_AGENT2_DEB" "$payload_dir/zabbix-agent2.deb"
 install -m 0755 "$SCRIPT_DIR/first-boot-provision.sh" "$payload_dir/"
+install -m 0755 "$SCRIPT_DIR/select-install-disk" "$payload_dir/"
 install -m 0755 "$SCRIPT_DIR/import-installer-ssh-keys" "$SCRIPT_DIR/read-ssh-public-keys.sh" "$payload_dir/"
 install -m 0755 "$SCRIPT_DIR/gmib-zabbix-configure" "$payload_dir/"
 install -m 0644 "$SCRIPT_DIR/gmib-provision.service" "$payload_dir/"
@@ -340,6 +346,7 @@ cat >"$work_dir/autoinstall.yaml" <<EOF
 #cloud-config
 autoinstall:
   version: 1
+$early_commands
   source:
     id: ubuntu-server-minimal
   locale: ru_RU.UTF-8
@@ -406,6 +413,7 @@ manifest="$payload_dir/SHA256SUMS"
   cd "$payload_dir"
   sha256sum \
     first-boot-provision.sh \
+    select-install-disk \
     import-installer-ssh-keys \
     read-ssh-public-keys.sh \
     gmib-hide-cursor.c \

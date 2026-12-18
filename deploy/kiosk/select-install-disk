@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Bind Subiquity to one internal disk before it starts partitioning."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def installation_disks(sysfs, mountinfo):
+    """Trace /cdrom through partitions, Ventoy device-mapper and file-backed loops."""
+    mounts = [row for row in map(str.split, mountinfo.splitlines()) if row[4] == '/cdrom']
+    if len(mounts) != 1 or mounts[0][-3] != 'iso9660':
+        raise RuntimeError('Cannot identify the mounted installation ISO.')
+
+    def backing_disks(node, seen):
+        node = node.resolve(strict=True)
+        if (node / 'partition').exists():
+            node = node.parent
+        if node in seen:
+            raise RuntimeError('Cycle in installation media dependencies.')
+        seen = seen | {node}
+        slaves = list((node / 'slaves').iterdir())
+        if slaves:
+            return set().union(*(backing_disks(slave, seen) for slave in slaves))
+        if node.name.startswith('loop'):
+            backing = (node / 'loop/backing_file').read_text().rstrip('\n')
+            device = os.stat(backing).st_dev
+            return backing_disks(sysfs / f'dev/block/{os.major(device)}:{os.minor(device)}', seen)
+        if 'virtual' in node.parts:
+            raise RuntimeError('Cannot trace virtual installation media to a disk.')
+        return {node}
+
+    return backing_disks(sysfs / 'dev/block' / mounts[0][2], set())
+
+
+def internal_disk(node, sysfs):
+    """Require positive bus evidence, including for USB bridges reporting RM=0."""
+    path = node.relative_to(sysfs / 'devices')
+    if any(re.fullmatch(r'virtual|usb\d+|thunderbolt\d*|virtio\d+', part) for part in path.parts):
+        return False
+    if re.fullmatch(r'sd[a-z]+', node.name):
+        if not any(re.fullmatch(r'ata\d+', part) for part in path.parts):
+            return False
+        props = subprocess.check_output(['udevadm', 'info', '--query=property', '--path', str(node)],
+                                        text=True, timeout=10).splitlines()
+        if 'ID_ATA_SATA=1' not in props:
+            return False
+    elif re.fullmatch(r'nvme\d+n[1-9]\d*', node.name):
+        if (node.parent / 'transport').read_text().strip() != 'pcie':
+            return False
+    elif re.fullmatch(r'mmcblk\d+', node.name):
+        if (node / 'device/type').read_text().strip() != 'MMC':
+            return False
+        # A removable MMC card can also report RM=0. Require eMMC boot areas.
+        if not all((sysfs / 'class/block' / f'{node.name}boot{i}').exists() for i in (0, 1)):
+            return False
+    else:
+        return False
+    if any((node / flag).read_text().strip() != '0' for flag in ('ro', 'removable')):
+        return False
+    # External PCIe enclosures can expose a native NVMe controller.
+    for parent in node.parents:
+        if parent == sysfs:
+            break
+        for flag, value in (('untrusted', '1'), ('removable', 'removable')):
+            attr = parent / flag
+            if attr.is_file() and attr.read_text().strip() == value:
+                return False
+    return True
+
+
+def eligible_disks(sysfs, mountinfo):
+    media = installation_disks(sysfs, mountinfo)
+    candidates = {}
+    for entry in (sysfs / 'class/block').iterdir():
+        node = entry.resolve(strict=True)
+        if node in media or (node / 'partition').exists() or not internal_disk(node, sysfs):
+            continue
+        sectors = int((node / 'size').read_text())
+        if sectors > 0:
+            candidates[node] = sectors
+    return candidates
+
+
+def select_install_disk(sysfs, candidates):
+    if not candidates:
+        raise RuntimeError('No eligible internal SATA, PCIe NVMe or eMMC disk.')
+    largest = max(candidates.values())
+    winners = [disk for disk, size in candidates.items() if size == largest]
+    if len(winners) != 1:
+        raise RuntimeError('Several internal disks share the largest capacity.')
+    disk = winners[0]
+    devpath = '/' + str(disk.relative_to(sysfs))
+    if not re.fullmatch(r'/devices/[a-zA-Z0-9_./:+-]+', devpath):
+        raise RuntimeError('Cannot match the hardware path literally.')
+    # Subiquity ANDs these constraints. The size key also excludes disks in use.
+    return {'path': '/dev/' + disk.name, 'devpath': devpath, 'size': 'largest'}
+
+
+def configure(config, match):
+    import yaml  # python3-yaml is included on the Ubuntu live server ISO.
+
+    data = yaml.safe_load(config.read_text())
+    layout = data.get('autoinstall', data)['storage']['layout']
+    if layout.get('name') != 'direct' or layout.get('match') != {'path': '/dev/gmib-no-target-selected'}:
+        raise RuntimeError('Unexpected disk selection configuration.')
+    layout['match'] = match
+    with tempfile.NamedTemporaryFile(mode='w', dir=config.parent, delete=False) as output:
+        if 'autoinstall' in data:
+            output.write('#cloud-config\n')
+        yaml.safe_dump(data, output, sort_keys=False)
+    os.replace(output.name, config)
+
+
+def scan():
+    subprocess.run(['udevadm', 'settle', '--timeout=30'], check=True)
+    return eligible_disks(Path('/sys'), Path('/proc/self/mountinfo').read_text())
+
+
+def main():
+    if subprocess.run(['systemd-detect-virt', '--vm', '--quiet']).returncode != 1:
+        raise RuntimeError('Automatic disk selection requires physical hardware.')
+    candidates = scan()
+    time.sleep(3)
+    if scan() != candidates:
+        raise RuntimeError('Internal disk list changed during detection.')
+    match = select_install_disk(Path('/sys'), candidates)
+    configure(Path('/autoinstall.yaml'), match)
+    print('GMIB installation disk:', match['path'], match['devpath'])
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f'GMIB installation disk: {error}')

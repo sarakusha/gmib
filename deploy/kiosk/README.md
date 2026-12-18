@@ -297,11 +297,15 @@ disappeared on the tested AMI firmware; reading the partition was verified on ma
 Windows visibility and other firmware implementations have not been physically verified.
 
 Writing this ISO to USB and booting it starts an unattended install that **erases the selected target
-disk without confirmation**. By default, Autoinstall selects the largest disk that is not the
-installation medium. This works for a player with one internal SATA, NVMe, or eMMC disk and does not
-depend on its reported capacity being accurate. Do not use the default image on a computer with
-multiple internal disks: build that batch with `--target-disk`, `--target-model`, or
-`--target-serial` instead.
+disk without confirmation**. Starting with 5.8.3-patch5 the default selects the largest detected
+internal SATA, PCIe NVMe or eMMC disk (eMMC requires boot0 and boot1). USB, SD cards, virtual
+devices and the physical disks backing the installer, including Ventoy, are excluded. If the
+media cannot be traced, the disk inventory changes, no disk qualifies or the largest size is
+tied, installation stops before partitioning.
+
+Back up data and disconnect unnecessary drives, especially external eSATA drives. For unusual
+hardware, build with one of `--target-disk`, `--target-model` or `--target-serial`. These options
+bypass automatic filtering, so specify a unique target.
 
 The installer powers the computer off when complete. Remove the USB drive, power it on, select option 1,
 and enter a one-time enrollment code. After the VPN connects, the machine reboots and
