@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [5.8.2](https://github.com/sarakusha/gmib/compare/v5.8.1...v5.8.2) (2026-12-18)
+
+### Features
+
+* group network devices under the elected NovaStar master ([9778830](https://github.com/sarakusha/gmib/commit/9778830f53f3652b9d21ab7dbd8ea6bb762eeadf))
+* prioritize NovaStar network masters across GMIB hosts ([d8145b4](https://github.com/sarakusha/gmib/commit/d8145b4a32630ce0574b4881789682c7526ab3d3))
+
+### Bug Fixes
+
+* follow network device events from the NovaStar master ([48c856c](https://github.com/sarakusha/gmib/commit/48c856cbe1c07c0846587e63225c0d6d3e3b4c16))
+* keep NovaStar USB local and offer sign-in to the network master ([852f1c4](https://github.com/sarakusha/gmib/commit/852f1c4cdbc923117988ab058dc4e161e846cdc2))
+
 ## [5.8.1](https://github.com/sarakusha/gmib/compare/v5.8.0...v5.8.1) (2026-12-17)
 
 ### Features
