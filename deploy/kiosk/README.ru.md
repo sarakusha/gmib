@@ -2,8 +2,7 @@
 
 ## Единый образ: установка и клонирование
 
-Обычная установка и подготовка к клонированию доступны в одном образе:
-`gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso`. Это GMIB 5.7.6, ревизия образа `patch3`.
+Один образ поддерживает обычную установку и подготовку к клонированию.
 Новые сборки используют обычный каталог публикации `downloads/gmib-kiosk` и каталог
 [GMIB kiosk](https://app.nata-info.ru/gmib/kiosk); отдельный clone-образ для них не выпускается.
 Ранее опубликованные ссылки clone3 сохраняются.
@@ -181,39 +180,39 @@ mv -f "$cached.new" "$cached"
 
 ## Ручная сборка на рабочей машине
 
-На Ubuntu установите инструменты командой `sudo apt-get install xorriso`. При необходимости
+На Ubuntu установите инструменты командой `sudo apt-get install jq xorriso dosfstools mtools`. При необходимости
 скачайте `.deb` helper-скриптами выше в отдельный каталог и передайте их пути через
 `--pritunl-deb` и `--zabbix-agent2-deb`. Helper-скрипты не меняют постоянную APT-конфигурацию.
 
 На macOS инструменты сборки можно установить через Homebrew:
 
 ```bash
-brew install xorriso dpkg coreutils openssl@3
+brew install jq xorriso dosfstools mtools dpkg coreutils openssl@3
 ```
 
 Скрипт загрузки Pritunl предназначен для Ubuntu amd64, но полученный `.deb` можно затем перенести на
 Mac и использовать при сборке ISO.
 
-Запускайте команду из корня репозитория GMIB. Пример для версии 5.7.6:
+Запускайте команду из корня репозитория GMIB. Версия из `package.json` должна совпадать
+с версией AppImage.
 
 ```bash
+version=$(jq -er .version package.json)
 deploy/kiosk/build-autoinstall-iso.sh \
   --base-iso /Users/sarakusha/Downloads/ubuntu-24.04.4-live-server-amd64-2.iso \
   --base-iso-sha256 e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433 \
   --appimage /private/tmp/gmib-release/gmib-x86_64.AppImage \
-  --gmib-version 5.7.6 \
+  --gmib-version "$version" \
   --pritunl-deb /private/tmp/pritunl-client_1.3.4729.52-0ubuntu1~noble_amd64.deb \
   --zabbix-agent2-deb /private/tmp/zabbix-agent2_1_7.4.14-1+ubuntu24.04_amd64.deb \
   --bootstrap-url https://app.nata-info.ru/api/vpn/enroll/gmib \
   --ssh-authorized-key /Users/sarakusha/.ssh/id_ed25519.pub \
-  --output /Users/sarakusha/Downloads/gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso
+  --output "/Users/sarakusha/Downloads/gmib-kiosk-${version}-ubuntu-24.04.4-amd64.iso"
 ```
 
 Пути к AppImage и `.deb` меняются при выпуске новых версий. Выходной файл не должен существовать до
 запуска сборки. Скрипт проверит архитектуру входных файлов и контрольную сумму Ubuntu, а рядом с ISO
-создаст файл `.sha256`. Для GMIB 5.7.6 ревизия образа `patch3` используется по умолчанию, поэтому
-имя имеет вид `gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso`; версии записываются внутрь
-установленной системы в `/etc/gmib/image-release`.
+создаст файл `.sha256`. Сведения о сборке сохраняются в `/etc/gmib/image-release`.
 
 Параметр `--ssh-authorized-key` принимает ровно один уникальный административный публичный ключ.
 Все клиентские ключи добавляются через внешний `authorized_keys` на разделе `GMIB-SETUP`.
@@ -361,9 +360,9 @@ ISO значительно больше допустимого размера о
 опубликуйте образ командой:
 
 ```bash
+version=$(jq -er .version package.json)
 deploy/kiosk/publish-image.sh \
-  --image-revision patch3 \
-  --iso /Users/sarakusha/Downloads/gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso
+  --iso "/Users/sarakusha/Downloads/gmib-kiosk-${version}-ubuntu-24.04.4-amd64.iso"
 ```
 
 Скрипт также публикует GGS-образ по имени `ggs-<версия>-ubuntu-<версия>-amd64.iso`. Загрузка идёт во
@@ -393,10 +392,14 @@ ISO сначала во временное имя и только после з�
 для повторной попытки. Старые JSON-ответы без `timezone`, raw-ответы VPN и ранее импортированные
 профили без пояса используют Москву. Выдача нового кода не перенастраивает уже подключённый киоск.
 
-Ревизия образа `patch3` используется по умолчанию. Текущий выпуск имеет имя
-`gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso`; `gmibVersion` остаётся `5.7.6`, а ревизия образа
-записывается отдельно в манифест и `/etc/gmib/image-release`. Не задавайте пустую ревизию для этого
-выпуска. В версии 5.6.7 исправлено обновление управляемого киоска: установка не запускает второй
+По умолчанию оба сборщика создают `gmib-kiosk-<версия>-ubuntu-24.04.4-amd64.iso`.
+При пересборке той же версии передайте `--image-revision patch1` для суффикса `-patch1`
+перед `-ubuntu`. Серверный скрипт передаст ревизию при публикации автоматически.
+При ручной сборке укажите её и в имени файла, и в параметрах сборщика и `publish-image.sh`.
+Ревизия записывается отдельно от версии GMIB в манифест и `/etc/gmib/image-release`.
+Уже опубликованный образ 5.8.3 сохраняет суффикс `-patch3`.
+
+В версии 5.6.7 исправлено обновление управляемого киоска: установка не запускает второй
 AppImage, а служба перезапускает сеанс со всеми параметрами и очисткой дочерних процессов.
 
 ## Проверки образа
@@ -407,7 +410,7 @@ AppImage, а служба перезапускает сеанс со всеми 
 ```sh
 python3 deploy/kiosk/tests/test-installer-ssh-keys.py
 python3 deploy/kiosk/tests/test-iso-padding.py
-python3 deploy/kiosk/tests/verify-setup-partition.py /path/to/gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso
+python3 deploy/kiosk/tests/verify-setup-partition.py /path/to/image.iso
 ```
 
 Для последней проверки нужны `sfdisk` (util-linux), `mcopy` (mtools) и `ssh-keygen`.

@@ -2,9 +2,8 @@
 
 ## Configure or prepare a clone
 
-The single published image, `gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso`, is listed in the
-normal [GMIB kiosk catalog](https://app.nata-info.ru/gmib/kiosk). The `patch3` suffix is the image
-revision; GMIB itself is version 5.7.6. New builds use the normal `downloads/gmib-kiosk` publication
+One image supports both installation and cloning. Download it from the
+[GMIB kiosk catalog](https://app.nata-info.ru/gmib/kiosk). New builds use the `downloads/gmib-kiosk` publication
 route and do not use a separate clone download namespace. Existing clone3 download URLs remain
 available for devices or instructions that already use them.
 
@@ -235,27 +234,27 @@ For a manual build, obtain the amd64 Pritunl Client and Zabbix Agent 2 Debian pa
 using the helpers described above and pass their paths as `--pritunl-deb` and `--zabbix-agent2-deb`.
 The helpers use isolated APT state and do not add repositories to the builder permanently.
 
-Then build the installation ISO on Linux or macOS. On Ubuntu install `xorriso`, `dosfstools`, and
-`mtools`; on macOS install `xorriso`, `dosfstools`, `mtools`, `dpkg`, GNU coreutils, and OpenSSL 3
-with Homebrew:
+Run the build from the repository root on Linux or macOS. Check that the AppImage version
+matches `package.json`. Install the tools with apt on Ubuntu or Homebrew on macOS.
 
 ```bash
-sudo apt-get install xorriso dosfstools mtools
+sudo apt-get install jq xorriso dosfstools mtools
 # or: brew install xorriso dosfstools mtools dpkg coreutils openssl@3
 
+version=$(jq -er .version package.json)
 deploy/kiosk/build-autoinstall-iso.sh \
   --base-iso ubuntu-24.04.4-live-server-amd64.iso \
   --base-iso-sha256 e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433 \
   --appimage gmib-x86_64.AppImage \
-  --gmib-version 5.7.6 \
+  --gmib-version "$version" \
   --pritunl-deb pritunl-client_amd64.deb \
   --zabbix-agent2-deb zabbix-agent2_1_7.4.14-1+ubuntu24.04_amd64.deb \
   --bootstrap-url https://app.nata-info.ru/api/vpn/enroll/gmib \
   --ssh-authorized-key id_ed25519.pub \
-  --output gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso
+  --output "gmib-kiosk-${version}-ubuntu-24.04.4-amd64.iso"
 ```
 
-The build verifies the Ubuntu ISO checksum and writes `gmib-kiosk-24.04.iso.sha256`. Every embedded
+The build verifies the Ubuntu ISO checksum and writes a `.sha256` file next to the ISO. Every embedded
 payload file also has an entry in `/gmib-installer/SHA256SUMS` on the ISO.
 
 ### Building directly on app-server
@@ -313,9 +312,9 @@ updated JSON object through stdin or a root-only file; never put a PSK on the co
 Publish the versioned ISO and its checksum to app-server with:
 
 ```bash
+version=$(jq -er .version package.json)
 deploy/kiosk/publish-image.sh \
-  --image-revision patch3 \
-  --iso gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso
+  --iso "gmib-kiosk-${version}-ubuntu-24.04.4-amd64.iso"
 ```
 
 The public catalog is `https://app.nata-info.ru/gmib/kiosk`. The publisher validates the checksum,
@@ -336,11 +335,15 @@ and starting GMIB; failures retain the selected zone and imported profile for re
 responses without `timezone`, raw VPN responses, and pre-existing pending profiles use Moscow.
 Already provisioned kiosks are not changed by issuing a new code.
 
-Image revision `patch3` is the default. The current release is
-`gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso`; `gmibVersion` is `5.7.6`, while the manifest
-and installed `/etc/gmib/image-release` record the image revision separately. Version 5.6.7 fixes
-supervised updates: installation does not launch a second AppImage, and the kiosk service restarts
-the session with its full arguments and child cleanup.
+Both builders default to `gmib-kiosk-<version>-ubuntu-24.04.4-amd64.iso`.
+For a rebuild of the same version, pass `--image-revision patch1` to add `-patch1` before
+`-ubuntu`. The server script forwards the revision to the publisher automatically.
+For manual builds, include the suffix in the filename and pass the same option to both
+the builder and `publish-image.sh`. The manifest and `/etc/gmib/image-release` record the
+revision separately from the GMIB version. The published 5.8.3 image retains its `-patch3` suffix.
+
+Since version 5.6.7, supervised updates avoid launching a second AppImage. The kiosk service
+restarts the session with its full arguments and cleans up child processes.
 
 The `--ssh-authorized-key` file must contain exactly one unique administrator public key.
 All customer keys are supplied through `authorized_keys` on GMIB-SETUP. Blank/comment lines are ignored, duplicates removed,
@@ -356,7 +359,7 @@ changing the built ISO:
 ```sh
 python3 deploy/kiosk/tests/test-installer-ssh-keys.py
 python3 deploy/kiosk/tests/test-iso-padding.py
-python3 deploy/kiosk/tests/verify-setup-partition.py /path/to/gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso
+python3 deploy/kiosk/tests/verify-setup-partition.py /path/to/image.iso
 ```
 
 The final check requires `sfdisk` (util-linux), `mcopy` (mtools), and `ssh-keygen`.

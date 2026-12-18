@@ -77,7 +77,7 @@ class CloneBuilderTest(unittest.TestCase):
                        check=True, capture_output=True)
 
     def build(self, variant=False, revision=None):
-        suffix = '-patch3' if revision is None else (f'-{revision}' if revision else '')
+        suffix = f'-{revision}' if revision else ''
         output = self.root / f'gmib-kiosk-5.7.6{suffix}-ubuntu-24.04.4-amd64.iso'
         args = ['bash', str(KIOSK / 'build-autoinstall-iso.sh'),
                 '--base-iso', str(self.base), '--base-iso-sha256', hashlib.sha256(self.base.read_bytes()).hexdigest(),
@@ -138,7 +138,9 @@ class CloneBuilderTest(unittest.TestCase):
             self.assertTrue((payload / name).is_file(), name)
             self.assertIn(f'  {name}\n', (payload / 'SHA256SUMS').read_text())
         self.assertIn('CLONE_IMAGE=1', (payload / 'clone.conf').read_text())
-        self.assertIn("IMAGE_REVISION='patch3'", (payload / 'image-release').read_text())
+        release = (payload / 'image-release').read_text()
+        self.assertIn("IMAGE_REVISION=''", release)
+        self.assertIn("IMAGE_NAME='gmib-kiosk-5.7.6-ubuntu-24.04.4-amd64.iso'", release)
         self.assertEqual((payload / 'setup.conf').read_text(), "ADMIN_USER='admin'\n")
         subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=payload, check=True, capture_output=True)
 
@@ -188,11 +190,19 @@ class CloneBuilderTest(unittest.TestCase):
         self.assertEqual((target / 'etc/systemd/system/gmib-provision.service.d/setup-menu.conf').read_bytes(),
                          (payload / 'gmib-kiosk-setup.conf').read_bytes())
 
+    def test_explicit_revision_keeps_the_gmib_version(self):
+        result = self.build(revision='patch1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        release = (self.capture / 'payload' / 'image-release').read_text()
+        self.assertIn("GMIB_VERSION='5.7.6'", release)
+        self.assertIn("IMAGE_REVISION='patch1'", release)
+        self.assertIn("IMAGE_NAME='gmib-kiosk-5.7.6-patch1-ubuntu-24.04.4-amd64.iso'", release)
+
     def test_deprecated_alias_builds_the_same_default_filename(self):
         result = self.build(variant=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--clone-image is deprecated', result.stderr)
-        self.assertTrue((self.root / 'gmib-kiosk-5.7.6-patch3-ubuntu-24.04.4-amd64.iso').is_file())
+        self.assertTrue((self.root / 'gmib-kiosk-5.7.6-ubuntu-24.04.4-amd64.iso').is_file())
 
     def test_legacy_clone_and_invalid_revision_labels_are_rejected(self):
         for revision, error in (('clone1', 'reserved for legacy images'), ('../patch3', 'lowercase label')):

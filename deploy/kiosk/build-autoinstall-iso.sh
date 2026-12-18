@@ -8,7 +8,7 @@ BASE_ISO=""
 BASE_ISO_SHA256=""
 APPIMAGE=""
 GMIB_VERSION=""
-IMAGE_REVISION="patch3"
+IMAGE_REVISION=""
 PRITUNL_DEB=""
 ZABBIX_AGENT2_DEB=""
 BOOTSTRAP_URL=""
@@ -38,7 +38,7 @@ Required:
 
 Optional:
   --clone-image              Deprecated alias. All images support preparation for cloning.
-  --image-revision LABEL      Installer revision. Default: patch3. Does not change GMIB version.
+  --image-revision LABEL      Optional installer revision (e.g. patch1). No suffix by default.
   --bootstrap-tls-pin PIN     curl public-key pin, formatted sha256//BASE64.
   --target-disk PATH          Select the installation disk by Linux device path.
   --target-model GLOB         Select the installation disk by udev model glob.
