@@ -30,6 +30,7 @@ import charonApi, { supportsManualCharon } from '../api/charon';
 import { useDiscoverMutation, useNovastars } from '../api/novastar';
 import { useGetAddressesQuery } from '../api/screens';
 import CharonDialog from '../dialogs/CharonDialog';
+import { useTaurusRoutes } from '../providers/TaurusRoutesProvider';
 import { useDispatch, useSelector } from '../store';
 import { isFetchBaseQueryError } from '../store/authMiddleware';
 import type { TabValues } from '../store/currentSlice';
@@ -161,7 +162,7 @@ function ConnectionIcon({
 }
 
 function isNetworkController({ taurus, isSerial, path }: Novastar): boolean {
-  // Taurus uses TCP even over RNDIS. Older hosts may omit isSerial for classic controllers.
+  // Group by GMIB master independently of the physical cable shown in the icon.
   return Boolean(taurus) || (isSerial === undefined ? /^\d/.test(path) : !isSerial);
 }
 
@@ -286,6 +287,7 @@ const Devices: React.FC = () => {
     isUninitialized,
   } = useNovastars();
   const master = masterAddress ?? masterIssue?.address;
+  const { status } = useTaurusRoutes();
   const [discoverNovastar] = useDiscoverMutation();
   const canAddCharon = supportsManualCharon(useSelector(selectSessionVersion));
   const owners = useCharonOwners(canAddCharon && tab === tabName && devices.some(relayAddress));
@@ -487,6 +489,15 @@ const Devices: React.FC = () => {
   }
   for (const card of novastars) {
     const network = isNetworkController(card);
+    const usb =
+      card.taurus &&
+      !isRemoteSession &&
+      (!master || master === 'local') &&
+      status?.usbConnections?.some(
+        connection =>
+          connection.serialNumber === card.taurus?.serialNumber &&
+          connection.address === card.taurus.address,
+      );
     const rows = network ? networkRows : localRows;
     const path = card.taurus ? `${card.taurus.address}:${card.taurus.port}` : card.path;
     rows.push(
@@ -500,7 +511,11 @@ const Devices: React.FC = () => {
           <ListItemIcon>
             <Wrapper>
               <DeviceIcon color="inherit" />
-              <ConnectionIcon network={network} path={path} master={network ? master : undefined} />
+              <ConnectionIcon
+                network={network && !usb}
+                path={path}
+                master={network ? master : undefined}
+              />
             </Wrapper>
           </ListItemIcon>
           <ListItemText

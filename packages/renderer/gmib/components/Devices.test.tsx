@@ -12,6 +12,7 @@ afterAll(() => vi.unstubAllGlobals());
 const state = vi.hoisted(() => ({
   devices: vi.fn<() => unknown[]>(() => []),
   novastars: vi.fn<() => unknown[]>(() => []),
+  usbConnections: vi.fn(),
   masterAddress: vi.fn(),
   masterIssue: vi.fn(),
   openMaster: vi.fn(),
@@ -27,6 +28,9 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../../common/authBaseQuery', () => ({ default: state.query }));
+vi.mock('../providers/TaurusRoutesProvider', () => ({
+  useTaurusRoutes: () => ({ status: { usbConnections: state.usbConnections() } }),
+}));
 vi.mock('/@common/remote', () => ({
   host: '192.168.23.72',
   get isRemoteSession() {
@@ -111,6 +115,7 @@ describe('Devices refresh', () => {
     container.remove();
     state.devices.mockReset();
     state.novastars.mockReset();
+    state.usbConnections.mockReset();
     state.masterAddress.mockReset();
     state.masterIssue.mockReset();
     state.remote = true;
@@ -244,6 +249,29 @@ describe('Devices refresh', () => {
     for (const id of ['usb', '192.168.0.12/COM3', '/dev/tty.usbserial-0001']) {
       expect(icon(id)?.getAttribute('data-testid')).toBe('UsbIcon');
     }
+  });
+
+  it('shows USB only for the matching local Taurus and preserves the master group', () => {
+    const player = { serialNumber: 'T1', address: '192.0.2.1', port: 16606 };
+    state.remote = false;
+    state.masterAddress.mockReturnValue('local');
+    state.novastars.mockReturnValue([{ path: 'taurus:T1', taurus: player }]);
+    state.usbConnections.mockReturnValue([player]);
+    const icon = () => {
+      act(() => root.render(<TestDevices />));
+      return container.querySelector('[data-id="taurus:T1"] svg:last-child');
+    };
+    const usb = icon();
+    expect(usb?.getAttribute('data-testid')).toBe('UsbIcon');
+    expect(usb?.getAttribute('aria-label')).toContain('USB · 192.0.2.1:16606');
+    expect(usb?.closest('[aria-labelledby="novastar-master"]')).toBeTruthy();
+    state.usbConnections.mockReturnValue([{ ...player, address: '192.0.2.2' }]);
+    expect(icon()?.getAttribute('data-testid')).toBe('LanOutlinedIcon');
+    state.usbConnections.mockReturnValue([{ ...player, serialNumber: 'T2' }]);
+    expect(icon()?.getAttribute('data-testid')).toBe('LanOutlinedIcon');
+    state.usbConnections.mockReturnValue([player]);
+    state.remote = true;
+    expect(icon()?.getAttribute('data-testid')).toBe('LanOutlinedIcon');
   });
 
   const refresh = async (container: HTMLElement) => {

@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
   params: vi.fn(),
   serials: vi.fn(),
+  usbConnections: vi.fn(() => []),
   inspect: vi.fn(),
   repair: vi.fn(),
   commands: vi.fn(),
@@ -18,7 +19,12 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../src/windowStore', () => ({ findParamsByWebContentsId: mocks.params }));
 vi.mock('../src/config', () => ({ port: 9002 }));
-vi.mock('../src/MasterBrowser', () => ({ default: { getDiscoveredTaurusSerials: mocks.serials } }));
+vi.mock('../src/MasterBrowser', () => ({
+  default: {
+    getDiscoveredTaurusSerials: mocks.serials,
+    getTaurusUsbConnections: mocks.usbConnections,
+  },
+}));
 vi.mock('../src/windowsTaurusRoutes', () => ({ createWindowsTaurusRoutes: () => mocks }));
 vi.mock('../src/linuxTaurusRoutes', () => ({
   inspectLinuxTaurusRoutes: vi.fn(),
@@ -62,6 +68,7 @@ describe('local Taurus network IPC boundary', () => {
   });
   it('confirms the exact USB serial against the existing discovery cache', async () => {
     expect((await invoke('inspect')).adapters[0].confirmedTaurus).toBe(true);
+    expect(mocks.usbConnections).toHaveBeenCalledWith(snapshot().adapters);
     mocks.serials.mockReturnValue(['4040']);
     expect((await invoke('inspect')).adapters[0].confirmedTaurus).toBe(false);
   });

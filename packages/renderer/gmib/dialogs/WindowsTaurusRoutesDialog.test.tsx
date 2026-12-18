@@ -95,6 +95,18 @@ describe('USB network diagnostics', () => {
     vi.useRealTimers();
   });
 
+  it('reads local USB connection information without enabling route controls on macOS', async () => {
+    vi.stubGlobal('windowsTaurusRoutes', {
+      ...api,
+      isSupportedPlatform: false,
+      inspectUsbOnly: true,
+    });
+    await render(true);
+    expect(api.inspect).toHaveBeenCalledOnce();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(api.repair).not.toHaveBeenCalled();
+  });
+
   it('does not inspect remote, browser, or unsupported desktop sessions', async () => {
     remote.active = true;
     await render(true);

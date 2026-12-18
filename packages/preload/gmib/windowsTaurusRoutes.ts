@@ -3,6 +3,9 @@ import { ipcRenderer } from 'electron';
 import type { WindowsTaurusRouteStatus } from '/@common/windowsTaurusRoutes';
 
 export const isSupportedPlatform = process.platform === 'win32' || process.platform === 'linux';
+// The private macOS RNDIS stack has no system routes to inspect or repair.
+export const inspectUsbOnly =
+  process.platform === 'darwin' && Boolean(process.env.GMIB_TAURUS_RNDIS);
 
 export const inspect = (): Promise<WindowsTaurusRouteStatus> =>
   ipcRenderer.invoke('windowsTaurusRoutes:inspect');

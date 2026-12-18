@@ -26,7 +26,7 @@ import type {
 import debugFactory from 'debug';
 
 import { createHash, randomUUID } from 'crypto';
-import { connect, type Socket as TcpSocket } from 'net';
+import { connect, Socket as TcpSocket } from 'net';
 import dgram, { type Socket } from 'dgram';
 import { networkInterfaces } from 'os';
 import pathModule from 'node:path';
@@ -1756,6 +1756,25 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   /** Read the existing discovery cache without opening control connections. */
   getDiscoveredTaurusSerials = (): string[] =>
     [...this.taurusControls.values()].map(control => control.info.sn);
+
+  getTaurusUsbConnections(
+    adapters: readonly { serialNumber: string; interfaceAlias: string }[],
+    interfaces = networkInterfaces(),
+  ) {
+    return [...this.taurusControls.values()].flatMap(({ info, rndis, client }) => {
+      const { sn: serialNumber, address } = info;
+      if (rndis && !rndis.closed) return [{ serialNumber, address }];
+      // A USB cable can be attached while this same player is controlled over LAN.
+      const socket = client?.connection.stream;
+      if (!(socket instanceof TcpSocket) || !socket.localAddress || socket.destroyed) return [];
+      const usb = adapters.some(
+        adapter =>
+          adapter.serialNumber.toUpperCase() === serialNumber.toUpperCase() &&
+          interfaces[adapter.interfaceAlias]?.some(local => local.address === socket.localAddress),
+      );
+      return usb ? [{ serialNumber, address }] : [];
+    });
+  }
 
   private async getControllers(localOnly: boolean): Promise<Novastar[]> {
     const entries = [...this.novastarControls.entries()].filter(

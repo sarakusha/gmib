@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { Socket } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { findNetDevices, net } from '@novastar/net';
@@ -235,6 +236,7 @@ it('keeps USB separate from coincident LAN addresses and removes it on unplug', 
   expect(lan).not.toHaveBeenCalled();
   expect(openRndisSession).toHaveBeenCalledOnce();
   expect(master.getDiscoveredTaurusSerials()).toEqual(['T1']);
+  expect(master.getTaurusUsbConnections([], {})).toEqual([{ serialNumber: 'T1', address }]);
   expect(open).toHaveBeenCalledWith(address);
   expect(close).not.toHaveBeenCalled();
   await expect(master.applyTaurusFirmware('taurus:T1', 'test.ncp', 0, [])).rejects.toThrow(
@@ -243,5 +245,44 @@ it('keeps USB separate from coincident LAN addresses and removes it on unplug', 
   await expect(master.inspectTaurusCalibration('taurus:T1', [])).rejects.toThrow('Ethernet');
   unplug.abort();
   expect(client.close).toHaveBeenCalledOnce();
+  expect(master.getTaurusUsbConnections([], {})).toEqual([]);
   expect(master.getDiscoveredTaurusSerials()).toEqual([]);
+});
+
+it('matches a system RNDIS adapter against the actual TCP source and USB serial', async () => {
+  vi.mocked(hasLicenseCapability).mockReturnValue(true);
+  vi.mocked(discoverTaurusPlayers).mockResolvedValue([{ address, sn: 'T1' } as TaurusPlayerInfo]);
+  const stream = new Socket();
+  Object.defineProperty(stream, 'localAddress', { value: '192.0.2.10' });
+  vi.spyOn(TaurusClient, 'connect').mockResolvedValue({
+    connection: { stream },
+    login: async () => ({ logined: true }),
+    close: () => stream.destroy(),
+    getBrightness: async () => ({ ratio: 42 }),
+    getEnvironmentBrightness: async () => 1,
+    getVideoConfiguration: async () => ({}),
+    getCurrentVideoSource: async () => 0,
+  } as unknown as TaurusClient);
+  await startDiscovery();
+  await vi.advanceTimersByTimeAsync(1);
+  const adapter = { serialNumber: 't1', interfaceAlias: 'Ethernet 2' };
+  const usb = (ip: string) => ({
+    'Ethernet 2': [
+      {
+        address: ip,
+        family: 'IPv4' as const,
+        internal: false,
+        netmask: '255.255.255.0',
+        mac: 'aa:bb:cc:dd:ee:ff',
+        cidr: ip + '/24',
+      },
+    ],
+  });
+  expect(master.getTaurusUsbConnections([adapter], usb('192.0.2.10'))).toEqual([
+    { serialNumber: 'T1', address },
+  ]);
+  expect(master.getTaurusUsbConnections([adapter], usb('192.0.2.20'))).toEqual([]);
+  expect(
+    master.getTaurusUsbConnections([{ ...adapter, serialNumber: 'T2' }], usb('192.0.2.10')),
+  ).toEqual([]);
 });

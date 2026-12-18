@@ -19,6 +19,8 @@ export type WindowsTaurusRouteStatus = {
   supported: boolean;
   elevated: boolean;
   adapters: WindowsTaurusAdapter[];
+  /** Local USB paths, independent of default-route warnings or repair support. */
+  usbConnections?: Array<{ serialNumber: string; address: string }>;
   platform: 'win32' | 'linux' | 'unsupported';
   /** Another interface has a usable IPv4 default route, regardless of internet reachability. */
   hasOtherDefaultRoute?: boolean;

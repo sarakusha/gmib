@@ -80,6 +80,7 @@ const selectTaurusConnections = createSelector(
                   device.path,
                   device.taurus.serialNumber,
                   device.taurus.address,
+                  device.taurus.authenticated,
                   device.connected,
                 ]),
               ]

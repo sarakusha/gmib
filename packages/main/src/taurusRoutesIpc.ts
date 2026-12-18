@@ -25,6 +25,7 @@ const inspect = async (): Promise<WindowsTaurusRouteStatus> => {
   const serials = new Set(master.getDiscoveredTaurusSerials().map(serial => serial.toUpperCase()));
   return {
     ...state,
+    usbConnections: master.getTaurusUsbConnections(state.adapters),
     adapters: state.adapters.map(adapter => ({
       ...adapter,
       confirmedTaurus: serials.has(adapter.serialNumber.toUpperCase()),

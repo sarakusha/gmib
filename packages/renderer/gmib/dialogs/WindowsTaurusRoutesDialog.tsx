@@ -346,7 +346,7 @@ export default function WindowsTaurusRoutesDialog({
   const [feedback, setFeedback] = useState<{ severity: 'error' | 'success'; message: string }>();
 
   useEffect(() => {
-    if (!api?.isSupportedPlatform) return;
+    if (!api?.isSupportedPlatform && !api?.inspectUsbOnly) return;
     let stopped = false;
     let running = false;
     let queued = false;
