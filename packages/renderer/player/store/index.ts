@@ -5,6 +5,7 @@ import { useDispatch as origUseDispatch, useSelector as origUseSelector } from '
 
 import type { AppThunkConfig as OriginalAppThunkConfig } from '../../common/createDebouncedAsyncThunk';
 import * as api from '../api';
+import { connectPlayerEvents } from '../api/updatePlayer';
 
 import currentReducer, { setPiP } from './currentSlice';
 import listenerMiddleware from './listenerMiddleware';
@@ -60,6 +61,10 @@ window.addEventListener('message', ({ data, source }) => {
   }
 });
 */
+
+const disconnect = connectPlayerEvents(store.dispatch);
+window.addEventListener('pagehide', disconnect, { once: true });
+import.meta.hot?.dispose(disconnect);
 
 document.addEventListener('enterpictureinpicture', () => store.dispatch(setPiP(true)));
 document.addEventListener('leavepictureinpicture', () => store.dispatch(setPiP(false)));

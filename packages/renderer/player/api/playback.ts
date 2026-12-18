@@ -15,6 +15,7 @@ import baseQuery from '../../common/authBaseQuery';
 import { isPlaybackStatusSnapshot } from '../playback/playbackStore';
 
 const playbackApi = createApi({
+  refetchOnReconnect: true,
   reducerPath: 'playbackApi',
   baseQuery,
   tagTypes: ['PlaybackStatus', 'PlaybackSettings'],

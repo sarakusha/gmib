@@ -14,6 +14,7 @@ export const { selectAll: selectMappings, selectById: selectMappingById } =
   mappingAdapter.getSelectors();
 
 const mappingApi = createApi({
+  refetchOnReconnect: true,
   baseQuery,
   reducerPath: 'mappingApi',
   endpoints: build => ({

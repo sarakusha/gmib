@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { connectNovastarEvents } from './novastarConnection';
+import { connectEvents } from './eventConnection';
 
 class FakeSocket {
   onopen: (() => void) | null = null;
@@ -22,7 +22,7 @@ describe('NovaStar event connection', () => {
     sockets = [];
     onOpen = vi.fn();
     onMessage = vi.fn();
-    dispose = connectNovastarEvents('ws://host:9002', {
+    dispose = connectEvents('ws://host:9002', {
       onOpen,
       onMessage,
       createSocket: () => {
@@ -98,5 +98,80 @@ describe('NovaStar event connection', () => {
     expect(onMessage).not.toHaveBeenCalled();
     vi.advanceTimersByTime(60000);
     expect(sockets).toHaveLength(1);
+  });
+});
+
+describe('remote player event connection', () => {
+  const sockets: FakeSocket[] = [];
+  const onDisconnect = vi.fn();
+  const probe = vi.fn<(signal: AbortSignal) => Promise<boolean>>();
+  let dispose: () => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    sockets.length = 0;
+    onDisconnect.mockClear();
+    probe.mockReset().mockResolvedValue(true);
+    dispose = connectEvents('ws://host:9002', {
+      sourceId: 7,
+      onOpen: vi.fn(),
+      onMessage: vi.fn(),
+      onDisconnect,
+      probe,
+      createSocket() {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+    });
+    sockets[0].onopen?.();
+  });
+
+  afterEach(() => {
+    dispose();
+    vi.useRealTimers();
+  });
+
+  it('does not mistake an idle or paused player for a disconnected host', async () => {
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(probe).toHaveBeenCalledTimes(3);
+    expect(onDisconnect).not.toHaveBeenCalled();
+    expect(sockets[0].send).toHaveBeenCalledWith('{"sourceId":7}');
+  });
+
+  it('reopens the correct channel on a silent network loss and ignores a late close', async () => {
+    const staleClose = sockets[0].onclose;
+    probe.mockReturnValueOnce(new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(onDisconnect).toHaveBeenCalledOnce();
+    expect(probe.mock.calls[0][0].aborted).toBe(true);
+    expect(sockets[0].close).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1000);
+    sockets[1].onopen?.();
+    staleClose?.();
+    expect(sockets[1].send).toHaveBeenCalledWith('{"sourceId":7}');
+    expect(sockets[1].close).not.toHaveBeenCalled();
+  });
+
+  it('ignores a failed probe superseded by a live event and aborts on disposal', async () => {
+    const slow = Promise.withResolvers<boolean>();
+    probe.mockReturnValueOnce(slow.promise).mockReturnValueOnce(new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(5000);
+    sockets[0].onmessage?.({ data: '{}' } as MessageEvent<string>);
+    expect(probe.mock.calls[0][0].aborted).toBe(true);
+    slow.resolve(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    dispose();
+    expect(probe.mock.calls[1][0].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(onDisconnect).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('detects an unreachable host without waiting for the socket close', async () => {
+    probe.mockRejectedValueOnce(new Error('offline'));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onDisconnect).toHaveBeenCalledOnce();
+    expect(sockets[0].close).toHaveBeenCalledOnce();
   });
 });

@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import ConnectionFeedback, { CONNECTION_LOSS_GRACE_MS } from './ConnectionFeedback';
+import ConnectionFeedback, { CONNECTION_LOSS_GRACE_MS } from '../../common/ConnectionFeedback';
 import type { SessionStatus } from '../store/sessionSlice';
 
 vi.mock('@mui/material', async importOriginal => {

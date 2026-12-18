@@ -144,6 +144,7 @@ const xhrUpload = async (
 };
 
 const mediaApi = createApi({
+  refetchOnReconnect: true,
   baseQuery,
   reducerPath: 'mediaApi',
   tagTypes: ['media'],

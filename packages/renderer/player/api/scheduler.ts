@@ -33,6 +33,7 @@ const prepareJob = (job: PlayerSchedulerJobInput): PlayerSchedulerJobInput => {
 };
 
 const schedulerApi = createApi({
+  refetchOnReconnect: true,
   baseQuery,
   reducerPath: 'schedulerApi',
   tagTypes: ['scheduler'],

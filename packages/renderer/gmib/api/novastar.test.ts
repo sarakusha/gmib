@@ -8,8 +8,8 @@ const transport = vi.hoisted(() => ({
 }));
 
 vi.mock('../../common/authBaseQuery', () => ({ default: transport.baseQuery }));
-vi.mock('./novastarConnection', () => ({
-  connectNovastarEvents: vi.fn((_url, options: { onOpen: () => void }) => {
+vi.mock('../../common/eventConnection', () => ({
+  connectEvents: vi.fn((_url, options: { onOpen: () => void }) => {
     transport.open = options.onOpen;
     transport.message = options.onMessage;
     return vi.fn();
@@ -140,22 +140,22 @@ describe('NovaStar local USB and network master', () => {
     'identifies an elected local master without a second socket (%s)',
     async (search, expected) => {
       const { api, store } = await load(true, search);
-      const { connectNovastarEvents } = await import('./novastarConnection');
+      const { connectEvents } = await import('../../common/eventConnection');
       transport.baseQuery.mockResolvedValue({
         data: [local, remote],
         meta: { response: new Response(null, { headers: { 'x-novastar-status': 'master' } }) },
       });
       const list = await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
       expect(list.masterAddress).toBe(expected);
-      expect(connectNovastarEvents).toHaveBeenCalledOnce();
+      expect(connectEvents).toHaveBeenCalledOnce();
       store.dispatch(api.util.resetApiState());
     },
   );
 
   it('follows late network discovery after sign-in and ignores unrelated events and stale masters', async () => {
     const { api, store } = await load();
-    const { connectNovastarEvents } = await import('./novastarConnection');
-    const sockets = vi.mocked(connectNovastarEvents);
+    const { connectEvents } = await import('../../common/eventConnection');
+    const sockets = vi.mocked(connectEvents);
     const localEvents = sockets.mock.calls[0][1];
     const snapshot = () => api.endpoints.getNovastars.select()(store.getState()).data;
     transport.baseQuery.mockResolvedValueOnce(partial()).mockResolvedValue(authorized());
@@ -203,10 +203,10 @@ describe('NovaStar local USB and network master', () => {
     ['', '192.168.23.24:70000'],
   ])('does not open a direct master socket from %s to %s', async (search, address) => {
     const { api, store } = await load(true, search);
-    const { connectNovastarEvents } = await import('./novastarConnection');
+    const { connectEvents } = await import('../../common/eventConnection');
     transport.baseQuery.mockResolvedValue(authorized(address));
     await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
-    expect(connectNovastarEvents).toHaveBeenCalledOnce();
+    expect(connectEvents).toHaveBeenCalledOnce();
     store.dispatch(api.util.resetApiState());
   });
 

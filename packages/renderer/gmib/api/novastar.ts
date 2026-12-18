@@ -26,7 +26,7 @@ import baseQuery from '../../common/authBaseQuery';
 import createDebouncedAsyncThunk from '../../common/createDebouncedAsyncThunk';
 import schedulerApi from './scheduler';
 import screenApi from './screens';
-import { connectNovastarEvents } from './novastarConnection';
+import { connectEvents } from '../../common/eventConnection';
 import type { AppDispatch, AppThunk, AppThunkConfig, RootState } from '../store';
 import {
   setBroadcastDetected,
@@ -649,7 +649,7 @@ export const sse: Middleware = api => {
     if (!address || disposed) return;
     // The first list can arrive before the master finishes discovering Taurus.
     // Reconcile on open and after reconnect, then follow subsequent changes.
-    const disconnect = connectNovastarEvents('ws://' + address, {
+    const disconnect = connectEvents('ws://' + address, {
       onOpen: refreshSnapshot,
       onMessage: message => {
         if (network?.disconnect === disconnect) onMessage(message, true);
@@ -662,7 +662,7 @@ export const sse: Middleware = api => {
     watchNetworkMaster();
     refreshSnapshot();
   });
-  const disconnect = connectNovastarEvents(`ws://${host}:${+port + 1}`, {
+  const disconnect = connectEvents(`ws://${host}:${+port + 1}`, {
     onMessage,
     onOpen: refreshSnapshot,
   });

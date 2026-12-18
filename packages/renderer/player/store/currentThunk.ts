@@ -43,7 +43,10 @@ export const setupMediaSessionActionHandlers = (
     handler: (details: MediaSessionActionDetails) => void,
   ): void => {
     try {
-      mediaSession.setActionHandler(action, handler);
+      mediaSession.setActionHandler(action, details => {
+        if (isRemoteSession && !selectCurrent(getState()).remoteConnected) return;
+        handler(details);
+      });
     } catch {
       // Ignore unsupported media session actions in this browser.
     }
@@ -149,14 +152,22 @@ startAppListening({
 });
 
 startAppListening({
-  predicate: (_, currentState) =>
+  predicate: (action, currentState) =>
+    (!isRemoteSession || playerApi.endpoints.getPlayers.matchFulfilled(action)) &&
     selectCurrent(currentState).playbackState == null &&
     selectPlayersData(currentState).data != null,
   effect: (_, { getState, dispatch }) => {
     const { data } = selectPlayersData(getState());
     if (data) {
       const player = selectPlayer(data, sourceId);
-      if (player && player.autoPlay) dispatch(setPlaybackState('playing'));
+      if (isRemoteSession) {
+        // A fresh snapshot fills in missed events. Never replay a command on
+        // the host, or override a newer runtime event with saved settings.
+        dispatch({
+          ...setPlaybackState(player?.autoPlay ? 'playing' : player?.current ? 'paused' : 'none'),
+          meta: { runtimeObservation: true },
+        });
+      } else if (player?.autoPlay) dispatch(setPlaybackState('playing'));
     }
   },
 });

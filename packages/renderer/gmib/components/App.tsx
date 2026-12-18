@@ -59,7 +59,7 @@ import type { LicenseRuntimeState } from '/@common/license';
 import { isRemoteSession } from '/@common/remote';
 
 import AppBar from './AppBar';
-import ConnectionFeedback from './ConnectionFeedback';
+import ConnectionFeedback from '../../common/ConnectionFeedback';
 import Devices from './Devices';
 import Drawer from './Drawer';
 import ExternalMibsDialog from './ExternalMibsDialog';

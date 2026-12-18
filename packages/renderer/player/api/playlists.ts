@@ -27,6 +27,7 @@ export const { selectAll: selectPlaylists, selectById: selectPlaylistById } =
 const selectPlayerData = playerApi.endpoints.getPlayers.select();
 
 const playlistApi = createApi({
+  refetchOnReconnect: true,
   baseQuery,
   reducerPath: 'playlistApi',
   tagTypes: ['playlist'],
@@ -43,7 +44,10 @@ const playlistApi = createApi({
             ]
           : [{ type: 'playlist' as const, id: 'LIST' }],
       async onQueryStarted(_, { queryFulfilled, getState, dispatch }) {
-        const { data: playlistData } = await queryFulfilled;
+        // An interrupted read leaves the current selection intact until reconnect.
+        const result = await queryFulfilled.catch(() => undefined);
+        if (!result) return;
+        const { data: playlistData } = result;
         if (playlistData.ids.length > 0) {
           const state = getState() as RootState;
           const currentPlaylist = selectCurrentPlaylist(state);

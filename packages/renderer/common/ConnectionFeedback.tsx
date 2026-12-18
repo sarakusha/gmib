@@ -2,18 +2,25 @@ import HighlightOffIcon from '@mui/icons-material/HighlightOff';
 import { Alert, Backdrop, Box, CircularProgress, Typography } from '@mui/material';
 import React, { useEffect, useState } from 'react';
 
-import type { SessionStatus } from '../store/sessionSlice';
+import type { SessionStatus } from '../gmib/store/sessionSlice';
 
 export const CONNECTION_LOSS_GRACE_MS = 3000;
 
 interface Props {
   online: boolean;
-  loading: boolean;
-  status: SessionStatus;
+  loading?: boolean;
+  status?: SessionStatus;
   error?: string;
+  coverDialogs?: boolean;
 }
 
-const ConnectionFeedback: React.FC<Props> = ({ online, loading, status, error }) => {
+const ConnectionFeedback: React.FC<Props> = ({
+  online,
+  loading = false,
+  status,
+  error,
+  coverDialogs,
+}) => {
   const [wasReady, setWasReady] = useState(false);
   const [lossConfirmed, setLossConfirmed] = useState(false);
   const closed = status === 'closed';
@@ -44,7 +51,13 @@ const ConnectionFeedback: React.FC<Props> = ({ online, loading, status, error })
 
   return (
     <>
-      <Backdrop open={blocking} sx={{ zIndex: theme => theme.zIndex.drawer + 10, color: '#fff' }}>
+      <Backdrop
+        open={blocking}
+        sx={{
+          zIndex: theme => (coverDialogs ? theme.zIndex.modal + 1 : theme.zIndex.drawer + 10),
+          color: '#fff',
+        }}
+      >
         <Box role="status" aria-live="polite" sx={{ textAlign: 'center', maxWidth: 480, p: 3 }}>
           {failed ? <HighlightOffIcon fontSize="large" /> : <CircularProgress color="inherit" />}
           <Typography sx={{ mt: 2 }}>{message}</Typography>
@@ -60,7 +73,7 @@ const ConnectionFeedback: React.FC<Props> = ({ online, loading, status, error })
             top: 72,
             right: 16,
             maxWidth: 'calc(100% - 32px)',
-            zIndex: theme => theme.zIndex.drawer + 10,
+            zIndex: theme => (coverDialogs ? theme.zIndex.modal + 1 : theme.zIndex.drawer + 10),
             pointerEvents: 'none',
           }}
         >

@@ -6,7 +6,6 @@ import playerApi from './player';
 import playbackApi from './playback';
 import playlistApi from './playlists';
 import schedulerApi from './scheduler';
-import { socketMiddleware } from './updatePlayer';
 
 export const reducer = {
   [mediaApi.reducerPath]: mediaApi.reducer,
@@ -26,5 +25,4 @@ export const middleware = [
   displayApi.middleware,
   mappingApi.middleware,
   schedulerApi.middleware,
-  socketMiddleware,
 ];

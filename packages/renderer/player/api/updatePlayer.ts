@@ -1,18 +1,19 @@
-import type { Middleware, MiddlewareAPI } from '@reduxjs/toolkit';
+import { setupListeners } from '@reduxjs/toolkit/query';
 import debugFactory from 'debug';
 import type { SetStateAction } from 'react';
 
 import { supportsFeature } from '/@common/capabilities';
-import { isRemoteSession, version } from '/@common/remote';
-import { host, port } from '/@common/remote';
+import { getUrl, host, isRemoteSession, port, version } from '/@common/remote';
 import type { Player } from '/@common/video';
 
+import { connectEvents } from '../../common/eventConnection';
 import type { AppDispatch, AppThunk, RootState } from '../store';
 import {
   setCurrentPlaylistItem,
   setDuration,
   setPlaybackState,
   setPosition,
+  setRemoteConnected,
 } from '../store/currentSlice';
 import { sourceId } from '../utils';
 
@@ -144,11 +145,9 @@ export const clearPlayer = (): AppThunk => dispatch => {
   dispatch(setDuration(0));
 };
 
-export const socketMiddleware: Middleware = api => {
-  const { dispatch } = api as MiddlewareAPI<AppDispatch, RootState>;
-  const socket = new WebSocket(`ws://${host}:${+port + 1}`);
-  socket.onopen = () => socket.send(JSON.stringify({ sourceId }));
-  socket.onmessage = (e: MessageEvent<string>) => {
+export const connectPlayerEvents = (dispatch: AppDispatch): (() => void) => {
+  const url = `ws://${host}:${+port + 1}`;
+  const onMessage = (e: MessageEvent<string>) => {
     try {
       const msg: unknown = JSON.parse(e.data);
       if (
@@ -253,7 +252,49 @@ export const socketMiddleware: Middleware = api => {
       debug(`unknown event: ${e.data}`);
     }
   };
-  return next => action => next(action);
+  if (!isRemoteSession) {
+    const socket = new WebSocket(url);
+    socket.onopen = () => socket.send(JSON.stringify({ sourceId }));
+    socket.onmessage = onMessage;
+    return () => socket.close();
+  }
+
+  // The host can disappear while the local network stays online. Drive query
+  // subscriptions from the event channel, independently of the WebRTC preview.
+  return setupListeners(dispatch, (_, { onOnline, onOffline }) =>
+    connectEvents(url, {
+      sourceId,
+      onMessage,
+      probe: async signal =>
+        (await fetch(getUrl('/api/identifier'), { signal, cache: 'no-store' })).ok,
+      restore: () =>
+        dispatch(
+          playerApi.endpoints.getPlayers.initiate(undefined, {
+            subscribe: false,
+            forceRefetch: true,
+          }),
+        ).unwrap(),
+      onDisconnect() {
+        dispatch(setRemoteConnected(false));
+        dispatch(onOffline());
+        // Pending reads would deduplicate the next refresh against the broken
+        // connection. Leave mutations and file transfers alone.
+        const reads = [
+          ...dispatch(playerApi.util.getRunningQueriesThunk()),
+          ...dispatch(mediaApi.util.getRunningQueriesThunk()),
+          ...dispatch(playlistApi.util.getRunningQueriesThunk()),
+          ...dispatch(mappingApi.util.getRunningQueriesThunk()),
+          ...dispatch(schedulerApi.util.getRunningQueriesThunk()),
+          ...dispatch(playbackApi.util.getRunningQueriesThunk()),
+        ];
+        reads.forEach(request => request.abort());
+      },
+      onOpen(recovered) {
+        dispatch(setRemoteConnected(true));
+        if (recovered) dispatch(onOnline());
+      },
+    }),
+  );
 };
 
 export default updatePlayer;

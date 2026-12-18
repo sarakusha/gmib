@@ -9,6 +9,7 @@ export const tabNames = ['player', 'media', 'scheduler', 'settings', 'statistics
 export type TabNames = (typeof tabNames)[number];
 
 export type CurrentState = MediaPositionState & {
+  remoteConnected: boolean;
   tab: TabNames;
   playlist: number | null;
   playbackState?: MediaSessionPlaybackState;
@@ -30,6 +31,7 @@ export const tabs: Record<TabNames, string> = {
 };
 
 const initialState: CurrentState = {
+  remoteConnected: false,
   tab: 'player',
   playlist: null,
   // playbackState: 'none',
@@ -45,6 +47,14 @@ const currentSlice = createSlice({
   name: 'current',
   initialState,
   reducers: {
+    setRemoteConnected(state, { payload }: PayloadAction<boolean>) {
+      state.remoteConnected = payload;
+      if (!payload) {
+        state.playbackState = undefined;
+        state.position = undefined;
+        state.duration = undefined;
+      }
+    },
     setCurrentTab(state, { payload: tab }: PayloadAction<TabNames>) {
       state.tab = tab;
     },
@@ -96,6 +106,7 @@ const currentSlice = createSlice({
 });
 
 export const {
+  setRemoteConnected,
   setCurrentTab,
   setCurrentPlaylist,
   setPosition,
