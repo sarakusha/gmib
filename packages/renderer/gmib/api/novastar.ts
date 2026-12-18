@@ -16,7 +16,7 @@ import type {
   TaurusScrInspection,
 } from '/@common/taurusConfiguration';
 import type { CabinetInfo } from '/@common/helpers';
-import { NovastarSelector } from '/@common/helpers';
+import { NovastarSelector, reIPv4 } from '/@common/helpers';
 import { supportsFeature } from '/@common/capabilities';
 import { host, isRemoteSession, port, version as remoteVersion } from '/@common/remote';
 
@@ -111,7 +111,13 @@ export const selectSerials = (state: EntityState<Novastar, string>): Novastar[] 
 const discoveryTimeoutMs = 20_000;
 
 type NovastarSnapshot = EntityState<Novastar, string> & {
+  networkMaster?: string;
   masterIssue?: { kind: 'auth' | 'unavailable'; address: string };
+};
+
+const isHostPort = (address: string): boolean => {
+  const match = /^(\d+\.\d+\.\d+\.\d+):(\d{1,5})$/.exec(address);
+  return !!match && reIPv4.test(match[1]) && +match[2] > 0 && +match[2] <= 65535;
 };
 
 const novastarApi = createApi({
@@ -136,6 +142,11 @@ const novastarApi = createApi({
           const address = headers?.get('x-from');
           if (address && (kind === 'auth' || kind === 'unavailable')) {
             return { data: { ...data, masterIssue: { kind, address } } };
+          }
+          // Only the local host has established access to this address. An operator
+          // viewing another GMIB may have a completely different network route.
+          if (!isRemoteSession && !kind && address && isHostPort(address)) {
+            return { data: { ...data, networkMaster: address } };
           }
         }
         return { data };
@@ -411,10 +422,33 @@ export const {
   useCancelTelemetryMutation,
 } = novastarApi;
 
+// The master socket carries events for the whole GMIB, including its own USB ports.
+// Only import network controller events. In particular, a change must not rename a device.
+function isNetworkDeviceEvent(event: string, data: unknown[]): boolean {
+  const [first, changes] = data;
+  let path: unknown;
+  if (event === 'add' || event === 'update' || event === 'screen') {
+    const device = first as Partial<Novastar> | undefined;
+    if (device?.isSerial) return false;
+    path = device?.path;
+  } else if (['change', 'remove', 'cabinet', 'telemetry', 'illuminance'].includes(event)) {
+    path = first;
+    if (event === 'change') {
+      const patch = changes as Partial<Novastar> | undefined;
+      if (!patch || patch.isSerial || (patch.path !== undefined && patch.path !== path))
+        return false;
+    }
+  }
+  return (
+    typeof path === 'string' && !path.includes('/') && (isTaurusPath(path) || isHostPort(path))
+  );
+}
+
 export const sse: Middleware = api => {
   const { getState, dispatch } = api as MiddlewareAPI<AppDispatch, RootState>;
   const evtSource = new EventTarget();
-  const onMessage = (e: MessageEvent<string>) => {
+  let network: { address: string; disconnect: () => void } | undefined;
+  const onMessage = (e: MessageEvent<string>, fromMaster = false) => {
     try {
       const msg: unknown = JSON.parse(e.data);
       if (
@@ -426,25 +460,26 @@ export const sse: Middleware = api => {
         Array.isArray((msg as { data: unknown }).data)
       ) {
         const { event, data } = msg as { event: string; data: unknown[] };
+        if (fromMaster && !isNetworkDeviceEvent(event, data)) return;
         evtSource.dispatchEvent(new CustomEvent(event, { detail: data }));
       }
     } catch {
       debug(`unknown event: ${e.data}`);
     }
   };
-  const novastarReady = () =>
-    new Promise<void>((resolve, reject) => {
-      setTimeout(() => {
-        void dispatch(novastarApi.endpoints.getNovastars.initiate())
-          .unwrap()
-          .then(() => resolve(), reject);
-      }, 0);
-    });
+  const novastarReady = async (path: string) => {
+    const source = network;
+    // Do not create a permanent query subscription for every push notification.
+    await dispatch(
+      novastarApi.endpoints.getNovastars.initiate(undefined, { subscribe: false }),
+    ).unwrap();
+    return source === network || path.startsWith('/');
+  };
   evtSource.addEventListener('add', e => {
     void (async () => {
       try {
         const [device] = (e as CustomEvent<[Novastar]>).detail;
-        await novastarReady();
+        if (!(await novastarReady(device.path))) return;
         dispatch(
           novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
             adapter.addOne(draft, device);
@@ -459,7 +494,7 @@ export const sse: Middleware = api => {
     void (async () => {
       try {
         const [id, changes] = (e as CustomEvent<[string, Partial<Novastar>]>).detail;
-        await novastarReady();
+        if (!(await novastarReady(id))) return;
         dispatch(
           novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
             adapter.updateOne(draft, { id, changes });
@@ -482,7 +517,7 @@ export const sse: Middleware = api => {
     void (async () => {
       try {
         const [path] = (e as CustomEvent<[string]>).detail;
-        await novastarReady();
+        if (!(await novastarReady(path))) return;
         dispatch(
           novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
             adapter.removeOne(draft, path);
@@ -504,7 +539,7 @@ export const sse: Middleware = api => {
         if (!detail) return;
         const [screenId, key, value] = detail;
         if (!screenId || typeof screenId !== 'object') return;
-        await novastarReady();
+        if (!(await novastarReady(screenId.path))) return;
         dispatch(
           novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
             // const device = selectNovastar(draft, screenId.path);
@@ -534,7 +569,7 @@ export const sse: Middleware = api => {
     void (async () => {
       try {
         const [device] = (e as CustomEvent<[Novastar]>).detail;
-        await novastarReady();
+        if (!(await novastarReady(device.path))) return;
         dispatch(
           novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
             adapter.setOne(draft, device);
@@ -603,19 +638,46 @@ export const sse: Middleware = api => {
       );
     });
   };
-  evtSource.addEventListener('novastarSourceChanged', refreshSnapshot);
+  const watchNetworkMaster = (address?: string) => {
+    if (network?.address === address) return;
+    network?.disconnect();
+    network = undefined;
+    if (!address || disposed) return;
+    // The first list can arrive before the master finishes discovering Taurus.
+    // Reconcile on open and after reconnect, then follow subsequent changes.
+    const disconnect = connectNovastarEvents('ws://' + address, {
+      onOpen: refreshSnapshot,
+      onMessage: message => {
+        if (network?.disconnect === disconnect) onMessage(message, true);
+      },
+    });
+    network = { address, disconnect };
+  };
+  evtSource.addEventListener('novastarSourceChanged', () => {
+    watchNetworkMaster();
+    refreshSnapshot();
+  });
   const disconnect = connectNovastarEvents(`ws://${host}:${+port + 1}`, {
     onMessage,
     onOpen: refreshSnapshot,
   });
   const dispose = () => {
     disposed = true;
+    watchNetworkMaster();
     disconnect();
     window.removeEventListener('pagehide', dispose);
   };
   window.addEventListener('pagehide', dispose, { once: true });
   import.meta.hot?.dispose(dispose);
-  return next => action => next(action);
+  return next => action => {
+    const result = next(action);
+    if (novastarApi.endpoints.getNovastars.matchFulfilled(action)) {
+      watchNetworkMaster(action.payload.networkMaster);
+    } else if (novastarApi.util.resetApiState.match(action)) {
+      watchNetworkMaster();
+    }
+    return result;
+  };
 };
 
 // // TODO: REMOTE

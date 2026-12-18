@@ -118,6 +118,64 @@ describe('NovaStar local USB and network master', () => {
     store.dispatch(api.util.resetApiState());
   });
 
+  const authorized = (address = '192.168.23.24:9002') => ({
+    data: [local],
+    meta: { response: new Response(null, { headers: { 'x-from': address } }) },
+  });
+  const event = (event: string, ...data: unknown[]) =>
+    new MessageEvent('message', { data: JSON.stringify({ event, data }) });
+
+  it('follows late network discovery after sign-in and ignores unrelated events and stale masters', async () => {
+    const { api, store } = await load();
+    const { connectNovastarEvents } = await import('./novastarConnection');
+    const sockets = vi.mocked(connectNovastarEvents);
+    const localEvents = sockets.mock.calls[0][1];
+    const snapshot = () => api.endpoints.getNovastars.select()(store.getState()).data;
+    transport.baseQuery.mockResolvedValueOnce(partial()).mockResolvedValue(authorized());
+    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+    expect(sockets).toHaveBeenCalledOnce();
+    localEvents.onMessage(event('novastarSourceChanged'));
+    await vi.waitFor(() => expect(sockets).toHaveBeenCalledTimes(2));
+    expect(sockets.mock.calls[1][0]).toBe('ws://192.168.23.24:9002');
+    const network = sockets.mock.calls[1][1];
+    network.onOpen();
+    await vi.waitFor(() => expect(transport.baseQuery).toHaveBeenCalledTimes(3));
+    network.onMessage(event('add', remote));
+    network.onMessage(event('change', remote.path, { connected: true }));
+    network.onMessage(event('update', { path: '192.168.0.11:5200', connected: true }));
+    network.onMessage(event('remove', '/COM4'));
+    network.onMessage(event('add', { path: '192.168.23.24/COM5' }));
+    network.onMessage(event('update', { path: '192.168.0.12:5200', isSerial: true }));
+    network.onMessage(event('change', remote.path, { path: '/COM4' }));
+    network.onMessage(event('novastarSourceChanged'));
+    await vi.waitFor(() => expect(snapshot()?.entities[remote.path]?.connected).toBe(true));
+    expect(snapshot()?.ids).toEqual(['/COM4', '192.168.0.11:5200', remote.path]);
+    expect(sockets).toHaveBeenCalledTimes(2);
+    expect(transport.baseQuery).toHaveBeenCalledTimes(3);
+    transport.baseQuery.mockResolvedValue(partial());
+    network.onMessage(event('add', { path: 'taurus:stale' }));
+    localEvents.onMessage(event('novastarSourceChanged'));
+    expect(sockets.mock.results[1].value).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(snapshot()?.masterIssue?.kind).toBe('auth'));
+    network.onMessage(event('add', remote));
+    localEvents.onMessage(event('add', { path: '/COM6', isSerial: true }));
+    await vi.waitFor(() => expect(snapshot()?.ids).toEqual(['/COM4', '/COM6']));
+    store.dispatch(api.util.resetApiState());
+  });
+
+  it.each([
+    ['?host=rk&version=5.8.2', '192.168.23.24:9002'],
+    ['', '192.168.23.24:9002@localhost'],
+    ['', '192.168.23.24:70000'],
+  ])('does not open a direct master socket from %s to %s', async (search, address) => {
+    const { api, store } = await load(true, search);
+    const { connectNovastarEvents } = await import('./novastarConnection');
+    transport.baseQuery.mockResolvedValue(authorized(address));
+    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+    expect(connectNovastarEvents).toHaveBeenCalledOnce();
+    store.dispatch(api.util.resetApiState());
+  });
+
   it('retains the real HTTP error for a direct denial or missing route', async () => {
     const { api, store } = await load(true, '?host=rk');
     for (const status of [401, 404]) {
