@@ -3,7 +3,7 @@ import type { PayloadAction } from '@reduxjs/toolkit';
 import { createSlice } from '@reduxjs/toolkit';
 
 import type { Config, HidOptions, Location, OverheatProtection } from '/@common/config';
-import { DEFAULT_OVERHEAD_PROTECTION } from '/@common/config';
+import { DEFAULT_OVERHEAD_PROTECTION, isNovastarMasterPriority } from '/@common/config';
 import type { PropPayloadAction } from '/@common/helpers';
 
 // const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:configSlice`);
@@ -20,6 +20,7 @@ const initialState: ConfigState = {
   version: undefined,
   loading: true,
   overheatProtection: DEFAULT_OVERHEAD_PROTECTION,
+  novastarMasterPriority: 0,
 };
 
 const configSlice = createSlice({
@@ -125,6 +126,9 @@ const configSlice = createSlice({
     setDisableNet(state, { payload }: PayloadAction<boolean>) {
       state.disableNet = payload;
     },
+    setNovastarMasterPriority(state, { payload }: PayloadAction<number>) {
+      if (isNovastarMasterPriority(payload)) state.novastarMasterPriority = payload;
+    },
   },
 });
 
@@ -147,6 +151,7 @@ export const {
   setProtectionProp,
   invalidateBrightness,
   setDisableNet,
+  setNovastarMasterPriority,
   brightnessDown,
   brightnessUp,
 } = configSlice.actions;

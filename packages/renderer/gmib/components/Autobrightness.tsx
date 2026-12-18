@@ -24,6 +24,7 @@ import {
   setBrightness,
   setDisableNet,
   setNightMode,
+  setNovastarMasterPriority,
   setSpline,
   setSunSpline,
 } from '../store/configSlice';
@@ -35,13 +36,16 @@ import {
   selectLastIlluminance,
   selectLocation,
   selectNightMode,
+  selectSessionVersion,
   selectSpline,
   selectSunSpline,
 } from '../store/selectors';
 
+import { supportsFeature } from '/@common/capabilities';
 import type { NightBrightnessMode, SplineItem, SunEvent, SunSplineItem } from '/@common/config';
-import { SPLINE_COUNT, sunEventLabels, sunEvents } from '/@common/config';
+import { isNovastarMasterPriority, SPLINE_COUNT, sunEventLabels, sunEvents } from '/@common/config';
 import { noop, notEmpty, toErrorMessage } from '/@common/helpers';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import AutobrightnessToolbar from './AutobrightnessToolbar';
 import Brightness from './Brightness';
@@ -303,6 +307,40 @@ const percentUnit = {
   },
 } as const;
 
+function MasterPriority() {
+  const dispatch = useDispatch();
+  const priority = useSelector(state => state.config.novastarMasterPriority ?? 0);
+  const [draft, setDraft] = useState<string>();
+  const next = draft ? Number(draft) : undefined;
+  const invalid = draft !== undefined && !isNovastarMasterPriority(next);
+  const commit = () => {
+    if (isNovastarMasterPriority(next) && next !== priority) {
+      dispatch(setNovastarMasterPriority(next));
+    }
+    setDraft(undefined);
+  };
+  return (
+    <TextField
+      label="Приоритет мастера NovaStar"
+      name="novastarMasterPriority"
+      type="number"
+      variant="standard"
+      size="small"
+      sx={{ ...fieldSx, width: 220 }}
+      slotProps={{ htmlInput: { min: 0, max: 100, step: 1 } }}
+      value={draft ?? priority}
+      error={invalid}
+      helperText={invalid ? 'Целое число от 0 до 100' : undefined}
+      onChange={event => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={event => {
+        if (event.key === 'Enter') commit();
+        if (event.key === 'Escape') setDraft(undefined);
+      }}
+    />
+  );
+}
+
 const Autobrightness: React.FC = () => {
   const [options, setOptions] = useState<Highcharts.Options>(highChartsOptions);
   const dispatch = useDispatch();
@@ -476,6 +514,7 @@ const Autobrightness: React.FC = () => {
     [dispatch],
   );
   const disableNet = useSelector(selectDisableNet);
+  const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const autobrightness = useSelector(selectAutobrightness);
   return (
     <Box sx={{ pt: 1, mx: 'auto' }} className="YqATOnK8rERXOjt0JEXW0 rlXINR-cZo5bnISD5TaUT">
@@ -663,6 +702,11 @@ const Autobrightness: React.FC = () => {
             label="Не использовать сетевые устройства (перезапуск)"
           />
         </Control>
+        {!disableNet && supportsFeature('novastarMasterPriority', version, isRemoteSession) && (
+          <Control>
+            <MasterPriority />
+          </Control>
+        )}
       </Box>
     </Box>
   );

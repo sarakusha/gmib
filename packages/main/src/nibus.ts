@@ -21,7 +21,7 @@ import Reader from './reader';
 import secret from './secret';
 import { getGmibServiceHostname, getGmibServiceName } from './serviceIdentity';
 
-import type { Config } from '/@common/config';
+import { type Config, configFromClient } from '/@common/config';
 
 // import { updateScreens } from './updateScreens';
 
@@ -125,7 +125,7 @@ const quitHandler = (event: Event): void => {
   });
   service.server.on('client:config', (socket, store) => {
     try {
-      updateConfigStore(() => store as typeof config.store);
+      updateConfigStore(current => configFromClient(current, store as Config));
     } catch (err) {
       debug(`Error while save config: ${(err as Error).message}`, true);
       void service.server

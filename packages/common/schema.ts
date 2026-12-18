@@ -133,6 +133,7 @@ export const configSchema: Schema<Config> = {
     // required: ['interval', 'bottomBound', 'upperBound'],
   },
   disableNet: { type: 'boolean' },
+  novastarMasterPriority: { type: 'integer', minimum: 0, maximum: 100, default: 0 },
   hid: {
     type: 'object',
     properties: {

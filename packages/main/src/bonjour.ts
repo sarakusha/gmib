@@ -67,6 +67,7 @@ const restrictServiceAddress = (service: BonjourService.Service, address?: strin
 class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
   readonly #advertisements: BonjourService.Service[];
   #announced = false;
+  #generation = 0;
 
   constructor(responders: Responder[], options: ServiceOptions) {
     super();
@@ -93,12 +94,14 @@ class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
   }
 
   start(): void {
+    this.#generation += 1;
     this.#advertisements.forEach(advertisement => {
       advertisement.start();
     });
   }
 
   stop(callback?: () => void): void {
+    this.#generation += 1;
     let remaining = this.#advertisements.length;
     if (remaining === 0) {
       callback?.();
@@ -118,7 +121,11 @@ class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
   }
 
   updateTxt(txt: Record<string, string>): void {
-    this.#advertisements.forEach(advertisement => updateAdvertisementTxt(advertisement, txt));
+    // A role change can explicitly stop the service while TXT is being republished.
+    const generation = this.#generation;
+    this.#advertisements.forEach(advertisement =>
+      updateAdvertisementTxt(advertisement, txt, () => generation === this.#generation),
+    );
   }
 }
 

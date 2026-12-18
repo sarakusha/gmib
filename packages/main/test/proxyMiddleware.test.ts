@@ -25,7 +25,18 @@ const browser = Object.assign(new EventEmitter(), {
   services: [] as (typeof service)[],
   update: vi.fn(),
 });
-const publish = vi.fn(() => ({ updateTxt: vi.fn(), stop: (done: () => void) => done() }));
+const advertisement = {
+  updateTxt: vi.fn(),
+  start: vi.fn(),
+  stop: vi.fn((done: () => void) => done()),
+};
+const publish = vi.fn(() => advertisement);
+let priority = 0;
+const configListeners = new Map<string, () => void>();
+const changePriority = (value: number) => {
+  priority = value;
+  configListeners.get('novastarMasterPriority')!();
+};
 const createProxy = vi.fn((options: Options) => createProxyMiddleware(options));
 const master = {
   rank: 0.1,
@@ -43,6 +54,9 @@ const master = {
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   vi.resetModules();
+  vi.stubEnv('VITE_APP_VERSION', '5.8.2');
+  priority = 0;
+  configListeners.clear();
   vi.clearAllMocks();
   browser.services = [];
   browser.update.mockReset();
@@ -56,7 +70,10 @@ beforeEach(async () => {
   }));
   vi.doMock('../src/localNovastarTransport', () => ({ hasLocalNovastarTransport: () => false }));
   vi.doMock('../src/config', () => ({
-    default: { get: () => false, onDidChange: vi.fn() },
+    default: {
+      get: (name: string) => (name === 'novastarMasterPriority' ? priority : false),
+      onDidChange: (name: string, listener: () => void) => configListeners.set(name, listener),
+    },
     port: 9002,
   }));
   vi.doMock('../src/localConfig', () => ({ default: { get: () => 'local' } }));
@@ -75,6 +92,7 @@ afterEach(() => {
   app.removeAllListeners();
   browser.removeAllListeners();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 it.each([
@@ -148,7 +166,123 @@ it('refreshes the network snapshot after a master change, including promotion by
   browser.emit('down', service);
   await vi.advanceTimersByTimeAsync(4200);
   expect(master.open).toHaveBeenCalledOnce();
-  expect(master.emit.mock.calls).toEqual([['novastarSourceChanged'], ['novastarSourceChanged']]);
+  // One snapshot for the original master, one to detach its socket, one after promotion.
+  expect(master.emit.mock.calls).toEqual(Array(3).fill(['novastarSourceChanged']));
+});
+
+const remotePeer = (value: number, version = '5.8.2', role = 'master') => ({
+  ...service,
+  txt: { ...service.txt, role, version, priority: String(value) },
+});
+
+it('preempts an already visible backup on startup, including a newer backup version', async () => {
+  // Reload the module with a persisted preference before the first mDNS answer.
+  app.emit('before-quit');
+  app.removeAllListeners();
+  ipc.removeAllListeners();
+  browser.removeAllListeners();
+  vi.resetModules();
+  priority = 100;
+  await import('../src/proxyMiddleware');
+  const backup = remotePeer(50, '5.9.0');
+  browser.services = [backup];
+  browser.emit('up', backup);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(publish).toHaveBeenCalledWith(
+    expect.objectContaining({
+      txt: expect.objectContaining({ role: 'candidate', priority: '100', rank: '-1' }),
+    }),
+  );
+  expect(master.open).not.toHaveBeenCalled();
+  browser.emit('update', backup);
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(master.open).toHaveBeenCalledOnce();
+  expect(advertisement.updateTxt).toHaveBeenCalledWith(
+    expect.objectContaining({ role: 'master', priority: '100' }),
+  );
+  expect(createProxy).not.toHaveBeenCalled();
+});
+
+it('keeps an equal master, takes over on a priority increase and yields when the primary returns', async () => {
+  const backup = remotePeer(50);
+  browser.services = [backup];
+  browser.emit('up', backup);
+  changePriority(50);
+  await vi.advanceTimersByTimeAsync(8100);
+  expect(createProxy).toHaveBeenCalledOnce();
+  expect(publish).not.toHaveBeenCalled();
+  changePriority(100);
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(master.open).toHaveBeenCalledOnce();
+  expect(master.charon.setLocalMaster).toHaveBeenLastCalledWith(true);
+  changePriority(50);
+  expect(advertisement.updateTxt).toHaveBeenLastCalledWith(
+    expect.objectContaining({ role: 'master', priority: '50' }),
+  );
+  const primary = remotePeer(100, '5.8.2', 'candidate');
+  browser.services = [primary];
+  browser.emit('up', primary);
+  expect(master.closeNetwork).not.toHaveBeenCalled();
+  const promoted = remotePeer(100);
+  browser.services = [promoted];
+  browser.emit('update', promoted);
+  expect(master.closeNetwork).toHaveBeenCalledOnce();
+  expect(master.close).not.toHaveBeenCalled();
+  expect(master.charon.setLocalMaster).toHaveBeenLastCalledWith(false);
+  expect(createProxy).toHaveBeenCalledTimes(2);
+  browser.services = [];
+  browser.emit('down', promoted);
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(master.open).toHaveBeenCalledTimes(2);
+  expect(advertisement.start).toHaveBeenCalledOnce();
+});
+
+it('reconsiders a running master when only its advertised priority decreases', async () => {
+  const primary = remotePeer(100);
+  browser.services = [primary];
+  browser.emit('up', primary);
+  changePriority(50);
+  const lowered = remotePeer(0);
+  browser.services = [lowered];
+  browser.emit('update', lowered);
+  await vi.advanceTimersByTimeAsync(3200);
+  expect(master.open).toHaveBeenCalledOnce();
+});
+
+it('does not promote over a stronger candidate while a lower-priority master is still visible', async () => {
+  const current = remotePeer(0);
+  const candidate = {
+    ...remotePeer(100, '5.8.2', 'candidate'),
+    fqdn: 'primary.local',
+    addresses: ['192.168.23.14'],
+  };
+  browser.services = [current, candidate];
+  changePriority(50);
+  browser.emit('up', current);
+  browser.emit('up', candidate);
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(master.open).not.toHaveBeenCalled();
+  const promoted = { ...candidate, txt: { ...candidate.txt, role: 'master' } };
+  browser.services = [current, promoted];
+  browser.emit('update', promoted);
+  browser.emit('update', current);
+  expect(createProxy).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      target: 'http://192.168.23.14:9002/api/novastar',
+    }),
+  );
+});
+
+it('does not wait for mDNS expiry when the preferred candidate fails to promote', async () => {
+  const lower = remotePeer(0);
+  const stale = { ...remotePeer(100, '5.8.2', 'candidate'), fqdn: 'stale.local' };
+  browser.services = [lower, stale];
+  changePriority(50);
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(master.open).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(master.open).toHaveBeenCalledOnce();
+  expect(master.charon.setLocalMaster).toHaveBeenLastCalledWith(true);
 });
 
 it('limits TCP connection time without timing out a connected controller operation', async () => {

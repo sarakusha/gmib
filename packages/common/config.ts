@@ -1,5 +1,7 @@
 import type { LogLevel } from '@nibus/core/common';
 
+import { supportsFeature } from './capabilities';
+
 export type SplineItem = [lux: number, brightness: number];
 export const sunEvents = [
   'dawn',
@@ -147,8 +149,30 @@ export type Config = {
   version?: string;
   overheatProtection: OverheatProtection;
   disableNet?: boolean;
+  novastarMasterPriority?: number;
   hid?: HidOptions;
 };
+
+export const isNovastarMasterPriority = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100;
+
+export function configForHost(
+  config: Record<string, unknown>,
+  version: string | undefined,
+  isRemoteSession: boolean,
+): Record<string, unknown> {
+  const { novastarMasterPriority, ...rest } = config;
+  return isNovastarMasterPriority(novastarMasterPriority) &&
+    supportsFeature('novastarMasterPriority', version, isRemoteSession)
+    ? config
+    : rest;
+}
+
+// Older clients replace the whole configuration and omit fields they don't know.
+export const configFromClient = (current: Config, proposed: Config): Config => ({
+  novastarMasterPriority: current.novastarMasterPriority,
+  ...proposed,
+});
 
 /**
  * domain.sub.device+X,Y:WxH

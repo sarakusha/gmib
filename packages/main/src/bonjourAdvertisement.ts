@@ -9,12 +9,13 @@ export type TxtAdvertisement = {
 export const updateAdvertisementTxt = (
   advertisement: TxtAdvertisement,
   txt: Record<string, string>,
+  shouldRestart: () => boolean = () => true,
 ): void => {
   const currentAdvertisement = advertisement;
   const restart = currentAdvertisement.published || currentAdvertisement.activated;
   currentAdvertisement.txt = txt;
   if (restart)
     currentAdvertisement.stop(() => {
-      currentAdvertisement.start();
+      if (shouldRestart()) currentAdvertisement.start();
     });
 };

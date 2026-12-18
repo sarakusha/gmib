@@ -28,6 +28,7 @@ import generateSignature from '/@common/generateSignature';
 import type { Novastar } from '/@common/novastar';
 import { srpSessionKeyToBuffer } from '/@common/srp';
 import { supportsFeature } from '/@common/capabilities';
+import { isNovastarMasterPriority } from '/@common/config';
 import Deferred from '/@common/Deferred';
 
 import relaunch from './relaunch';
@@ -38,7 +39,6 @@ type ProxyOptions = {
   readonly host: string;
   readonly port: number;
   readonly identifier: string;
-  readonly rank: number;
   readonly version?: string;
 };
 
@@ -67,6 +67,12 @@ const rank = master.rank;
 const version = import.meta.env.VITE_APP_VERSION;
 const legacyMasterRank = getLegacyCompatibleMasterRank(version, rank);
 const identifier = localConfig.get('identifier');
+const priorityEnabled = supportsFeature('novastarMasterPriority', version, true);
+const readPriority = () => {
+  const value = config.get('novastarMasterPriority');
+  return priorityEnabled && isNovastarMasterPriority(value) ? value : 0;
+};
+let priority = readPriority();
 const commonServiceTxt = {
   candidateRank: rank.toString(),
   identifier,
@@ -85,6 +91,10 @@ const masterServiceTxt = {
   rang: legacyMasterRank.toString(),
   rank: legacyMasterRank.toString(),
 };
+const serviceTxt = (role: MasterElectionRole): Record<string, string> => ({
+  ...(role === 'candidate' ? candidateServiceTxt : masterServiceTxt),
+  ...(priorityEnabled ? { priority: String(priority) } : {}),
+});
 let service: ReturnType<typeof bonjour.publish> | undefined;
 
 let timeout: NodeJS.Timeout | undefined;
@@ -105,7 +115,7 @@ const stopMasterService = async (): Promise<void> => {
 const advertiseMasterService = (): void => {
   serviceRole = 'candidate';
   if (service) {
-    service.updateTxt(candidateServiceTxt);
+    service.updateTxt(serviceTxt('candidate'));
     if (!serviceActive) service.start();
   } else {
     const nextService = bonjour.publish({
@@ -113,7 +123,7 @@ const advertiseMasterService = (): void => {
       host: getGmibServiceHostname(identifier),
       type: 'novastar',
       port: currentPort,
-      txt: candidateServiceTxt,
+      txt: serviceTxt('candidate'),
     });
     service = nextService;
   }
@@ -123,7 +133,7 @@ const advertiseMasterService = (): void => {
 const promoteMasterService = (): void => {
   serviceRole = 'master';
   master.charon.setLocalMaster(true);
-  service?.updateTxt(masterServiceTxt);
+  service?.updateTxt(serviceTxt('master'));
 };
 
 const browser = bonjour.find({ type: 'novastar' });
@@ -145,8 +155,9 @@ const getRemotePeer = (remote: RemoteService): MasterElectionPeer =>
   parseMasterElectionPeer(remote.txt);
 
 const getLocalPeer = (): MasterElectionPeer => ({
-  role: serviceRole,
-  rank: serviceRole === 'master' ? legacyMasterRank : rank,
+  role: serviceActive ? serviceRole : 'candidate',
+  rank: serviceActive && serviceRole === 'master' ? legacyMasterRank : rank,
+  priority,
   identifier,
   version,
 });
@@ -178,10 +189,10 @@ const forgetRemoteGmib = (remote: RemoteService): void => {
 
 const selectStrongest = (
   remotes: RemoteService[],
-  role: MasterElectionRole = 'master',
+  role?: MasterElectionRole,
 ): RemoteService | undefined =>
   remotes
-    .filter(remote => getRemotePeer(remote).role === role && !isLocalService(remote))
+    .filter(remote => (!role || getRemotePeer(remote).role === role) && !isLocalService(remote))
     .sort((left, right) =>
       compareMasterElectionPeers(getRemotePeer(right), getRemotePeer(left)),
     )[0];
@@ -189,7 +200,7 @@ const selectStrongest = (
 let election: Promise<void> | undefined;
 
 const tryCreateMasterBrowser = () => {
-  if (election || isClosing || isMaster || masterProxy || useLocalNovastar) return;
+  if (election || isClosing || isMaster || masterProxy || useLocalNovastar || disableNet) return;
   clearTimeout(timeout);
   // expire() emits 'down' synchronously. Finish that pass and set the election guard
   // before requesting another mDNS update.
@@ -197,25 +208,30 @@ const tryCreateMasterBrowser = () => {
     .then(() => {
       if (isClosing || masterProxy || useLocalNovastar) return;
       browser.update();
-      advertiseMasterService();
+      if (!masterProxy && !isClosing && !useLocalNovastar) advertiseMasterService();
     })
     .then(() => delay(MASTER_ELECTION_SETTLE_MS))
     .then(async () => {
-      if (!serviceActive) return;
-      const strongestMaster = selectStrongest(browser.services);
-      const strongestCandidate = selectStrongest(browser.services, 'candidate');
-      const strongest = strongestMaster ?? strongestCandidate;
+      if (!serviceActive || isClosing || useLocalNovastar || masterProxy) return;
+      let strongest = selectStrongest(browser.services);
+      if (
+        strongest &&
+        getRemotePeer(strongest).role === 'candidate' &&
+        shouldYieldMasterRole(getLocalPeer(), getRemotePeer(strongest))
+      ) {
+        // A candidate can vanish without a goodbye. Do not block network commands
+        // until mDNS expiry if it never promotes. A late winner still takes over.
+        await delay(MASTER_ELECTION_SETTLE_MS);
+        if (!serviceActive || isClosing || useLocalNovastar || masterProxy) return;
+        strongest = selectStrongest(browser.services, 'master');
+      }
       if (strongest && shouldYieldMasterRole(getLocalPeer(), getRemotePeer(strongest))) {
         debug(
           `yield to ${getRemotePeer(strongest).role} ${getMasterHost(strongest)}:${strongest.port}`,
         );
-        await stopMasterService();
-
-        rememberRemoteGmib(strongest);
+        // A stronger candidate may still be settling. Only proxy to a promoted host.
+        void stopMasterService();
         if (getRemotePeer(strongest).role === 'master') createProxy(strongest);
-        isMaster = false;
-        await master.closeNetwork();
-        // debug(`close MBR: ${rank}`);
       } else {
         debug(`select local master ${rank}`);
         isMaster = true;
@@ -245,9 +261,7 @@ const retryMasterElection = (): void => {
     return;
   }
   void currentElection.finally(() => {
-    if (!isMaster && !masterProxy && !selectStrongest(browser.services)) {
-      tryCreateMasterBrowser();
-    }
+    if (!isMaster && !masterProxy) tryCreateMasterBrowser();
   });
 };
 
@@ -347,8 +361,7 @@ const createProxy = (remote: RemoteService) => {
         }
         // A failed request to the previous master must not reset its replacement.
         if (masterProxy !== handler || isClosing) return;
-        masterProxy = undefined;
-        ready = new Deferred();
+        releaseProxy();
         clearTimeout(timeout);
         timeout = setTimeout(tryCreateMasterBrowser, MASTER_ELECTION_SETTLE_MS).unref();
       },
@@ -359,7 +372,6 @@ const createProxy = (remote: RemoteService) => {
     host,
     port,
     identifier,
-    rank: getRemotePeer(remote).rank,
     version: getRemotePeer(remote).version,
     credentialsReady,
     getKey: () => secret,
@@ -370,59 +382,82 @@ const createProxy = (remote: RemoteService) => {
   masterReady();
 };
 
-const handleRemoteService = (remote: RemoteService, updated = false): void => {
-  void (async () => {
-    const remotePeer = getRemotePeer(remote);
-    debug(
-      `master service ${updated ? 'update' : 'up'} ${getMasterHost(remote)}:${remote.port} ` +
-        `(${remotePeer.role})`,
-    );
-    rememberRemoteGmib(remote);
-    if (isLocalService(remote) || disableNet || useLocalNovastar) return;
-    if (remotePeer.role === 'master') clearTimeout(timeout);
-    if (serviceActive && shouldYieldMasterRole(getLocalPeer(), remotePeer)) {
-      await stopMasterService();
-      isMaster = false;
-      await master.closeNetwork();
-      // debug(`close MBR: ${rank}`);
-    }
-    const currentProxyPeer: MasterElectionPeer | undefined = masterProxy && {
-      role: 'master',
-      rank: masterProxy.rank,
-      identifier: masterProxy.identifier,
-      version: masterProxy.version,
-    };
-    if (
-      !isMaster &&
-      remotePeer.role === 'master' &&
-      (!currentProxyPeer || compareMasterElectionPeers(remotePeer, currentProxyPeer) > 0)
-    ) {
-      createProxy(remote);
-    }
-  })();
+const releaseProxy = (): void => {
+  if (!masterProxy) return;
+  masterProxy = undefined;
+  ready = new Deferred();
+  master.emit('novastarSourceChanged');
 };
 
-browser.on('up', remote => handleRemoteService(remote));
-browser.on('update', remote => handleRemoteService(remote, true));
+// Compare the running masters on every announcement, including a lower priority
+// published under the same name. An idle follower must be able to enter the
+// election even when a master was found before the initial discovery timeout.
+const reconcileMasters = (announcement?: RemoteService): void => {
+  if (isClosing || disableNet || useLocalNovastar) return;
+  const remotes = browser.services.filter(remote => remote.fqdn !== announcement?.fqdn);
+  if (announcement) remotes.push(announcement);
+  const strongest = selectStrongest(remotes, 'master');
+  if (!strongest) {
+    if (isMaster) return;
+    releaseProxy();
+    retryMasterElection();
+    return;
+  }
+  clearTimeout(timeout);
+  const peer = getRemotePeer(strongest);
+  const local = getLocalPeer();
+  if (!shouldYieldMasterRole(local, peer)) {
+    if (isMaster || serviceActive) return;
+    // Keep the legacy startup behavior for peers that don't understand priority.
+    if (priorityEnabled && supportsFeature('novastarMasterPriority', peer.version, true)) {
+      releaseProxy();
+      retryMasterElection();
+      return;
+    }
+  }
 
+  if (serviceActive) {
+    void stopMasterService();
+    if (isMaster) {
+      isMaster = false;
+      void master.closeNetwork();
+    }
+  }
+  if (
+    masterProxy?.fqdn === strongest.fqdn &&
+    masterProxy.identifier === peer.identifier &&
+    masterProxy.port === strongest.port &&
+    masterProxy.version === peer.version &&
+    masterProxy.host === getMasterHost(strongest)
+  )
+    return;
+  createProxy(strongest);
+};
+
+const handleRemoteService = (remote: RemoteService): void => {
+  rememberRemoteGmib(remote);
+  if (isLocalService(remote)) return;
+  // Keep the old master serving until the winning candidate announces its promotion.
+  if (getRemotePeer(remote).role === 'master' || masterProxy?.fqdn === remote.fqdn)
+    reconcileMasters(remote);
+};
+
+browser.on('up', handleRemoteService);
+browser.on('update', handleRemoteService);
 browser.on('down', remote => {
   debug(`master service down ${getMasterHost(remote)}:${remote.port}`);
   forgetRemoteGmib(remote);
-  if (isMaster || useLocalNovastar) return;
+  if (isLocalService(remote) || isMaster || (masterProxy && masterProxy.fqdn !== remote.fqdn))
+    return;
+  reconcileMasters();
+});
 
-  // The final expiry may arrive on a different interface than the first announcement.
-  if (masterProxy?.fqdn === remote.fqdn) {
-    const strongest = selectStrongest(browser.services);
-    if (strongest) {
-      createProxy(strongest);
-    } else {
-      masterProxy = undefined;
-      ready = new Deferred();
-      retryMasterElection();
-    }
-  } else if (!masterProxy && !selectStrongest(browser.services)) {
-    retryMasterElection();
-  }
+config.onDidChange('novastarMasterPriority', () => {
+  const next = readPriority();
+  if (isClosing || disableNet || useLocalNovastar || next === priority) return;
+  priority = next;
+  reconcileMasters();
+  if (serviceActive) service?.updateTxt(serviceTxt(serviceRole));
 });
 
 const localTransportTimer = setInterval(() => {

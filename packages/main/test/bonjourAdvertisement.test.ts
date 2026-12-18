@@ -25,6 +25,19 @@ describe('Bonjour advertisement TXT updates', () => {
     expect(advertisement.start).toHaveBeenCalledOnce();
   });
 
+  it('does not republish a withdrawn master after the asynchronous TXT restart', () => {
+    const advertisement = createAdvertisement(true);
+    let stopped = false;
+    let finish!: () => void;
+    vi.mocked(advertisement.stop).mockImplementation(callback => {
+      finish = callback;
+    });
+    updateAdvertisementTxt(advertisement, { priority: '50' }, () => !stopped);
+    stopped = true;
+    finish();
+    expect(advertisement.start).not.toHaveBeenCalled();
+  });
+
   it('updates an inactive advertisement without starting it', () => {
     const advertisement = createAdvertisement(false);
 

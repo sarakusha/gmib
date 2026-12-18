@@ -51,6 +51,7 @@ import {
   setStatus,
 } from '/@renderer/store/sessionSlice';
 import type { Config } from '/@common/config';
+import { configForHost } from '/@common/config';
 import type {
   Health,
   Modules,
@@ -193,7 +194,7 @@ export const setDeviceValue = (
 export const sendConfig = debounce((state: Record<string, unknown>): void => {
   const { loading: _, ...config } = state;
   if (!validateConfig(config)) debug('error while validate config');
-  session.saveConfig({ ...config });
+  session.saveConfig(configForHost(config, sessionVersion ?? remoteVersion, isRemoteSession));
 }, 500);
 
 const getChildren = (parent: IDevice): IDevice[] =>

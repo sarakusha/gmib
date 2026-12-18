@@ -3,6 +3,7 @@ export type FeatureName =
   | 'charonManual'
   | 'charonFirmware'
   | 'novastarLocalUsb'
+  | 'novastarMasterPriority'
   | 'novastarMapping'
   | 'taurusMapping'
   | 'taurusConfiguration'
@@ -49,6 +50,7 @@ const minimumVersions: Record<FeatureName, string> = {
   charonManual: '5.8.1',
   charonFirmware: '5.8.0',
   novastarLocalUsb: '5.8.2',
+  novastarMasterPriority: '5.8.2',
   novastarMapping: '5.8.0',
   taurusMapping: '5.8.1',
   taurusConfiguration: '5.8.1',
@@ -117,7 +119,8 @@ export const supportsFeature = (
   version: string | undefined,
   isRemoteSession: boolean,
 ): boolean => {
-  if (!isRemoteSession || !version) return true;
+  if (!isRemoteSession) return true;
   const comparison = compareVersions(version, minimumVersions[feature]);
-  return comparison === undefined || comparison >= 0;
+  // Full configuration writes have no endpoint-level fallback for an unknown field.
+  return comparison === undefined ? feature !== 'novastarMasterPriority' : comparison >= 0;
 };

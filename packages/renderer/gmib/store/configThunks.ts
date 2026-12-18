@@ -9,8 +9,9 @@ import screenApi, { parseLocation, selectScreen, selectScreens } from '../api/sc
 import type { Point } from '../util/MonotonicCubicSpline';
 import MonotonicCubicSpline from '../util/MonotonicCubicSpline';
 
+import { configForHost } from '/@common/config';
 import { asyncSerial, MINUTE, notEmpty } from '/@common/helpers';
-import { isRemoteSession } from '/@common/remote';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import {
   brightnessDown,
@@ -23,6 +24,7 @@ import {
   setLocationProp,
   setLogLevel,
   setNightMode,
+  setNovastarMasterPriority,
   setProtectionProp,
   setSpline,
   setSunSpline,
@@ -359,12 +361,15 @@ startAppListening({
     // removeScreen,
     setProtectionProp,
     setDisableNet,
+    setNovastarMasterPriority,
     brightnessUp,
     brightnessDown,
   ),
   effect(action, { getState }) {
     const config = selectConfig(getState());
-    window.nibus.sendConfig(config);
+    window.nibus.sendConfig(
+      configForHost(config, config.version ?? remoteVersion, isRemoteSession),
+    );
   },
 });
 

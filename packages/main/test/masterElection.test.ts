@@ -38,6 +38,47 @@ describe('master election', () => {
     ).toEqual({ role: 'master', rank: 0.5, identifier: 'versioned', version: '5.5.0' });
   });
 
+  it.each([
+    ['5.8.1', '100', 0],
+    [undefined, '100', 0],
+    ['5.8.2', '50', 50],
+    ['5.9.0', '100', 100],
+    ['5.8.2', '0', 0],
+    ['5.8.2', '-1', 0],
+    ['5.8.2', '101', 0],
+    ['5.8.2', '1.5', 0],
+    ['5.8.2', '1e2', 0],
+    ['5.8.2', undefined, 0],
+  ] as const)('parses the configured priority for %s / %s', (version, priority, expected) => {
+    expect(parseMasterElectionPeer({ version, priority }).priority ?? 0).toBe(expected);
+  });
+
+  it('orders supported peers by priority, version, incumbency, then rank', () => {
+    const current = {
+      role: 'master',
+      rank: 0.1,
+      identifier: 'current',
+      version: '5.9.0',
+      priority: 50,
+    } as const;
+    const candidate = {
+      role: 'candidate',
+      rank: 0.9,
+      identifier: 'new',
+      version: '5.8.2',
+      priority: 100,
+    } as const;
+    expect(shouldYieldMasterRole(current, candidate)).toBe(true);
+    expect(shouldYieldMasterRole(candidate, current)).toBe(false);
+    expect(shouldYieldMasterRole(current, { ...candidate, priority: 50 })).toBe(false);
+    expect(shouldYieldMasterRole(current, { ...candidate, priority: 50, version: '5.9.0' })).toBe(
+      false,
+    );
+    expect(shouldYieldMasterRole(current, { ...candidate, priority: 50, version: '6.0.0' })).toBe(
+      true,
+    );
+  });
+
   it('lets a newer candidate replace an older master', () => {
     const older = {
       role: 'master',
