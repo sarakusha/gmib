@@ -71,6 +71,9 @@ importers:
       '@sarakusha/tssrp6a':
         specifier: ^3.0.3
         version: 3.0.3
+      '@tcpip/wire':
+        specifier: 0.1.4
+        version: 0.1.4
       '@types/w3c-web-usb':
         specifier: ^1.0.14
         version: 1.0.14
@@ -308,12 +311,18 @@ importers:
       tcp-port-used:
         specifier: ^1.0.3
         version: 1.0.3
+      tcpip:
+        specifier: 0.4.1
+        version: 0.4.1
       tiny-typed-emitter:
         specifier: ^2.1.0
         version: 2.1.0
       toidentifier:
         specifier: ~1.0.1
         version: 1.0.1
+      usb:
+        specifier: 2.17.0
+        version: 2.17.0
       uuid:
         specifier: ^14.0.3
         version: 14.0.3
@@ -660,6 +669,9 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
+
+  '@bjorn3/browser_wasi_shim@0.3.0':
+    resolution: {integrity: sha512-FlRBYttPRLcWORzBe6g8nmYTafBkOEFeOqMYM4tAHJzFsQy4+xJA94z85a9BCs8S+Uzfh9LrkpII7DXr2iUVFg==}
 
   '@borewit/text-codec@0.2.2':
     resolution: {integrity: sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ==}
@@ -1854,6 +1866,15 @@ packages:
   '@szmarczak/http-timer@4.0.6':
     resolution: {integrity: sha512-4BAffykYOgO+5nzBWYwE3W90sBgLJoUPRWWcL8wlyiM8IB8ipJz3UMJ9KXQd1RKQXpKp8Tutn80HZtWsu2u76w==}
     engines: {node: '>=10'}
+
+  '@tcpip/dns@0.3.0':
+    resolution: {integrity: sha512-Beh+e+98+BLfKPWQobNSrJ2m6LF23SScujNqRUPGEJ1xAdVXc6GudanFsSGxYtzOZ0YKceixj6e+0oDSq4+5mQ==}
+
+  '@tcpip/transport@0.1.0':
+    resolution: {integrity: sha512-Q7pFwP2/V/MojkLEh86TsXHFgIuymcOqw3oj7W0O6xoiIwReWvtins0Lgu0OYXlVKwplv7UNMXvy4x2ocAmLCw==}
+
+  '@tcpip/wire@0.1.4':
+    resolution: {integrity: sha512-sQKEHopVD0AljgMJVkWkHCXtoMGTF+CZRjy+fAbaaC+e3LS9TUcrfK3R7cSf0RvKu46xO8YBvm6hqFCniUTUOQ==}
 
   '@tokenizer/inflate@0.5.2':
     resolution: {integrity: sha512-3AZIuReWQ7i916s/UWAzy4V4k2wrkAZLW2sTi448W3w7Hz5uoc+Y7h+cnwzr0cwrwf3PsC5xKsH8MOl0NRltlg==}
@@ -5453,6 +5474,9 @@ packages:
   tcp-port-used@1.0.3:
     resolution: {integrity: sha512-4CEQ3qRJYo+mtEbJ+OoQu3dF4TDkwaO3RDVC4UzP5cpAOIUWwuwPjD7sdxDFFqsMUjsXVVYBMlg/boAaloThMA==}
 
+  tcpip@0.4.1:
+    resolution: {integrity: sha512-EUHIMT8alWIYeNd0udSteUwyr7Cn1p9AuTdVMsft6CJjAsUvCZJYFLJePxDEoAlWwF97CRw/JScGv+w3IaRB7Q==}
+
   temp-file@3.4.0:
     resolution: {integrity: sha512-C5tjlC/HCtVUOi3KWVokd4vHVViOmGjtLwIh4MuzPo/nMYTV/p1urt3RnMz2IWXDdKEGJH3k5+KPxtqRsUYGtg==}
 
@@ -6068,6 +6092,8 @@ snapshots:
       use-sync-external-store: 1.7.0(react@19.3.1)
     optionalDependencies:
       '@types/react': 19.3.0
+
+  '@bjorn3/browser_wasi_shim@0.3.0': {}
 
   '@borewit/text-codec@0.2.2': {}
 
@@ -7333,6 +7359,15 @@ snapshots:
   '@szmarczak/http-timer@4.0.6':
     dependencies:
       defer-to-connect: 2.0.1
+
+  '@tcpip/dns@0.3.0':
+    dependencies:
+      '@tcpip/transport': 0.1.0
+      '@tcpip/wire': 0.1.4
+
+  '@tcpip/transport@0.1.0': {}
+
+  '@tcpip/wire@0.1.4': {}
 
   '@tokenizer/inflate@0.5.2':
     dependencies:
@@ -11521,6 +11556,13 @@ snapshots:
       is2: 2.0.1
     transitivePeerDependencies:
       - supports-color
+
+  tcpip@0.4.1:
+    dependencies:
+      '@bjorn3/browser_wasi_shim': 0.3.0
+      '@tcpip/dns': 0.3.0
+      '@tcpip/transport': 0.1.0
+      '@tcpip/wire': 0.1.4
 
   temp-file@3.4.0:
     dependencies:

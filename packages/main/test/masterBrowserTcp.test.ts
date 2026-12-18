@@ -6,6 +6,11 @@ import { discoverTaurusPlayers, TaurusClient, type TaurusPlayerInfo } from '@nov
 
 import { hasLicenseCapability } from '../src/licenseState';
 import master from '../src/MasterBrowser';
+import { macTaurusSerial } from '../src/localNovastarTransport';
+import { openRndisSession, type RndisSession } from '../src/taurusRndis/session';
+
+vi.mock('../src/localNovastarTransport', () => ({ macTaurusSerial: vi.fn() }));
+vi.mock('../src/taurusRndis/session', () => ({ openRndisSession: vi.fn() }));
 
 vi.mock('../src/screen', () => ({ getScreens: async () => [] }));
 vi.mock('../src/licenseState', () => ({
@@ -175,4 +180,68 @@ it('closes a Taurus session during login and ignores its late success', async ()
   expect(removed).toHaveBeenCalledExactlyOnceWith('taurus:T1');
   expect(master.getDiscoveredTaurusSerials()).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('does not open USB without the Taurus capability', async () => {
+  vi.mocked(macTaurusSerial).mockReturnValue('T1');
+  vi.mocked(hasLicenseCapability).mockReturnValue(false);
+  await startDiscovery();
+  expect(openRndisSession).not.toHaveBeenCalled();
+});
+
+it('does not fall back to LAN for a pinned USB serial when the cable is absent', async () => {
+  vi.mocked(macTaurusSerial).mockReturnValue('T1');
+  vi.mocked(hasLicenseCapability).mockReturnValue(true);
+  vi.mocked(openRndisSession).mockRejectedValue(new Error('not connected'));
+  vi.mocked(discoverTaurusPlayers).mockResolvedValue([
+    { address, sn: 'T1' },
+    { address: '192.0.2.2', sn: 'T2' },
+  ] as TaurusPlayerInfo[]);
+  const connect = vi.spyOn(TaurusClient, 'connect');
+  await startDiscovery();
+  expect(connect).not.toHaveBeenCalled();
+  expect(master.getDiscoveredTaurusSerials()).toEqual(['T2']);
+});
+
+it('keeps USB separate from coincident LAN addresses and removes it on unplug', async () => {
+  vi.mocked(macTaurusSerial).mockReturnValue('T1');
+  vi.mocked(hasLicenseCapability).mockReturnValue(true);
+  vi.mocked(discoverTaurusPlayers).mockResolvedValue([
+    { address: '192.0.2.3', sn: 'T1' },
+  ] as TaurusPlayerInfo[]);
+  const unplug = new AbortController();
+  const client = {
+    connection: { stream: new EventEmitter() },
+    login: vi.fn().mockResolvedValue({ logined: true }),
+    close: vi.fn(),
+    getBrightness: async () => ({ ratio: 42 }),
+    getEnvironmentBrightness: async () => 1,
+    getVideoConfiguration: async () => ({}),
+    getCurrentVideoSource: async () => 0,
+  };
+  const connect = vi.fn().mockResolvedValue(client);
+  const session = {
+    info: { address, sn: 'T1', tcpPort: 16606 },
+    signal: unplug.signal,
+    connect,
+    close: vi.fn(),
+  };
+  vi.mocked(openRndisSession).mockResolvedValue(session as unknown as RndisSession);
+  const lan = vi.spyOn(TaurusClient, 'connect');
+  const { open, close } = await startDiscovery();
+  await vi.advanceTimersByTimeAsync(1);
+  await master.discover();
+  expect(connect).toHaveBeenCalledOnce();
+  expect(lan).not.toHaveBeenCalled();
+  expect(openRndisSession).toHaveBeenCalledOnce();
+  expect(master.getDiscoveredTaurusSerials()).toEqual(['T1']);
+  expect(open).toHaveBeenCalledWith(address);
+  expect(close).not.toHaveBeenCalled();
+  await expect(master.applyTaurusFirmware('taurus:T1', 'test.ncp', 0, [])).rejects.toThrow(
+    'Ethernet',
+  );
+  await expect(master.inspectTaurusCalibration('taurus:T1', [])).rejects.toThrow('Ethernet');
+  unplug.abort();
+  expect(client.close).toHaveBeenCalledOnce();
+  expect(master.getDiscoveredTaurusSerials()).toEqual([]);
 });

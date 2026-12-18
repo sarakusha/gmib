@@ -62,6 +62,8 @@ import { CharonMaster } from './charonMaster';
 import NovastarLoader from './NovastarLoader';
 import TaurusTelemetryLoader from './TaurusTelemetryLoader';
 import ExternalBroadcastDetection from './externalBroadcastDetection';
+import { macTaurusSerial } from './localNovastarTransport';
+import type { RndisSession } from './taurusRndis/session';
 import { discoverLicensedTaurus } from './licensedTaurusDiscovery';
 import { probeGmibAddress } from './remoteGmib';
 import { getAddressesForScreen, getScreens } from './screen';
@@ -111,6 +113,12 @@ interface MasterBrowserEvents {
 type Options = {
   dest?: string;
   interval?: number;
+};
+
+type Network = Options & {
+  usbSerial?: string;
+  usbAbort?: AbortController;
+  rndis?: RndisSession;
 };
 
 export class ScreenWriteTargetError extends Error {
@@ -196,6 +204,7 @@ type SerialPort = {
 };
 
 type TaurusControl = {
+  rndis?: RndisSession;
   info: TaurusPlayerInfo;
   client?: TaurusClient;
   pendingClient?: TaurusClient;
@@ -329,7 +338,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
 
   private finder: NodeJS.Timeout | undefined;
 
-  private network?: Options;
+  private network?: Network;
 
   private discovery?: Promise<void>;
 
@@ -396,7 +405,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   private hasTaurusHost(address: string): boolean {
-    return [...this.taurusControls.values()].some(control => control.info.address === address);
+    return [...this.taurusControls.values()].some(
+      control => !control.rndis && control.info.address === address,
+    );
   }
 
   private disconnectHandler = (address: string) => {
@@ -671,7 +682,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     operation: (session: {
       control: TaurusControl;
       client: TaurusClient;
-      host: string;
+      host: string | RndisSession;
       assertCurrent: () => void;
       report: (value: ClassicCardProgress) => void;
     }) => Promise<T>,
@@ -705,7 +716,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       const result = await operation({
         control,
         client,
-        host: ethernet.host,
+        host: control.rndis ?? ethernet.host,
         assertCurrent,
         report,
       });
@@ -823,7 +834,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         : isTaurusPath(screenId.path)
           ? allTaurusEntries.filter(([, control]) => matchingSerials.has(control.info.sn))
           : allTaurusEntries.filter(
-              ([, control]) => control.info.address === screenId.path.split(':', 1)[0],
+              ([, control]) =>
+                !control.rndis && control.info.address === screenId.path.split(':', 1)[0],
             );
     if (screenId.screen === -1 && (isTaurusPath(screenId.path) || taurusEntries.length > 0)) {
       requireLicenseCapability('taurus');
@@ -908,11 +920,11 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     };
   }
 
-  private addTaurus(info: TaurusPlayerInfo): void {
+  private addTaurus(info: TaurusPlayerInfo, rndis?: RndisSession): void {
     if (!hasLicenseCapability('taurus')) return;
     const path = getTaurusPath(info.sn);
     const legacyPath = `${info.address}:5200`;
-    if (this.novastarControls.has(legacyPath) || net.sessions[legacyPath]) {
+    if (!rndis && (this.novastarControls.has(legacyPath) || net.sessions[legacyPath])) {
       net.close(legacyPath);
     }
     const current = this.taurusControls.get(path);
@@ -924,7 +936,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       }
       return;
     }
-    const control: TaurusControl = { info };
+    const control: TaurusControl = { info, rndis };
     this.taurusControls.set(path, control);
     this.emit('add', {
       path,
@@ -960,7 +972,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       taurus: this.getTaurusState(control),
     });
     clearTimeout(control.timeout);
-    if (!control.loginFailed && this.network && hasLicenseCapability('taurus')) {
+    if (
+      !control.rndis?.closed &&
+      !control.loginFailed &&
+      this.network &&
+      hasLicenseCapability('taurus')
+    ) {
       control.timeout = setTimeout(() => {
         void this.connectTaurus(path).catch(() => undefined);
       }, 1000);
@@ -993,11 +1010,13 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       let client: TaurusClient | undefined;
       try {
         const host = control.info.address;
-        client = await TaurusClient.connect({
-          host,
-          port: control.info.tcpPort,
-          privacy: control.info.privacy,
-        });
+        client = control.rndis
+          ? await control.rndis.connect()
+          : await TaurusClient.connect({
+              host,
+              port: control.info.tcpPort,
+              privacy: control.info.privacy,
+            });
         if (this.taurusControls.get(path) !== control) {
           client.close();
           throw new Error('Соединение с Taurus изменилось');
@@ -1190,6 +1209,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   // request must never silently persist the preview.
   async inspectTaurusCalibration(path: string, requestedTargets: TaurusCalibrationTarget[]) {
     const { control, client } = await this.getTaurusClient(path);
+    // This older API opens an OS socket internally, outside the USB network.
+    if (control.rndis) throw new Error('Для этой проверки подключите Taurus по Ethernet');
     assertTaurusIdle(control);
     control.configurationBusy = true;
     this.emit('change', path, { isBusy: true });
@@ -1207,7 +1228,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   async inspectTaurusNcpConfiguration(path: string, filename: string) {
-    const { client } = await this.getTaurusClient(path);
+    const { control, client } = await this.getTaurusClient(path);
     const inspection = await inspectTaurusNcp(filename, await client.getLedScreenConfiguration());
     const versions = new Map(
       (
@@ -1218,6 +1239,10 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     );
     return {
       ...inspection,
+      // Hide the firmware action for the USB path, which has no FTP transport.
+      cabinets: control.rndis
+        ? inspection.cabinets.map(cabinet => ({ ...cabinet, firmware: undefined }))
+        : inspection.cabinets,
       targets: inspection.targets.map(target => ({
         ...target,
         version: versions.get(`${target.port}:${target.receivingCard}`),
@@ -1361,7 +1386,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       );
       const total = sendTargets.length * bytesPerTarget;
       updateProgress({ stage: 'applying', completed: 0, total });
-      await withTaurusController(control.info.address, client, async ({ session }) => {
+      const host = control.rndis ?? control.info.address;
+      await withTaurusController(host, client, async ({ session }) => {
         for (let targetIndex = 0; targetIndex < sendTargets.length; targetIndex += 1) {
           const target = sendTargets[targetIndex];
           await sendNcpCabinetConfig(
@@ -1420,6 +1446,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     requestedTargets: Array<Pick<TaurusNcpTarget, 'port' | 'receivingCard'>>,
   ): Promise<TaurusFirmwareApplyResult> {
     const { control, client } = await this.getTaurusClient(path);
+    // FTP opens a second connection to a dynamic port outside the isolated stack.
+    if (control.rndis) throw new Error('Для прошивки подключите Taurus по Ethernet');
     assertTaurusIdle(control);
     if (!Number.isInteger(cabinetIndex) || cabinetIndex < 0) {
       throw new RangeError('Invalid NCP cabinet index');
@@ -1549,7 +1577,45 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     });
   }
 
-  private async findDevices(network: Options): Promise<void> {
+  private async discoverRndis(allowed: boolean) {
+    const network = this.network;
+    if (!network) return undefined;
+    const serial = network.usbSerial;
+    if (!serial) return undefined;
+    if (!allowed) {
+      network.usbAbort?.abort();
+      return undefined;
+    }
+    if (network.rndis && !network.rndis.closed) return network.rndis;
+    const abort = new AbortController();
+    network.usbAbort = abort;
+    try {
+      const { openRndisSession } = await import('./taurusRndis/session');
+      const session = await openRndisSession(serial, abort.signal);
+      if (network !== this.network || !hasLicenseCapability('taurus') || session.closed) {
+        await session.close();
+        return undefined;
+      }
+      network.rndis = session;
+      session.signal.addEventListener(
+        'abort',
+        () => {
+          if (network.rndis !== session) return;
+          network.rndis = undefined;
+          const path = getTaurusPath(serial);
+          const control = this.taurusControls.get(path);
+          if (control?.rndis === session) this.removeTaurus(path, control);
+        },
+        { once: true },
+      );
+      return session;
+    } catch (error) {
+      debug(`Taurus USB discovery failed: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
+  private async findDevices(network: Network): Promise<void> {
     const { dest } = network;
     await this.closeBroadcastDetector();
     if (this.network !== network) return;
@@ -1563,9 +1629,10 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       if (!this.hasNetDevice(address)) net.open(address);
     });
     const taurusAllowed = hasLicenseCapability('taurus');
-    const [addresses, taurusPlayers] = await Promise.all([
+    const [addresses, taurusPlayers, rndis] = await Promise.all([
       findNetDevices(dest),
       discoverLicensedTaurus(taurusAllowed, dest, discoverTaurusPlayers),
+      this.discoverRndis(taurusAllowed),
     ]);
     if (this.network !== network) return;
     this.openBroadcastDetector();
@@ -1576,8 +1643,17 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         net.open(address);
       }
     });
-    taurusPlayers.forEach(player => this.addTaurus(player));
-    const discoveredTaurus = new Set(taurusPlayers.map(player => getTaurusPath(player.sn)));
+    // The selected serial is USB-only. Its private IP may overlap another LAN device.
+    const discoveredTaurus = new Set<string>();
+    for (const player of taurusPlayers) {
+      if (player.sn === network.usbSerial) continue;
+      this.addTaurus(player);
+      discoveredTaurus.add(getTaurusPath(player.sn));
+    }
+    if (rndis && !rndis.closed) {
+      this.addTaurus(rndis.info, rndis);
+      discoveredTaurus.add(getTaurusPath(rndis.info.sn));
+    }
     this.taurusControls.forEach((control, path) => {
       if (!discoveredTaurus.has(path) && !control.client && !control.connecting) {
         this.removeTaurus(path, control);
@@ -1622,7 +1698,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   open({ dest, interval = 30000 }: Options = {}): boolean {
     if (this.network) return false;
     // A discovery from a previous master term may finish after we reopen.
-    this.network = { dest, interval };
+    this.network = { dest, interval, usbSerial: macTaurusSerial() };
 
     net.on('open', this.openHandler);
     net.on('disconnect', this.disconnectHandler);
@@ -1647,7 +1723,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       if (!id.startsWith('/')) this.closeSerialPort(id, port);
     });
     if (!this.network) return false;
+    const { usbAbort, rndis } = this.network;
     this.network = undefined;
+    usbAbort?.abort();
     this.discovery = undefined;
     clearTimeout(this.finder);
     net.off('open', this.openHandler);
@@ -1669,7 +1747,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     });
     this.taurusControls.forEach((control, path) => this.removeTaurus(path, control));
     this.externalBroadcastDetection.reset();
-    await this.closeBroadcastDetector();
+    await Promise.all([this.closeBroadcastDetector(), rndis?.close()]);
     await delay(0);
     if (!this.network) this.emit('close');
     return true;
