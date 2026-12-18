@@ -26,6 +26,7 @@ const loadStatus = async (search = '') => {
   const store = configureStore({
     reducer: { [playbackApi.reducerPath]: playbackApi.reducer },
     middleware: getDefault => getDefault().concat(playbackApi.middleware),
+    enhancers: getDefault => getDefault({ autoBatch: { type: 'tick' } }),
   });
   const result = await store.dispatch(playbackApi.endpoints.getPlaybackStatus.initiate()).unwrap();
   const request = fetchMock.mock.calls[0]?.[0] as Request;
@@ -100,6 +101,7 @@ describe('playback status transport', () => {
     const store = configureStore({
       reducer: { [playbackApi.reducerPath]: playbackApi.reducer },
       middleware: getDefault => getDefault().concat(playbackApi.middleware),
+      enhancers: getDefault => getDefault({ autoBatch: { type: 'tick' } }),
     });
     const active: PlaybackIssue = {
       event: 'quarantined',

@@ -35,6 +35,7 @@ const load = async (remoteVersion?: string, local = false) => {
   const store = configureStore({
     reducer: { [api.reducerPath]: api.reducer, [mappings.reducerPath]: mappings.reducer },
     middleware: getDefault => getDefault().concat(api.middleware, mappings.middleware),
+    enhancers: getDefault => getDefault({ autoBatch: { type: 'tick' } }),
   });
   return { api, store, fetchMock };
 };

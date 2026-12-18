@@ -52,6 +52,8 @@ const load = async (enabled = true, search = '', sessionVersion?: string) => {
       config: () => ({ version: sessionVersion }),
     },
     middleware: getDefault => getDefault().concat(recordRequests, api.middleware, sse),
+    // Finish API notifications before happy-dom tears down the animation frame globals.
+    enhancers: getDefault => getDefault({ autoBatch: { type: 'tick' } }),
   });
   return { api, store, requests };
 };

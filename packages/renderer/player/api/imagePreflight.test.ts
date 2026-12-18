@@ -189,6 +189,7 @@ describe('image upload preflight', () => {
     const store = configureStore({
       reducer: { [api.reducerPath]: api.reducer },
       middleware: getDefault => getDefault().concat(api.middleware),
+      enhancers: getDefault => getDefault({ autoBatch: { type: 'tick' } }),
     });
     await expect(
       store.dispatch(api.endpoints.uploadMedia.initiate([uploadFile, uploadFile])).unwrap(),

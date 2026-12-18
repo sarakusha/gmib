@@ -24,6 +24,7 @@ async function load(version?: string, local = false, configVersion?: string) {
   const store = configureStore({
     reducer: { [api.reducerPath]: api.reducer, config: () => ({ version: configVersion }) },
     middleware: getDefault => getDefault().concat(api.middleware),
+    enhancers: getDefault => getDefault({ autoBatch: { type: 'tick' } }),
   });
   const get = () =>
     store.dispatch(api.endpoints.getCharon.initiate(undefined, { subscribe: false })).unwrap();
