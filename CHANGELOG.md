@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [5.8.3](https://github.com/sarakusha/gmib/compare/v5.8.2...v5.8.3) (2026-12-18)
+
+### Features
+
+* group Charon and NovaStar devices by GMIB host ([220750e](https://github.com/sarakusha/gmib/commit/220750e20703a91f1677a911ea16b9bc9973ab50))
+* retry loading the device list from the GMIB master ([1edd16d](https://github.com/sarakusha/gmib/commit/1edd16d10e13042f5565f0ffaaceb9d331607484))
+
+### Bug Fixes
+
+* follow advertised Charon owner addresses across mDNS reflectors ([8755754](https://github.com/sarakusha/gmib/commit/8755754ce7f0bcec74de9059527764e3ff104a8d))
+* use block containers for plugin list details ([3a8f881](https://github.com/sarakusha/gmib/commit/3a8f88169adb4bcddf3d423b3c6849a17960855e))
+
 ## [5.8.2](https://github.com/sarakusha/gmib/compare/v5.8.1...v5.8.2) (2026-12-18)
 
 ### Features
