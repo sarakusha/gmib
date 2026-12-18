@@ -469,8 +469,8 @@ importers:
         specifier: ^1.0.7
         version: 1.0.7
       '@types/web':
-        specifier: ^0.0.359
-        version: 0.0.359
+        specifier: ^0.0.369
+        version: 0.0.369
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
@@ -2054,8 +2054,8 @@ packages:
   '@types/w3c-web-usb@1.0.14':
     resolution: {integrity: sha512-Qu3Nn6JFuF4+sHKYl+IcX9vYiI40ogleXzFFSxoE1W94rG98o/kXs8uJ0QSfFzuwBCZWlGfUGpPkgwuuX4PchA==}
 
-  '@types/web@0.0.359':
-    resolution: {integrity: sha512-rggYl8j9E6R8CgHidONXf7B5jJk9iidDaNl6xhRKHgFtb8ES49mxrOIDjDVmiS3n0Mv2QcB3jC/9FvaGQ6n20A==}
+  '@types/web@0.0.369':
+    resolution: {integrity: sha512-X6kzi1UGKJJ1QuvkRcpWUfjc3M++sM9iHEZe9epcZR9pj4UH5Ecqrkya8ngVqLzE64MxECLe100/D3NTsn15TA==}
 
   '@types/whatwg-mimetype@3.0.2':
     resolution: {integrity: sha512-c2AKvDT8ToxLIOUlN51gTiHXflsfIFisS4pO7pDPoKouJCESkhZnEy623gwP9laCy5lnLDAw1vAzu2vM2YLOrA==}
@@ -7557,7 +7557,7 @@ snapshots:
 
   '@types/w3c-web-usb@1.0.14': {}
 
-  '@types/web@0.0.359': {}
+  '@types/web@0.0.369': {}
 
   '@types/whatwg-mimetype@3.0.2': {}
 
