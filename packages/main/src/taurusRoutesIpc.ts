@@ -1,4 +1,5 @@
 import { app, ipcMain } from 'electron';
+import { isWin7Build } from '/@common/win7';
 
 import type { WindowsTaurusRouteStatus } from '/@common/windowsTaurusRoutes';
 import master from './MasterBrowser';
@@ -13,9 +14,11 @@ import {
 } from './linuxTaurusRoutes';
 
 const windows = createWindowsTaurusRoutes();
-const supported = process.platform === 'win32' || process.platform === 'linux';
+const supported = !isWin7Build && (process.platform === 'win32' || process.platform === 'linux');
 
 const inspect = async (): Promise<WindowsTaurusRouteStatus> => {
+  if (isWin7Build)
+    return { supported: false, elevated: false, platform: 'unsupported', adapters: [] };
   const state =
     process.platform === 'win32'
       ? await windows.inspect()

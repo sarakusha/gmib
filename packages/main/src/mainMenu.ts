@@ -19,6 +19,7 @@ import { openPlayer } from './playerWindow';
 import { hasPlayers, insertPlayer, uniquePlayerName } from './screen';
 import { dbReady } from './db';
 import checkForUpdates from './updater';
+import { isWin7Build } from '/@common/win7';
 import { checkHostUpdates } from './checkHostUpdates';
 // import type { WindowParams } from './windowStore';
 import store, { findManagedWindow, getAllGmibParams, onWindowStoreChange } from './windowStore';
@@ -318,12 +319,15 @@ const helpMenu = async (params?: WindowParams): Promise<AppMenuItem> => {
         : []),
       {
         label: 'Все версии',
+        visible: !isWin7Build,
         click: () => {
           void shell.openExternal('https://app.nata-info.ru/gmib/releases');
         },
       },
       {
         label: 'Проверить обновления',
+        visible: !isWin7Build,
+        enabled: !isWin7Build,
         // enabled: import.meta.env.PROD,
         click: isModernGmib
           ? () => {

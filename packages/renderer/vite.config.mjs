@@ -71,7 +71,7 @@ export default defineConfig({
   },
   build: {
     sourcemap: false,
-    target: `chrome${chrome}`,
+    target: process.env.VITE_GMIB_CHANNEL === 'win7' ? 'chrome152' : `chrome${chrome}`,
     outDir: 'dist',
     assetsDir: '.',
     // assetsInlineLimit: 12*1024,

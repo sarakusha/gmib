@@ -1,4 +1,5 @@
 import type { MenuItem } from 'electron';
+import { isWin7Build } from '/@common/win7';
 
 import type { UpdateInfo } from 'electron-updater';
 import { AppImageUpdater, autoUpdater as defaultUpdater } from 'electron-updater';
@@ -19,12 +20,19 @@ const autoUpdater =
   isLinuxAppImage() && !isRelaunchManagedBySupervisor()
     ? new RestartableAppImageUpdater()
     : defaultUpdater;
-autoUpdater.autoDownload = localConfig.get('autoUpdate');
+export const updatesDisabledMessage = 'Обновление тестовой сборки GMIB для Windows 7 отключено.';
+if (isWin7Build) {
+  autoUpdater.channel = 'win7';
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.autoDownload = false;
+} else {
+  autoUpdater.autoDownload = localConfig.get('autoUpdate');
+  localConfig.onDidChange('autoUpdate', value => {
+    autoUpdater.autoDownload = !!value;
+  });
+}
 autoUpdater.logger = log;
-
-localConfig.onDidChange('autoUpdate', value => {
-  autoUpdater.autoDownload = !!value;
-});
 
 let interactive = true;
 let updateRestartPending = false;
@@ -45,6 +53,7 @@ autoUpdater.on('error', error => {
 });
 
 autoUpdater.on('update-available', () => {
+  if (isWin7Build) return;
   if (interactive) {
     void showUpdateDialog({
       type: 'info',
@@ -110,6 +119,7 @@ const quitAndRestart = () => {
 };
 
 autoUpdater.on('update-downloaded', () => {
+  if (isWin7Build) return;
   if (interactive) {
     if (localConfig.get('autoUpdate')) quitAndRestart();
     else
@@ -128,6 +138,7 @@ autoUpdater.on('update-downloaded', () => {
 
 // export this to MenuItem click callback
 function checkForUpdates(menuItem: MenuItem): void {
+  if (isWin7Build) return;
   const updater = menuItem;
   updater.enabled = false;
   void autoUpdater
@@ -140,6 +151,7 @@ function checkForUpdates(menuItem: MenuItem): void {
 
 export const checkForUpdatesNoInteractive = () =>
   new Promise<UpdateInfo | undefined>((resolve, reject) => {
+    if (isWin7Build) return reject(new Error(updatesDisabledMessage));
     if (!interactive) return;
     interactive = false;
     const available = (info: UpdateInfo) => {
@@ -169,6 +181,7 @@ export const checkForUpdatesNoInteractive = () =>
 
 export const updateAndRestart = () =>
   new Promise<void>((resolve, reject) => {
+    if (isWin7Build) return reject(new Error(updatesDisabledMessage));
     if (!interactive) return;
     interactive = false;
     const onError = (err: Error) => {

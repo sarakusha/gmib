@@ -45,7 +45,7 @@ const config = {
   build: {
     ssr: true,
     sourcemap: false,
-    target: `chrome${chrome}`,
+    target: process.env.VITE_GMIB_CHANNEL === 'win7' ? 'chrome152' : `chrome${chrome}`,
     outDir: 'dist',
     assetsDir: '.',
     minify: process.env.MODE !== 'development',

@@ -1,4 +1,5 @@
 import type { App } from 'electron';
+import { isWin7Build } from '/@common/win7';
 import { isIPv4 } from 'node:net';
 
 export type GmibLinkTarget = { host: string; port: number };
@@ -67,7 +68,7 @@ export const installGmibProtocol = (
   });
   acceptArgs(options.argv);
   // Do not replace the installed protocol handler when running a development checkout.
-  if (application.isPackaged && !options.kiosk) {
+  if (application.isPackaged && !options.kiosk && !isWin7Build) {
     try {
       if (!application.setAsDefaultProtocolClient('gmib')) {
         options.onError('Не удалось зарегистрировать обработчик ссылок GMIB.');

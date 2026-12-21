@@ -54,6 +54,7 @@
     "release:win32": "pnpm run build && electron-builder --config .electron-builder.config.js -p always -w --x64",
     "release:linux": "pnpm run build && electron-builder --config .electron-builder-light.config.js -p always -l --x64 --arm64",
     "dist": "run-script-os",
+    "dist:win7": "bash scripts/win7/build.sh",
     "dist:darwin": "pnpm run build && cross-env NODE_ENV=production electron-builder --config .electron-builder.config.js -m",
     "dist:win32": "pnpm run build && cross-env NODE_ENV=production electron-builder --config .electron-builder.config.js -w --x64",
     "dist:linux": "pnpm run build && cross-env NODE_ENV=production electron-builder --config .electron-builder.config.js -l --x64 --arm64",

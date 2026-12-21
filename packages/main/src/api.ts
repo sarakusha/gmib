@@ -124,7 +124,8 @@ import { getIncomingSecret } from './secret';
 import { srpAuthRouter } from './srpAuthRuntime';
 import { broadcast } from './server';
 import { reloadScreenOutput, updateTest } from './screenOutput';
-import { checkForUpdatesNoInteractive, updateAndRestart } from './updater';
+import { isWin7Build } from '/@common/win7';
+import { checkForUpdatesNoInteractive, updateAndRestart, updatesDisabledMessage } from './updater';
 import { findPlayerWindow, findScreenWindow, getAllScreenParams } from './windowStore';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:api`);
@@ -883,6 +884,10 @@ api.post('/license/retry', async (_req, res) => {
 });
 
 api.post('/checkForUpdates', (req, res) => {
+  if (isWin7Build) {
+    res.status(409).send(updatesDisabledMessage);
+    return;
+  }
   checkForUpdatesNoInteractive().then(
     info => {
       debug(`CHECK: ${JSON.stringify(info)}`);
@@ -895,6 +900,10 @@ api.post('/checkForUpdates', (req, res) => {
 });
 
 api.post('/update', (req, res) => {
+  if (isWin7Build) {
+    res.status(409).send(updatesDisabledMessage);
+    return;
+  }
   updateAndRestart().then(
     () => res.end(),
     err => {
