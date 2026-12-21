@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [5.8.5](https://github.com/sarakusha/gmib/compare/v5.8.4...v5.8.5) (2026-12-21)
+
+### Features
+
+* add a separate Mac Intel build and isolate legacy updates ([e0a5ba2](https://github.com/sarakusha/gmib/commit/e0a5ba237cf4993600ea3ef7f504e7543aa9452e))
+* **win7:** build isolated x64 packages with Electron Legacy ([ef0cb97](https://github.com/sarakusha/gmib/commit/ef0cb97105a55e60ec3b171be17289af9534bf9e))
+
+### Bug Fixes
+
+* **player:** show connection loss and restore remote player events ([36c898f](https://github.com/sarakusha/gmib/commit/36c898f0de1e700255c6d3043c3f7cc0ae4dc93c))
+* **taurus:** restore USB detection and route protection on Windows 7 ([15dfa36](https://github.com/sarakusha/gmib/commit/15dfa36891e53e4bf7382299ce0762ad7c67df70))
+
 ## [5.8.4](https://github.com/sarakusha/gmib/compare/v5.8.3...v5.8.4) (2026-12-18)
 
 ### Features
