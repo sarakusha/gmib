@@ -71,6 +71,11 @@ const mac = '02:00:00:00:00:01';
 const xid = 123;
 const offer = { server: '192.0.2.1', address: '192.0.2.42' } as const;
 
+// Keep the wire values independent of the DHCP implementation.
+const OPTIONS_OFFSET = 240;
+const DHCP_OFFER = 2;
+const DHCP_ACK = 5;
+
 function dhcpReply(kind: number, mask = [255, 255, 255, 0], edit?: (bytes: Buffer) => Buffer) {
   const request = parseEthernetFrame(dhcpRequest(mac, xid));
   if (request.type !== 'ipv4' || request.payload.protocol !== 'udp')
@@ -78,7 +83,10 @@ function dhcpReply(kind: number, mask = [255, 255, 255, 0], edit?: (bytes: Buffe
   const payload = Buffer.from(request.payload.payload.payload);
   payload[0] = 2;
   payload.set([192, 0, 2, 42], 16);
-  payload.set([53, 1, kind, 54, 4, 192, 0, 2, 1, 1, 4, ...mask, 51, 4, 0, 0, 14, 16, 255], 240);
+  payload.set(
+    [53, 1, kind, 54, 4, 192, 0, 2, 1, 1, 4, ...mask, 51, 4, 0, 0, 14, 16, 255],
+    OPTIONS_OFFSET,
+  );
   return Buffer.from(
     serializeEthernetFrame({
       ...request,
@@ -103,6 +111,7 @@ describe('private Taurus DHCP', () => {
       const packet = parseEthernetFrame(dhcpRequest(mac, 0xfedcba98, requested, rebind));
       if (packet.type !== 'ipv4' || packet.payload.protocol !== 'udp')
         throw new Error('Expected UDP');
+      expect(packet.payload.payload).toMatchObject({ sourcePort: 68, destinationPort: 67 });
       const expected = Buffer.alloc(300);
       expected.write('01010600fedcba980000' + (rebind ? '0000c000022a' : '800000000000'), 0, 'hex');
       expected.write('020000000001', 28, 'hex');
@@ -112,28 +121,41 @@ describe('private Taurus DHCP', () => {
   });
   it('rejects short headers, invalid fixed fields and truncated DHCP options', () => {
     for (const offset of [0, 1, 2, 236]) {
-      const reply = dhcpReply(2, undefined, bytes => {
+      const reply = dhcpReply(DHCP_OFFER, undefined, bytes => {
         bytes[offset] = 0;
         return bytes;
       });
       expect(parseLease(reply, mac, xid)).toBeUndefined();
     }
     for (const size of [239, 240, 241, 247]) {
-      const truncated = dhcpReply(2, undefined, bytes => bytes.subarray(0, size));
+      const truncated = dhcpReply(DHCP_OFFER, undefined, bytes => bytes.subarray(0, size));
       expect(parseLease(truncated, mac, xid)).toBeUndefined();
     }
   });
+  it('skips DHCP padding and ignores options after the end marker', () => {
+    const reply = dhcpReply(DHCP_OFFER, undefined, bytes => {
+      const options = bytes.subarray(OPTIONS_OFFSET);
+      options.copyWithin(1, 0);
+      options[0] = 0; // PAD has no length byte.
+      const trailingType = [53, 1, DHCP_ACK];
+      options.set(trailingType, options.length - trailingType.length);
+      return bytes;
+    });
+    expect(parseLease(reply, mac, xid)).toEqual({ ...offer, seconds: 3600, prefix: 24 });
+  });
   it('requires a matching offer and acknowledgement', () => {
     const lease = { ...offer, seconds: 3600, prefix: 24 };
-    expect(parseLease(dhcpReply(2), mac, xid)).toEqual(lease);
-    expect(parseLease(dhcpReply(5), mac, xid, offer)).toEqual(lease);
-    expect(parseLease(dhcpReply(2), mac, xid, offer)).toBeUndefined();
-    expect(parseLease(dhcpReply(5), mac, xid, { ...offer, address: '192.0.2.50' })).toBeUndefined();
+    expect(parseLease(dhcpReply(DHCP_OFFER), mac, xid)).toEqual(lease);
+    expect(parseLease(dhcpReply(DHCP_ACK), mac, xid, offer)).toEqual(lease);
+    expect(parseLease(dhcpReply(DHCP_OFFER), mac, xid, offer)).toBeUndefined();
+    expect(
+      parseLease(dhcpReply(DHCP_ACK), mac, xid, { ...offer, address: '192.0.2.50' }),
+    ).toBeUndefined();
   });
   it('ignores unrelated traffic and invalid masks', () => {
-    expect(parseLease(dhcpReply(2), mac, xid + 1)).toBeUndefined();
-    expect(parseLease(dhcpReply(2), '02:00:00:00:00:03', xid)).toBeUndefined();
-    expect(parseLease(dhcpReply(2, [255, 0, 255, 0]), mac, xid)).toBeUndefined();
+    expect(parseLease(dhcpReply(DHCP_OFFER), mac, xid + 1)).toBeUndefined();
+    expect(parseLease(dhcpReply(DHCP_OFFER), '02:00:00:00:00:03', xid)).toBeUndefined();
+    expect(parseLease(dhcpReply(DHCP_OFFER, [255, 0, 255, 0]), mac, xid)).toBeUndefined();
     expect(parseLease(Buffer.alloc(12), mac, xid)).toBeUndefined();
   });
   it('rebinds with ciaddr and no server or requested address option', () => {
@@ -143,6 +165,7 @@ describe('private Taurus DHCP', () => {
     expect(packet.payload.sourceIP).toBe(offer.address);
     const data = packet.payload.payload.payload;
     expect([...data.slice(12, 16)]).toEqual([192, 0, 2, 42]);
-    expect([...data.slice(240, 248)]).toEqual([53, 1, 3, 55, 2, 1, 51, 255]);
+    const options = [53, 1, 3, 55, 2, 1, 51, 255];
+    expect([...data.slice(OPTIONS_OFFSET, OPTIONS_OFFSET + options.length)]).toEqual(options);
   });
 });

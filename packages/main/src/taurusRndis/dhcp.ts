@@ -9,12 +9,43 @@ import {
   serializeMacAddress,
 } from '@tcpip/wire';
 import { Struct } from 'typed-struct';
+import { MAC_LENGTH } from './ethernet';
 
 // RFC 2131 §§3.1, 4.4.1. Point-to-point USB only. Never apply gateway, DNS
 // or other DHCP options to the host. The server is the sole discovery target.
 const COOKIE = 0x63825363;
+const BOOTREQUEST = 1;
+const BOOTREPLY = 2;
+const BROADCAST_FLAG = 0x8000;
 const ETHERNET = 1;
-const MAC_LENGTH = 6;
+const IPV4_BYTES = 4;
+const REQUEST_BYTES = 300;
+const SERVER_PORT = 67;
+const CLIENT_PORT = 68;
+const MIN_LEASE_SECONDS = 10;
+const MAX_PREFIX_LENGTH = 30; // Require a subnet with room for both peers and a broadcast address.
+
+// RFC 2132 §§3, 9. Message types are values of option 53.
+const Option = {
+  Pad: 0,
+  SubnetMask: 1,
+  RequestedIP: 50,
+  LeaseTime: 51,
+  MessageType: 53,
+  ServerIdentifier: 54,
+  ParameterRequestList: 55,
+  End: 255,
+} as const;
+const MessageType = {
+  Discover: 1,
+  Offer: 2,
+  Request: 3,
+  Ack: 5,
+} as const;
+
+const option = (code: number, ...data: number[]) => [code, data.length, ...data];
+export const newDhcpXid = () => randomInt(2 ** 32);
+
 type Offer = { address: IPv4Address; server: IPv4Address };
 
 // RFC 2131 §2, figure 1. The options after the magic cookie are variable-length TLVs.
@@ -26,10 +57,10 @@ const DhcpMessage = new Struct('DhcpMessage')
   .UInt32BE('xid')
   .UInt16BE('secs')
   .UInt16BE('flags')
-  .Buffer('ciaddr', 4)
-  .Buffer('yiaddr', 4)
-  .Buffer('siaddr', 4)
-  .Buffer('giaddr', 4)
+  .Buffer('ciaddr', IPV4_BYTES)
+  .Buffer('yiaddr', IPV4_BYTES)
+  .Buffer('siaddr', IPV4_BYTES)
+  .Buffer('giaddr', IPV4_BYTES)
   .Buffer('chaddr', 16)
   .Buffer('sname', 64)
   .Buffer('file', 128)
@@ -38,28 +69,29 @@ const DhcpMessage = new Struct('DhcpMessage')
   .compile();
 
 export function dhcpRequest(mac: MacAddress, xid: number, offer?: Offer, rebind = false) {
-  const request = new DhcpMessage(300);
-  request.op = 1; // BOOTREQUEST
+  const request = new DhcpMessage(REQUEST_BYTES);
+  request.op = BOOTREQUEST;
   request.htype = ETHERNET;
   request.hlen = MAC_LENGTH;
   request.xid = xid;
-  // A rebinding DHCPREQUEST carries ciaddr and omits options 50 and 54 (RFC 2131 §4.4.5).
+  // RFC 2131 §4.4.5. Rebind with ciaddr and omit the requested IP and server ID.
   if (offer && rebind) request.ciaddr.set(serializeIPv4Address(offer.address));
-  else request.flags = 0x8000; // broadcast before we have an IP
+  else request.flags = BROADCAST_FLAG;
   request.chaddr.set(serializeMacAddress(mac));
   request.cookie = COOKIE;
   const requested =
     offer && !rebind
       ? [
-          50,
-          4,
-          ...serializeIPv4Address(offer.address),
-          54,
-          4,
-          ...serializeIPv4Address(offer.server),
+          ...option(Option.RequestedIP, ...serializeIPv4Address(offer.address)),
+          ...option(Option.ServerIdentifier, ...serializeIPv4Address(offer.server)),
         ]
       : [];
-  request.options.set([53, 1, offer ? 3 : 1, ...requested, 55, 2, 1, 51, 255]);
+  request.options.set([
+    ...option(Option.MessageType, offer ? MessageType.Request : MessageType.Discover),
+    ...requested,
+    ...option(Option.ParameterRequestList, Option.SubnetMask, Option.LeaseTime),
+    Option.End,
+  ]);
   return serializeEthernetFrame({
     sourceMac: mac,
     destinationMac: 'ff:ff:ff:ff:ff:ff',
@@ -75,7 +107,11 @@ export function dhcpRequest(mac: MacAddress, xid: number, offer?: Offer, rebind 
       sourceIP: offer && rebind ? offer.address : '0.0.0.0',
       destinationIP: '255.255.255.255',
       protocol: 'udp',
-      payload: { sourcePort: 68, destinationPort: 67, payload: DhcpMessage.raw(request) },
+      payload: {
+        sourcePort: CLIENT_PORT,
+        destinationPort: SERVER_PORT,
+        payload: DhcpMessage.raw(request),
+      },
     },
   });
 }
@@ -89,11 +125,11 @@ export function parseLease(frame: Buffer, mac: MacAddress, xid: number, offer?: 
   }
   if (packet.type !== 'ipv4' || packet.payload.protocol !== 'udp') return undefined;
   const udp = packet.payload.payload;
-  if (udp.sourcePort !== 67 || udp.destinationPort !== 68) return undefined;
+  if (udp.sourcePort !== SERVER_PORT || udp.destinationPort !== CLIENT_PORT) return undefined;
   if (udp.payload.length < DhcpMessage.baseSize) return undefined;
   const reply = new DhcpMessage(Buffer.from(udp.payload));
   if (
-    reply.op !== 2 || // BOOTREPLY
+    reply.op !== BOOTREPLY ||
     reply.htype !== ETHERNET ||
     reply.hlen !== MAC_LENGTH ||
     reply.xid !== xid ||
@@ -105,21 +141,22 @@ export function parseLease(frame: Buffer, mac: MacAddress, xid: number, offer?: 
   const options = new Map<number, Buffer>();
   for (let i = 0; i < data.length;) {
     const tag = data[i++];
-    if (tag === 255) break;
-    if (!tag) continue;
+    if (tag === Option.End) break;
+    if (tag === Option.Pad) continue;
     const length = data[i++];
     if (!length || i + length > data.length) return undefined;
     options.set(tag, data.subarray(i, i + length));
     i += length;
   }
-  const identifier = options.get(54);
-  const mask = options.get(1);
-  const lease = options.get(51);
+  const identifier = options.get(Option.ServerIdentifier);
+  const mask = options.get(Option.SubnetMask);
+  const lease = options.get(Option.LeaseTime);
+  const expectedType = offer ? MessageType.Ack : MessageType.Offer;
   if (
-    options.get(53)?.[0] !== (offer ? 5 : 2) ||
-    identifier?.length !== 4 ||
-    mask?.length !== 4 ||
-    lease?.length !== 4
+    options.get(Option.MessageType)?.[0] !== expectedType ||
+    identifier?.length !== IPV4_BYTES ||
+    mask?.length !== IPV4_BYTES ||
+    lease?.length !== Uint32Array.BYTES_PER_ELEMENT
   )
     return undefined;
   const address = parseIPv4Address(reply.yiaddr);
@@ -130,8 +167,8 @@ export function parseLease(frame: Buffer, mac: MacAddress, xid: number, offer?: 
   if (
     !Number.isInteger(prefix) ||
     prefix < 1 ||
-    prefix > 30 ||
-    seconds < 10 ||
+    prefix > MAX_PREFIX_LENGTH ||
+    seconds < MIN_LEASE_SECONDS ||
     address === server ||
     server !== packet.payload.sourceIP ||
     ((reply.yiaddr.readUInt32BE() ^ identifier.readUInt32BE()) & mask.readUInt32BE()) !== 0 ||
@@ -148,7 +185,7 @@ export async function acquireLease(
     parse: (frame: Buffer) => ReturnType<typeof parseLease>,
   ) => Promise<NonNullable<ReturnType<typeof parseLease>>>,
 ) {
-  const xid = randomInt(0x100000000);
+  const xid = newDhcpXid();
   const offer = await exchange(dhcpRequest(mac, xid), frame => parseLease(frame, mac, xid));
   return exchange(dhcpRequest(mac, xid, offer), frame => parseLease(frame, mac, xid, offer));
 }

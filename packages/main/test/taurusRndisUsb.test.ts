@@ -5,6 +5,16 @@ import { openTaurusUsb } from '../src/taurusRndis/usb';
 // Keep the device side independent of the host's struct definitions.
 const transfer = vi.hoisted(() => vi.fn());
 vi.mock('usb', () => {
+  const usb = {
+    LIBUSB_CLASS_WIRELESS: 0xe0,
+    LIBUSB_CLASS_DATA: 10,
+    LIBUSB_TRANSFER_TYPE_BULK: 2,
+    LIBUSB_TRANSFER_TYPE_INTERRUPT: 3,
+    LIBUSB_REQUEST_TYPE_CLASS: 0x20,
+    LIBUSB_RECIPIENT_INTERFACE: 1,
+    LIBUSB_ENDPOINT_IN: 0x80,
+    LIBUSB_ENDPOINT_OUT: 0,
+  };
   class InEndpoint {
     direction = 'in';
     constructor(public transferType: number) {}
@@ -37,17 +47,21 @@ vi.mock('usb', () => {
       done(null, 'T123'),
     controlTransfer: transfer,
   };
-  return { InEndpoint, OutEndpoint, getDeviceList: () => [device] };
+  return { usb, InEndpoint, OutEndpoint, getDeviceList: () => [device] };
 });
 
 function emulateDevice(editQuery?: (reply: Buffer) => void) {
   const sent: Buffer[] = [];
   let stale = true;
-  transfer.mockImplementation((_type, _request, _value, _index, data, done) => {
+  transfer.mockImplementation((requestType, code, value, index, data, done) => {
+    expect([requestType, code, value, index]).toEqual(
+      Buffer.isBuffer(data) ? [0x21, 0, 0, 0] : [0xa1, 1, 0, 0],
+    );
     if (Buffer.isBuffer(data)) {
       sent.push(data);
       return done(null, data.length);
     }
+    expect(data).toBe(1025);
     const request = sent.at(-1)!;
     const type = request.readUInt32LE();
     const reply = Buffer.alloc(type === 4 ? 34 : type === 2 ? 52 : 16);

@@ -1,11 +1,16 @@
-import { randomInt } from 'node:crypto';
 import path from 'node:path';
 import { Duplex } from 'node:stream';
 import { Worker } from 'node:worker_threads';
 import { TaurusClient, type TaurusPlayerInfo } from '@novastar/taurus';
 
-import { acquireLease, dhcpRequest, parseLease } from './dhcp';
+import { acquireLease, dhcpRequest, newDhcpXid, parseLease } from './dhcp';
+import { ETHER_TYPE_OFFSET, EtherType } from './ethernet';
 import { openTaurusUsb } from './usb';
+
+// RFC 2131 §§3.3, 4.4.5. Use the default T2 on the private USB link.
+const INFINITE_LEASE_SECONDS = 0xffffffff;
+const DEFAULT_REBIND_FRACTION = 0.875;
+const MAX_TIMER_MS = 0x7fffffff;
 
 type Usb = Awaited<ReturnType<typeof openTaurusUsb>>;
 type Reply = {
@@ -95,8 +100,8 @@ export async function openRndisSession(
     signal.addEventListener('abort', abort, { once: true });
     stop = usb.listen(frame => {
       if (closing) return;
-      const type = frame.readUInt16BE(12);
-      if (type !== 0x0800 && type !== 0x0806) return;
+      const type = frame.readUInt16BE(ETHER_TYPE_OFFSET);
+      if (type !== EtherType.IPv4 && type !== EtherType.ARP) return;
       onDhcp?.(frame);
       worker?.postMessage({ frame });
     }, fail);
@@ -118,11 +123,11 @@ export async function openRndisSession(
     // On expiry, the next discovery starts from scratch.
     const scheduleRebind = (seconds: number) => {
       clearTimeout(expiry);
-      if (seconds === 0xffffffff) return;
-      const duration = Math.min(seconds * 1000, 0x7fffffff);
+      if (seconds === INFINITE_LEASE_SECONDS) return;
+      const duration = Math.min(seconds * 1000, MAX_TIMER_MS);
       expiry = setTimeout(() => fail(new Error('Taurus DHCP lease expired')), duration);
       rebind = setTimeout(() => {
-        const xid = randomInt(0x100000000);
+        const xid = newDhcpXid();
         onDhcp = frame => {
           const ack = parseLease(frame, usb.mac, xid, lease);
           if (!ack || ack.prefix !== lease.prefix) return;
@@ -130,7 +135,7 @@ export async function openRndisSession(
           scheduleRebind(ack.seconds);
         };
         send(dhcpRequest(usb.mac, xid, lease, true));
-      }, duration * 0.875);
+      }, duration * DEFAULT_REBIND_FRACTION);
     };
     scheduleRebind(lease.seconds);
     const ip = `${lease.address}/${lease.prefix}`;
