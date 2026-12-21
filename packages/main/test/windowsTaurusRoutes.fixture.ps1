@@ -119,6 +119,53 @@ if ($Scenario -eq 'location-id') {
         if ($KeyName -eq 'DEVPKEY_Device_Parent') { return [pscustomobject]@{ Data = 'USB\VID_2207&PID_0013\6&generated&0' } }
     }
 }
+if ($Scenario -like 'win7-*') {
+    $script:adapter = @{
+        PNPDeviceID = 'USB\VID_2207&PID_0013&MI_00\CHILD'
+        NetConnectionStatus = 2
+        ServiceName = 'usb_rndisx'
+        NetConnectionID = 'USB LAN'
+        GUID = 'usb-guid'
+        InterfaceIndex = 47
+    }
+    function Get-GmibWin7Adapters {
+        $script:adapter
+        if ($Scenario -eq 'win7-ambiguous') { $script:adapter }
+        if ($Scenario -ne 'win7-only-usb') {
+            @{ PNPDeviceID = 'PCI\LAN'; InterfaceIndex = 7; NetConnectionStatus = 2; GUID = 'lan-guid' }
+        }
+    }
+    function Get-GmibUsbParent($id) {
+        if ($Scenario -eq 'win7-location') { return 'USB\VID_2207&PID_0013\6&generated' }
+        return $deviceId
+    }
+    function Get-GmibWin7IP($index) {
+        if ($Scenario -eq 'win7-no-ip') { return }
+        return @{ SettingID = $script:adapter.GUID; IPAddress = @('192.169.110.2'); DNSServerSearchOrder = @('192.169.110.254') }
+    }
+    function Get-GmibWin7Routes {
+        @{ InterfaceIndex = 47; NextHop = '192.169.110.254'; Metric1 = 10 }
+        @{ InterfaceIndex = 7; NextHop = '192.168.0.1'; Metric1 = 20 }
+    }
+    function Get-GmibProtection($index) {
+        if ($index -eq 7) {
+            if ($Scenario -eq 'win7-ignored-lan') { return 'enabled' }
+            return 'missing'
+        }
+        if ($Scenario -eq 'win7-unknown') { return 'unknown' }
+        if ($script:protected -or $Scenario -eq 'win7-protected') { return 'enabled' }
+        return 'missing'
+    }
+    function Invoke-GmibNetsh($index, $store) {
+        if ($index -ne 47) { throw 'Wrong adapter' }
+        $script:writes.Add("netsh:$store")
+        if ($Scenario -eq 'win7-failed') { throw 'netsh failed' }
+        if ($Scenario -eq 'win7-replug') { $script:adapter.GUID = 'changed' }
+        if ($store -eq 'active' -and $Scenario -ne 'win7-ignored') { $script:protected = $true }
+    }
+    if ($Scenario -eq 'win7-adb') { $script:adapter.ServiceName = 'WinUSB' }
+    if ($Scenario -eq 'win7-not-taurus') { $script:adapter.PNPDeviceID = 'USB\VID_ABCD&PID_0013\CHILD' }
+}
 $failure = $null
 try {
     if ($AutomaticScript) {

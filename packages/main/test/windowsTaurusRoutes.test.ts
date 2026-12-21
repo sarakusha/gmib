@@ -11,6 +11,7 @@ import {
   buildTaurusRouteCommand,
   createWindowsTaurusRoutes,
   validateTaurusUsbId,
+  windowsTaurusScript,
 } from '../src/windowsTaurusRoutes';
 
 type ScenarioResult = {
@@ -39,6 +40,21 @@ function runPowerShellScenarios(): boolean {
 }
 
 describe('Taurus route commands', () => {
+  it('chooses netsh only on NT 6.1 and never changes DNS or route metrics', () => {
+    const legacy = windowsTaurusScript('6.1.7601');
+    expect(legacy).toContain('ignoredefaultroutes=enabled');
+    expect(legacy).not.toMatch(
+      /Set-NetIPInterface|Get-PnpDeviceProperty|ConvertTo-Json|set dnsservers|metric=/i,
+    );
+    for (const kernel of ['10.0.19045', '10.0.26100', '6.10.0']) {
+      const current = windowsTaurusScript(kernel);
+      expect(current).toContain('Set-NetIPInterface');
+      expect(current).not.toContain('netsh.exe');
+    }
+    const eventCode = legacy.split('#region Task Scheduler configuration')[0];
+    expect((Buffer.byteLength(eventCode, 'utf16le') * 4) / 3 + 700).toBeLessThan(32767);
+  });
+
   it('rejects aliases, interface indices and command injection', () => {
     for (const bad of [
       47,
@@ -76,9 +92,13 @@ describe.skipIf(!runPowerShellScenarios())(
   { timeout: powerShellTimeout },
   () => {
     const scenario = (name: string, generated?: string) => {
-      const folder =
-        generated === undefined ? undefined : mkdtempSync(path.join(tmpdir(), 'gmib-taurus-'));
+      const folder = mkdtempSync(path.join(tmpdir(), 'gmib-taurus-'));
       try {
+        const source = path.join(folder, 'source.ps1');
+        writeFileSync(
+          source,
+          windowsTaurusScript(name.startsWith('win7-') ? '6.1.7601' : '10.0.19045'),
+        );
         const args = [
           '-NoLogo',
           '-NoProfile',
@@ -86,11 +106,11 @@ describe.skipIf(!runPowerShellScenarios())(
           '-File',
           path.join(import.meta.dirname, 'windowsTaurusRoutes.fixture.ps1'),
           '-Source',
-          path.join(import.meta.dirname, '../src/windowsTaurusRoutes.ps1'),
+          source,
           '-Scenario',
           name,
         ];
-        if (folder && generated !== undefined) {
+        if (generated !== undefined) {
           const scriptPath = path.join(folder, 'command.ps1');
           writeFileSync(scriptPath, generated);
           args.push('-AutomaticScript', scriptPath);
@@ -99,9 +119,57 @@ describe.skipIf(!runPowerShellScenarios())(
           execFileSync(powershell, args, { encoding: 'utf8', timeout: powerShellTimeout }),
         ) as ScenarioResult;
       } finally {
-        if (folder) rmSync(folder, { recursive: true, force: true });
+        rmSync(folder, { recursive: true, force: true });
       }
     };
+
+    it('protects the persistent and active Win7 stores and retains the USB path', () => {
+      const result = scenario('win7-repair');
+      expect(result.failure).toBeNull();
+      expect(result.writes).toEqual(['netsh:persistent', 'netsh:active']);
+      expect(result.status).toMatchObject({
+        hasOtherDefaultRoute: true,
+        adapters: [
+          {
+            deviceId: id,
+            interfaceAlias: 'USB LAN',
+            protection: 'enabled',
+            defaultRoutes: [{ nextHop: '192.169.110.254', metric: 10 }],
+            dnsServers: ['192.169.110.254'],
+            autoEnabled: false,
+          },
+        ],
+      });
+      expect(scenario('win7-protected').writes).toEqual([]);
+    });
+
+    it.each(['win7-only-usb', 'win7-ignored-lan'])('hides warnings on %s', name => {
+      expect(scenario(name).status.hasOtherDefaultRoute).toBe(false);
+    });
+
+    it.each([
+      'win7-ambiguous',
+      'win7-no-ip',
+      'win7-unknown',
+      'win7-location',
+      'win7-adb',
+      'win7-not-taurus',
+    ])('rejects %s without writing', name => {
+      const result = scenario(name);
+      expect(result.failure).toBeTruthy();
+      expect(result.writes).toEqual([]);
+    });
+
+    it.each(['win7-failed', 'win7-replug', 'win7-ignored'])(
+      'checks both writes and the final Win7 flag on %s',
+      name => {
+        const result = scenario(name);
+        expect(result.failure).toBeTruthy();
+        expect(result.writes).toEqual(
+          name === 'win7-ignored' ? ['netsh:persistent', 'netsh:active'] : ['netsh:persistent'],
+        );
+      },
+    );
 
     it('resolves the new name/index, protects it, and preserves internet/subnet routes', () => {
       const result = scenario('renamed', buildTaurusRouteCommand(id));

@@ -1,10 +1,23 @@
 import { execFile } from 'node:child_process';
+import { release } from 'node:os';
 import path from 'node:path';
 
 import type { WindowsTaurusRouteStatus } from '/@common/windowsTaurusRoutes';
-import script from './windowsTaurusRoutes.ps1?raw';
+import template from './windowsTaurusRoutes.ps1?raw';
+import netsh from './windowsTaurusNetsh.ps1?raw';
+import netTcpIp from './windowsTaurusNetTCPIP.ps1?raw';
 
-const [eventScript] = script.split(/\r?\n#region Task Scheduler configuration\r?\n/, 1);
+// Select the implementation by the running OS, independently of the packaging channel.
+const scheduler = /\r?\n#region Task Scheduler configuration\r?\n/;
+export function windowsTaurusScript(kernel: string) {
+  const provider = /^6\.1(?:\.|$)/.test(kernel) ? netsh : netTcpIp;
+  const [repair, inspect] = provider.split(scheduler);
+  return template.replace('#region Network provider', () => repair) + '\n' + inspect;
+}
+
+const script = windowsTaurusScript(process.platform === 'win32' ? release() : '');
+
+const [eventScript] = script.split(scheduler, 1);
 
 const [repairScript] = eventScript.split(/\r?\n#region Event repair\r?\n/, 1);
 
@@ -28,7 +41,7 @@ export const buildTaurusAutomaticCommand = (id: unknown, enabled: boolean): stri
         'base64',
       )
     : '';
-  return `${script}\nSet-GmibTaurusAutomatic '${deviceId}' $${enabled} '${action}'\nGet-GmibTaurusStatus | ConvertTo-Json -Depth 6\n`;
+  return `${script}\nSet-GmibTaurusAutomatic '${deviceId}' $${enabled} '${action}'\nWrite-GmibTaurusStatus\n`;
 };
 
 export const runTaurusPowerShell = async (command: string): Promise<string> => {
@@ -41,8 +54,12 @@ export const runTaurusPowerShell = async (command: string): Promise<string> => {
   );
   return new Promise((resolve, reject) => {
     // Stream large setup scripts rather than exceeding Windows' command-line length limit.
+    // PowerShell 2 consumes redirected stdin before the encoded command runs.
     const bootstrap =
-      '[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); & ([scriptblock]::Create([Console]::In.ReadToEnd()))';
+      '[Console]::InputEncoding = (New-Object System.Text.UTF8Encoding($false)); ' +
+      '$s = if ($PSVersionTable.PSVersion.Major -lt 3) { @($input) -join [Environment]::NewLine } ' +
+      'else { [Console]::In.ReadToEnd() }; if (!$s) { throw [IO.EndOfStreamException] }; ' +
+      '& ([scriptblock]::Create($s))';
     const child = execFile(
       executable,
       [
@@ -61,7 +78,7 @@ export const runTaurusPowerShell = async (command: string): Promise<string> => {
                 'Не удалось выполнить проверку сети: PowerShell недоступен или превышено время ожидания.',
             ),
           );
-        else resolve(stdout);
+        else resolve(stdout.trim());
       },
     );
     child.stdin?.on('error', () => undefined); // execFile's callback reports spawn/exit errors.
@@ -72,9 +89,7 @@ export const runTaurusPowerShell = async (command: string): Promise<string> => {
 // Dependency injection lets tests exercise the same command used by both IPC and clipboard.
 export const createWindowsTaurusRoutes = (run = runTaurusPowerShell) => ({
   inspect: async (): Promise<WindowsTaurusRouteStatus> =>
-    JSON.parse(
-      await run(`${script}\nGet-GmibTaurusStatus | ConvertTo-Json -Depth 6`),
-    ) as WindowsTaurusRouteStatus,
+    JSON.parse(await run(`${script}\nWrite-GmibTaurusStatus`)) as WindowsTaurusRouteStatus,
   repair: async (id: unknown): Promise<void> => {
     await run(buildTaurusRouteCommand(id));
   },
