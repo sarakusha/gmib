@@ -1,4 +1,4 @@
-const { channel, outDir } = require('../build-profile.cjs');
+const { channel } = require('../build-profile.cjs');
 const base = require('../../.electron-builder-light.config.js');
 
 if (channel !== 'win7') throw new Error('Use pnpm run dist:win7');
@@ -19,13 +19,7 @@ module.exports = {
   protocols: [],
   directories: { ...base.directories, output: 'dist/win7' },
   files: [
-    // Keep packaged paths identical, without reading a previous main build.
-    ...base.files.filter(file => file !== 'packages/**/dist/**'),
-    ...['main', 'preload', 'renderer'].map(pkg => ({
-      from: `packages/${pkg}/${outDir}`,
-      to: `packages/${pkg}/dist`,
-      filter: ['**/*', '!**/*.map'],
-    })),
+    ...require('../legacy-files.cjs'),
     `!${usb}/node.napi.node`,
     `!${sqlite}/node_sqlite3.node`,
     { from: `${cache}/usb`, to: usb, filter: ['node.napi.node'] },

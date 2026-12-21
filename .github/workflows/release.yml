@@ -124,14 +124,7 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # Intel macOS builds are temporarily disabled.
-          # - platform: macos
-          #   arch: x64
-          #   os: macos-15-intel
-          #   builder_config: .electron-builder.config.js
-          #   target_args:
-          #     - -m
-          #     - --x64
+          # Intel packages are built separately by manual-legacy.yml.
           - platform: macos
             arch: arm64
             os: macos-15
@@ -194,12 +187,6 @@ jobs:
             ).version;
 
             const expectedFilesByBuild = {
-              'macos-x64': [
-                `gmib-${version}.dmg`,
-                `gmib-${version}.dmg.blockmap`,
-                `gmib-${version}-mac.zip`,
-                `gmib-${version}-mac.zip.blockmap`,
-              ],
               'macos-arm64': [
                 `gmib-${version}-arm64.dmg`,
                 `gmib-${version}-arm64.dmg.blockmap`,
@@ -321,37 +308,7 @@ jobs:
           GMIB_MAC_CODESIGN_IDENTITY:
             ${{ secrets.GMIB_MAC_CODESIGN_IDENTITY || 'gmib Self-Signed Code Signing' }}
         run: |
-          : "${MACOS_CODESIGN_CERTIFICATE_BASE64:?missing secret MACOS_CODESIGN_CERTIFICATE_BASE64}"
-          : "${MACOS_CODESIGN_CERTIFICATE_PASSWORD:?missing secret MACOS_CODESIGN_CERTIFICATE_PASSWORD}"
-          : "${GMIB_MAC_CODESIGN_IDENTITY:?missing macOS code signing identity}"
-
-          certificate_path="$RUNNER_TEMP/gmib-codesign.p12"
-          certificate_pem_path="$RUNNER_TEMP/gmib-codesign.pem"
-          keychain_path="$RUNNER_TEMP/gmib-signing.keychain-db"
-          keychain_password="$(openssl rand -base64 32)"
-
-          printf '%s' "$MACOS_CODESIGN_CERTIFICATE_BASE64" | base64 --decode > "$certificate_path"
-
-          security create-keychain -p "$keychain_password" "$keychain_path"
-          security set-keychain-settings -lut 21600 "$keychain_path"
-          security unlock-keychain -p "$keychain_password" "$keychain_path"
-          security list-keychains -d user -s "$keychain_path" $(security list-keychains -d user | tr -d '"')
-          security import "$certificate_path" -k "$keychain_path" -P "$MACOS_CODESIGN_CERTIFICATE_PASSWORD" -A
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain_path"
-          security find-certificate -c "$GMIB_MAC_CODESIGN_IDENTITY" -p "$keychain_path" > "$certificate_pem_path"
-          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
-            -k /Library/Keychains/System.keychain "$certificate_pem_path"
-
-          security find-identity -v -p codesigning "$keychain_path"
-          if ! security find-identity -v -p codesigning "$keychain_path" | grep -F "$GMIB_MAC_CODESIGN_IDENTITY"; then
-            echo "Cannot find macOS code signing identity: $GMIB_MAC_CODESIGN_IDENTITY" >&2
-            exit 1
-          fi
-
-          {
-            printf '%s\n' "CSC_NAME=$GMIB_MAC_CODESIGN_IDENTITY"
-            printf '%s\n' "GMIB_MAC_CODESIGN_IDENTITY=$GMIB_MAC_CODESIGN_IDENTITY"
-          } >> "$GITHUB_ENV"
+          bash scripts/import-mac-certificate.sh
 
       - name: Download FFmpeg for macOS
         if:
@@ -544,7 +501,7 @@ jobs:
               metadataFiles.push({
                 name: 'latest-mac.yml',
                 assets: [
-                  // Intel macOS builds are temporarily disabled.
+                  // Legacy downloads must not enter the Apple Silicon update feed.
                   `gmib-${version}-arm64-mac.zip`,
                   `gmib-${version}-arm64.dmg`,
                 ],

@@ -63,6 +63,7 @@ tsconfig.tsbuildinfo
 /dist-light/
 /packages/main/dist/
 /packages/*/dist-win7/
+/packages/*/dist-mac-intel/
 /packages/player/dist/
 /ffmpeg/
 *.bak

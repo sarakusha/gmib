@@ -124,7 +124,7 @@ import { getIncomingSecret } from './secret';
 import { srpAuthRouter } from './srpAuthRuntime';
 import { broadcast } from './server';
 import { reloadScreenOutput, updateTest } from './screenOutput';
-import { isWin7Build } from '/@common/win7';
+import { isLegacyBuild } from '/@common/buildChannel';
 import { checkForUpdatesNoInteractive, updateAndRestart, updatesDisabledMessage } from './updater';
 import { findPlayerWindow, findScreenWindow, getAllScreenParams } from './windowStore';
 
@@ -884,7 +884,7 @@ api.post('/license/retry', async (_req, res) => {
 });
 
 api.post('/checkForUpdates', (req, res) => {
-  if (isWin7Build) {
+  if (isLegacyBuild) {
     res.status(409).send(updatesDisabledMessage);
     return;
   }
@@ -900,7 +900,7 @@ api.post('/checkForUpdates', (req, res) => {
 });
 
 api.post('/update', (req, res) => {
-  if (isWin7Build) {
+  if (isLegacyBuild) {
     res.status(409).send(updatesDisabledMessage);
     return;
   }

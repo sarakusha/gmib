@@ -176,33 +176,39 @@ it('logs dialog failures without starting an update', async () => {
   expect(mocks.error).toHaveBeenCalledWith('Update confirmation failed', expect.any(Error));
 });
 
-it('isolates Win7 even with an enabled preference and unsolicited updater events', async () => {
-  vi.stubEnv('VITE_GMIB_CHANNEL', 'win7');
-  try {
-    const { autoUpdater } = await import('electron-updater');
-    const { default: localConfig } = await import('../src/localConfig');
-    vi.mocked(localConfig.get).mockReturnValue(true);
-    const {
-      default: check,
-      checkForUpdatesNoInteractive,
-      updateAndRestart,
-    } = await import('../src/updater');
-    expect(autoUpdater.channel).toBe('win7');
-    expect(autoUpdater.allowDowngrade).toBe(false);
-    expect(autoUpdater.autoDownload).toBe(false);
-    expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
-    expect(localConfig.onDidChange).not.toHaveBeenCalled();
-    check({ enabled: true } as Electron.MenuItem);
-    await expect(checkForUpdatesNoInteractive()).rejects.toThrow('Windows 7');
-    await expect(updateAndRestart()).rejects.toThrow('Windows 7');
-    autoUpdater.emit('update-available');
-    autoUpdater.emit('update-downloaded');
-    await tick();
-    expect(mocks.showMessageBox).not.toHaveBeenCalled();
-    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
-    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
-    expect(mocks.quitAndInstall).not.toHaveBeenCalled();
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+it.each([
+  ['win7', 'Windows 7'],
+  ['mac-intel', 'Mac Intel'],
+])(
+  'isolates %s even with an enabled preference and unsolicited updater events',
+  async (channel, label) => {
+    vi.stubEnv('VITE_GMIB_CHANNEL', channel);
+    try {
+      const { autoUpdater } = await import('electron-updater');
+      const { default: localConfig } = await import('../src/localConfig');
+      vi.mocked(localConfig.get).mockReturnValue(true);
+      const {
+        default: check,
+        checkForUpdatesNoInteractive,
+        updateAndRestart,
+      } = await import('../src/updater');
+      expect(autoUpdater.channel).toBe(channel);
+      expect(autoUpdater.allowDowngrade).toBe(false);
+      expect(autoUpdater.autoDownload).toBe(false);
+      expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+      expect(localConfig.onDidChange).not.toHaveBeenCalled();
+      check({ enabled: true } as Electron.MenuItem);
+      await expect(checkForUpdatesNoInteractive()).rejects.toThrow(label);
+      await expect(updateAndRestart()).rejects.toThrow(label);
+      autoUpdater.emit('update-available');
+      autoUpdater.emit('update-downloaded');
+      await tick();
+      expect(mocks.showMessageBox).not.toHaveBeenCalled();
+      expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+      expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+      expect(mocks.quitAndInstall).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

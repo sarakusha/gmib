@@ -1,5 +1,5 @@
 import type { App } from 'electron';
-import { isWin7Build } from '/@common/win7';
+import { isWin7Build } from '/@common/buildChannel';
 import { isIPv4 } from 'node:net';
 
 export type GmibLinkTarget = { host: string; port: number };

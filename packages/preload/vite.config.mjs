@@ -85,7 +85,7 @@ const config = {
     // commonjsOptions: {
     //   include: [/ebml/], // Important!!! Error: 'default' is not exported by...
     // },
-    emptyOutDir: channel === 'win7' && LIB_NAME === 'gmib',
+    emptyOutDir: channel !== 'main' && LIB_NAME === 'gmib',
   },
 };
 

@@ -1,14 +1,22 @@
-name: Legacy Windows 7 x64
+name: Legacy GMIB
 
 # Run on demand at the desired ref, independently of CI and the main release draft.
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Legacy build profile
+        type: choice
+        required: true
+        options: [win7, mac-intel]
 
 permissions:
   contents: read
 
 jobs:
-  win7:
+  legacy:
+    env:
+      PROFILE: ${{ inputs.profile }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -34,7 +42,7 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "GMIB $version · win7 x64 · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "GMIB $version · $PROFILE x64 · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - run: pnpm install --frozen-lockfile
         env:
@@ -42,7 +50,17 @@ jobs:
 
       - run: pnpm run test:artifacts
 
-      - name: Build Windows 7 x64 without publishing
+      - name: Import macOS code signing certificate
+        if: inputs.profile == 'mac-intel'
+        env:
+          MACOS_CODESIGN_CERTIFICATE_BASE64: ${{ secrets.MACOS_CODESIGN_CERTIFICATE_BASE64 }}
+          MACOS_CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CODESIGN_CERTIFICATE_PASSWORD }}
+          GMIB_MAC_CODESIGN_IDENTITY:
+            ${{ secrets.GMIB_MAC_CODESIGN_IDENTITY || 'gmib Self-Signed Code Signing' }}
+        run: |
+          bash scripts/import-mac-certificate.sh
+
+      - name: Build without publishing
         env:
           GH_TOKEN: ${{ github.token }}
           VITE_ANNOUNCE_PROXY: ${{ secrets.VITE_ANNOUNCE_PROXY }}
@@ -61,18 +79,34 @@ jobs:
               exit 1
             fi
           done
-          if ! command -v 7z && ! command -v 7zz; then brew install sevenzip; fi
-          pnpm run dist:win7
-          cd dist/win7
+          case "$PROFILE" in
+            win7) if ! command -v 7z && ! command -v 7zz; then brew install sevenzip; fi ;;
+            mac-intel) ;;
+            *) exit 1 ;;
+          esac
+          pnpm run "dist:$PROFILE"
+          cd "dist/$PROFILE"
           shasum -a 256 -c SHA256SUMS
 
       - uses: actions/upload-artifact@v6
+        if: inputs.profile == 'win7'
         with:
           name: gmib-${{ steps.source.outputs.version }}-win7-x64-${{ github.sha }}
           path: |
             dist/win7/gmib-setup-${{ steps.source.outputs.version }}-win7-x64.exe
             dist/win7/gmib-${{ steps.source.outputs.version }}-win7-x64.zip
             dist/win7/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v6
+        if: inputs.profile == 'mac-intel'
+        with:
+          name: gmib-${{ steps.source.outputs.version }}-mac-intel-${{ github.sha }}
+          path: |
+            dist/mac-intel/gmib-${{ steps.source.outputs.version }}-mac-intel.dmg
+            dist/mac-intel/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

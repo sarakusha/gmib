@@ -30,7 +30,7 @@ import { getTabbedWindowById } from './tabbedWindow';
 import type { ManagedWindow } from './managedWindow';
 import { applyLegacyLicenseUpdate, parseLegacyLicenseUpdate } from './legacyLicenseStorage';
 import { checkForUpdatesNoInteractive, updateAndRestart } from './updater';
-import { isWin7Build } from '/@common/win7';
+import { isLegacyBuild } from '/@common/buildChannel';
 
 export const licenseNames = ['basic', 'standard', 'plus', 'premium', 'enterprise'] as const;
 
@@ -100,7 +100,7 @@ const knockKnock = async (params: GmibWindowParams): Promise<void> => {
       async result => {
         if (result.ok) {
           const update = parseLegacyLicenseUpdate(await result.json());
-          if (isWin7Build) delete update.autoUpdate;
+          if (isLegacyBuild) delete update.autoUpdate;
           if (update.autoUpdate && !localConfig.get('autoUpdate')) {
             checkForUpdatesNoInteractive()
               .then(info => {

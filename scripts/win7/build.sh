@@ -7,15 +7,7 @@ export GMIB_BUILD_PROFILE=win7
 seven_zip=$(command -v 7z || command -v 7zz) || { echo "Install 7-Zip (7z or 7zz)" >&2; exit 1; }
 mkdir -p dist/win7-cache
 cd dist/win7-cache
-fetch_asset() {
-  local repo="$1" tag="$2" name="$3" hash="$4"
-  if [ ! -f "$name" ]; then
-    gh release download --clobber "$tag" --repo "$repo" --pattern "$name" --output "$name.part"
-    printf "%s  %s\n" "$hash" "$name.part" | shasum -a 256 -c -
-    mv "$name.part" "$name"
-  fi
-  printf "%s  %s\n" "$hash" "$name" | shasum -a 256 -c -
-}
+source ../../scripts/fetch-asset.sh
 fetch_asset mstorsjo/llvm-mingw 20261215 llvm-mingw-20261215-ucrt-macos-universal.tar.xz b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c
 if [[ ! -x llvm-mingw-20261215-ucrt-macos-universal/bin/clang ]]; then
   tar -xf llvm-mingw-20261215-ucrt-macos-universal.tar.xz

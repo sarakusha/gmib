@@ -19,7 +19,7 @@ import { openPlayer } from './playerWindow';
 import { hasPlayers, insertPlayer, uniquePlayerName } from './screen';
 import { dbReady } from './db';
 import checkForUpdates from './updater';
-import { isWin7Build } from '/@common/win7';
+import { isLegacyBuild } from '/@common/buildChannel';
 import { checkHostUpdates } from './checkHostUpdates';
 // import type { WindowParams } from './windowStore';
 import store, { findManagedWindow, getAllGmibParams, onWindowStoreChange } from './windowStore';
@@ -318,16 +318,19 @@ const helpMenu = async (params?: WindowParams): Promise<AppMenuItem> => {
           ]
         : []),
       {
-        label: 'Все версии',
-        visible: !isWin7Build,
+        label: isLegacyBuild ? 'Сборки Legacy' : 'Все версии',
         click: () => {
-          void shell.openExternal('https://app.nata-info.ru/gmib/releases');
+          void shell.openExternal(
+            isLegacyBuild
+              ? 'https://app.nata-info.ru/gmib/legacy'
+              : 'https://app.nata-info.ru/gmib/releases',
+          );
         },
       },
       {
         label: 'Проверить обновления',
-        visible: !isWin7Build,
-        enabled: !isWin7Build,
+        visible: !isLegacyBuild,
+        enabled: !isLegacyBuild,
         // enabled: import.meta.env.PROD,
         click: isModernGmib
           ? () => {
