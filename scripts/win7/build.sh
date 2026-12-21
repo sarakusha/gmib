@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [[ $(uname -s) == Darwin ]] || { echo "Win7 cross-build requires macOS" >&2; exit 1; }
-export VITE_GMIB_CHANNEL=win7
+export GMIB_BUILD_PROFILE=win7
+seven_zip=$(command -v 7z || command -v 7zz) || { echo "Install 7-Zip (7z or 7zz)" >&2; exit 1; }
 mkdir -p dist/win7-cache
 cd dist/win7-cache
 fetch_asset() {
@@ -23,12 +24,13 @@ fetch_asset Alex313031/electron-legacy v44.12.2 electron-v44.12.2-win32-x64.zip 
 fetch_asset TryGhost/node-sqlite3 v6.0.1 sqlite3-v6.0.1-napi-v6-win32-x64.tar.gz e0bbbb6e43b45378e6d6e2c5cc096e61e4c8932dbc2d2c9c08b8e3aaa80c9adf
 fetch_asset GyanD/codexffmpeg 9.1 ffmpeg-9.1-essentials_build.7z 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
 tar -xzf sqlite3-v6.0.1-napi-v6-win32-x64.tar.gz build/Release/node_sqlite3.node
-7z e -y -omedia ffmpeg-9.1-essentials_build.7z 'ffmpeg-9.1-essentials_build/bin/ffprobe.exe' \
+"$seven_zip" e -y -omedia ffmpeg-9.1-essentials_build.7z 'ffmpeg-9.1-essentials_build/bin/ffprobe.exe' \
   'ffmpeg-9.1-essentials_build/bin/ffmpeg.exe' 'ffmpeg-9.1-essentials_build/LICENSE'
 mv media/LICENSE media/LICENSE-FFmpeg.txt
 cd ../..
 bash scripts/win7/build-usb.sh
 pnpm run build
+node scripts/verify-production-artifacts.cjs packages/{main,preload,renderer}/dist-win7
 pnpm exec electron-builder --config scripts/win7/builder.cjs --win --x64 --publish never
 
 version=$(node -p "require('./package.json').version")
@@ -46,9 +48,9 @@ cmp "$cache/build/Release/node_sqlite3.node" resources/app.asar.unpacked/node_mo
 cp ../../../scripts/win7/README.txt README.txt
 # Always start with a fresh ZIP so obsolete bundle chunks cannot survive a rebuild.
 tmp=$(mktemp -d "$cache/archive.XXXXXX")
-7z a -tzip -mx=5 "$tmp/$archive" .
-7z t "$tmp/$archive"
+"$seven_zip" a -tzip -mx=5 "$tmp/$archive" .
+"$seven_zip" t "$tmp/$archive"
 mv "$tmp/$archive" "../$archive"
 rmdir "$tmp"
 cd ..
-shasum -a 256 "$archive" "$setup"
+shasum -a 256 "$archive" "$setup" | tee SHA256SUMS

@@ -5,10 +5,11 @@ import { join } from 'node:path';
 // import { dependencies as external } from '../../package.json';
 
 const require = createRequire(import.meta.url);
-const { chrome } = require('../../.electron-vendors.cache.json');
+const { chrome, channel, outDir } = require('../../scripts/build-profile.cjs');
 const PACKAGE_ROOT = import.meta.dirname;
 const APP_ROOT = join(PACKAGE_ROOT, '../..');
 
+process.env.VITE_GMIB_CHANNEL = channel;
 process.env.VITE_APP_NAME = process.env['npm_package_name'];
 process.env.VITE_APP_VERSION = process.env['npm_package_version'];
 process.env.VITE_DEBUG = `nibus:*,novastar:*,${process.env.VITE_APP_NAME}:*`;
@@ -45,8 +46,8 @@ const config = {
   build: {
     ssr: true,
     sourcemap: false,
-    target: process.env.VITE_GMIB_CHANNEL === 'win7' ? 'chrome152' : `chrome${chrome}`,
-    outDir: 'dist',
+    target: `chrome${chrome}`,
+    outDir,
     assetsDir: '.',
     minify: process.env.MODE !== 'development',
     lib: {
@@ -84,7 +85,7 @@ const config = {
     // commonjsOptions: {
     //   include: [/ebml/], // Important!!! Error: 'default' is not exported by...
     // },
-    emptyOutDir: false,
+    emptyOutDir: channel === 'win7' && LIB_NAME === 'gmib',
   },
 };
 

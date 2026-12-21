@@ -2,10 +2,11 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { node } = require('../../.electron-vendors.cache.json');
+const { node, channel, outDir } = require('../../scripts/build-profile.cjs');
 const PACKAGE_ROOT = import.meta.dirname;
 const APP_ROOT = path.resolve(PACKAGE_ROOT, '../..');
 
+process.env.VITE_GMIB_CHANNEL = channel;
 process.env.VITE_APP_NAME = process.env['npm_package_name'];
 process.env.VITE_APP_VERSION = process.env['npm_package_version'];
 process.env.VITE_DEBUG = `nibus:*,novastar:*,${process.env.VITE_APP_NAME}:*`;
@@ -35,7 +36,7 @@ const config = {
     ssr: true,
     sourcemap: process.env.MODE === 'development' ? 'inline' : false,
     target: `node${node}`,
-    outDir: 'dist',
+    outDir,
     assetsDir: '.',
     minify: process.env.MODE !== 'development',
     lib: {

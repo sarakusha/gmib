@@ -1,6 +1,7 @@
+const { channel, outDir } = require('../build-profile.cjs');
 const base = require('../../.electron-builder-light.config.js');
 
-if (process.env.VITE_GMIB_CHANNEL !== 'win7') throw new Error('Use pnpm run dist:win7');
+if (channel !== 'win7') throw new Error('Use pnpm run dist:win7');
 
 const cache = 'dist/win7-cache';
 const electronVersion = '44.12.2';
@@ -13,12 +14,18 @@ module.exports = {
   electronDist: `${cache}/electron-v${electronVersion}-win32-x64.zip`,
   // Keep the installed app's NSIS identity and shortcut names. Electron reads
   // the separate profile name from the embedded package.json.
-  extraMetadata: { ...base.extraMetadata, productName: 'gmib-win7', gmibUpdateChannel: 'win7' },
+  extraMetadata: { ...base.extraMetadata, productName: 'gmib-win7', gmibUpdateChannel: channel },
   publish: null,
   protocols: [],
   directories: { ...base.directories, output: 'dist/win7' },
   files: [
-    ...base.files,
+    // Keep packaged paths identical, without reading a previous main build.
+    ...base.files.filter(file => file !== 'packages/**/dist/**'),
+    ...['main', 'preload', 'renderer'].map(pkg => ({
+      from: `packages/${pkg}/${outDir}`,
+      to: `packages/${pkg}/dist`,
+      filter: ['**/*', '!**/*.map'],
+    })),
     `!${usb}/node.napi.node`,
     `!${sqlite}/node_sqlite3.node`,
     { from: `${cache}/usb`, to: usb, filter: ['node.napi.node'] },

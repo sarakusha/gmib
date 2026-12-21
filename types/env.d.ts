@@ -17,7 +17,7 @@ interface ImportMetaEnv {
   readonly VITE_PLAYER_DEV_SERVER_URL: undefined | string;
   readonly VITE_APP_NAME: string;
   readonly VITE_APP_VERSION: string;
-  readonly VITE_GMIB_CHANNEL?: 'win7';
+  readonly VITE_GMIB_CHANNEL: 'main' | 'win7';
   readonly VITE_DEBUG?: string;
   readonly VITE_PLAYER?: '0' | '1';
   readonly VITE_ANNOUNCE_PROXY: string;

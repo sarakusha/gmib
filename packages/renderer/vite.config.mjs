@@ -11,11 +11,12 @@ import helmet from 'helmet';
 import preventLoadSourceMap from '../common/preventLoadSourceMap.mts';
 
 const require = createRequire(import.meta.url);
-const { chrome } = require('../../.electron-vendors.cache.json');
+const { chrome, channel, outDir } = require('../../scripts/build-profile.cjs');
 const PACKAGE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(PACKAGE_ROOT, '../..');
 // const PACKAGE_ROOT = __dirname;
 
+process.env.VITE_GMIB_CHANNEL = channel;
 process.env.VITE_APP_NAME = process.env['npm_package_name'];
 process.env.VITE_APP_VERSION = process.env['npm_package_version'];
 process.env.VITE_DEBUG = `nibus:*,novastar:*,${process.env.VITE_APP_NAME}:*`;
@@ -71,8 +72,8 @@ export default defineConfig({
   },
   build: {
     sourcemap: false,
-    target: process.env.VITE_GMIB_CHANNEL === 'win7' ? 'chrome152' : `chrome${chrome}`,
-    outDir: 'dist',
+    target: `chrome${chrome}`,
+    outDir,
     assetsDir: '.',
     // assetsInlineLimit: 12*1024,
     minify: process.env.MODE !== 'development',
