@@ -78,6 +78,34 @@ it('does not count missing status as a failed probe on older hosts', () => {
   expect(container.textContent).toContain('FPGA V1');
 });
 
+it('keeps ports distinguishable on muted cards without a reply', () => {
+  document.body.append(container);
+  try {
+    const missing = { ...card, row: 0, card: 1, working: false };
+    act(() =>
+      root.render(
+        <NovastarCardTelemetry
+          taurus
+          ready
+          screens={[['0', [card, missing, { ...missing, column: 1, port: 1 }]]]}
+          selectors={selectors}
+        />,
+      ),
+    );
+    const [active, first, second] = [...container.querySelectorAll('[role=group]')].map(cell =>
+      getComputedStyle(cell),
+    );
+    for (const property of ['backgroundColor', 'borderLeftColor'] as const) {
+      expect(first[property]).not.toBe(second[property]);
+      expect(first[property]).not.toBe(active[property]);
+    }
+    expect(first.color).toBe(second.color);
+    expect(first.color).not.toBe(active.color);
+  } finally {
+    container.remove();
+  }
+});
+
 it('distinguishes login, initial, pending and failed states', () => {
   const render = (ready: boolean, loading = false, failed = false) =>
     act(() =>

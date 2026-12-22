@@ -3,7 +3,7 @@ import { alpha } from '@mui/material/styles';
 import React from 'react';
 import type { CabinetInfo } from '/@common/helpers';
 
-import { portColor, portStripe } from './novastarPort';
+import { portStripe } from './novastarPort';
 
 type GridCard = Pick<
   CabinetInfo,
@@ -43,6 +43,8 @@ export default function NovastarCardGrid<T extends GridCard>({
         {cards.map(c => {
           const selected = isSelected?.(c);
           const offline = c.working === false;
+          const stripe = portStripe(c.port, c.sender);
+          const intensity = offline ? 0.4 : 1;
           const address = `${multipleSenders ? `К${c.sender + 1} · ` : ''}Порт ${c.port + 1} · Карта ${c.card + 1}`;
           return (
             <Box
@@ -58,18 +60,22 @@ export default function NovastarCardGrid<T extends GridCard>({
               sx={{
                 ...(positioned && { gridColumn: c.column + 1, gridRow: c.row + 1 }),
                 bgcolor: theme =>
-                  offline
-                    ? theme.palette.action.hover
-                    : alpha(
-                        portColor(c.port, c.sender),
-                        theme.palette.mode === 'dark' ? 0.3 : 0.12,
-                      ),
+                  alpha(
+                    stripe.borderColor,
+                    (theme.palette.mode === 'dark' ? 0.3 : 0.12) * intensity,
+                  ),
                 ...(onSelect && {
                   border: 0,
                   textAlign: 'left',
                   font: 'inherit',
                   cursor: disabled ? 'default' : 'pointer',
-                  '&:enabled:hover': { bgcolor: 'action.selected' },
+                  '&:enabled:hover': {
+                    bgcolor: theme =>
+                      alpha(
+                        stripe.borderColor,
+                        (theme.palette.mode === 'dark' ? 0.4 : 0.2) * intensity,
+                      ),
+                  },
                   '&:focus-visible': {
                     outline: '2px solid',
                     outlineColor: 'primary.main',
@@ -79,8 +85,8 @@ export default function NovastarCardGrid<T extends GridCard>({
                     boxShadow: theme => 'inset 0 0 0 2px ' + theme.palette.primary.main,
                   }),
                 }),
-                ...portStripe(c.port, c.sender),
-                ...(offline && { borderColor: 'divider' }),
+                ...stripe,
+                borderColor: alpha(stripe.borderColor, intensity),
                 px: 1.5,
                 py: 1,
                 color: theme =>
