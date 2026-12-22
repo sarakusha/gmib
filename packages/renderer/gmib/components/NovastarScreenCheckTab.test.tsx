@@ -49,6 +49,7 @@ const device: Novastar = {
 const target = { sender: 0, port: 0, receivingCard: 0 };
 const absent = { ...target, receivingCard: 1 };
 const report = {
+  groupTestAvailable: true,
   scanId: 'scan',
   revision: 'layout',
   summary: {
@@ -196,6 +197,13 @@ it('shows port hints, selects by physical address and does not send patterns on 
   expect(highlight?.querySelector('[data-testid="StopIcon"]')).toBeTruthy();
   expect(highlight?.parentElement?.querySelector('[role="progressbar"]')).toBeTruthy();
   expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
+  for (const label of [
+    'Задать переменные',
+    'Запустить опрос модулей',
+    'Новый замер Ethernet',
+    'Весь экран',
+  ])
+    expect(button(label)?.disabled).toBe(true);
   expect(mock.test).toHaveBeenCalledWith(
     expect.objectContaining({ card: '0/0/0', scanId: 'scan', pattern: 'identify' }),
   );
@@ -203,7 +211,7 @@ it('shows port hints, selects by physical address and does not send patterns on 
     pending.resolve({ stopped: false });
     return pending.promise;
   });
-  expect(container.textContent).toContain('Исходный режим восстановлен');
+  expect(container.textContent).not.toContain('Исходный режим восстановлен');
   expect(button('Подсветить')).toBe(highlight);
   expect(container.querySelector('[role="progressbar"]')).toBeNull();
 });
@@ -214,7 +222,23 @@ const secondCard = 'Порт 1 · Карта 2';
 const thirdCard = 'Порт 1 · Карта 3';
 const pressed = (label: string) => button(label)?.getAttribute('aria-pressed');
 
-async function openThreeCards() {
+it('explains the modes in separate receiving card help sections before a scan', async () => {
+  render();
+  await click('Диагностика');
+  await click('Справка — Приёмные карты');
+  const help = document.querySelector('[role="dialog"][aria-label="Справка — Приёмные карты"]');
+  expect([...help!.querySelectorAll('strong')].map(el => el.textContent)).toEqual([
+    'Один кабинет',
+    clickMode,
+    'Весь экран',
+    'Оба режима',
+    'Ошибки Ethernet',
+  ]);
+  expect(help?.textContent).toContain('Для остановки нажмите на активную карту');
+  expect(mock.scan).not.toHaveBeenCalled();
+});
+
+async function openThreeCards(pinned = true) {
   const targets = [target, absent, { ...target, receivingCard: 2 }];
   mock.scan.mockReturnValue({
     unwrap: () =>
@@ -233,8 +257,97 @@ async function openThreeCards() {
       }),
   });
   await open();
-  await click(clickMode);
+  if (pinned) await click(clickMode);
 }
+
+it('selects the whole screen for one shared test and returns to a single card on a grid click', async () => {
+  mock.test.mockReturnValue({ unwrap: () => Promise.resolve({ stopped: false }) });
+  await openThreeCards(false);
+  await click('Весь экран');
+  expect(pressed('Весь экран')).toBe('true');
+  for (const card of [firstCard, secondCard, thirdCard]) expect(pressed(card)).toBe('true');
+  expect(mock.test).not.toHaveBeenCalled();
+  await click('Тест RGB');
+  expect(mock.test).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ pattern: 'rgb', card: '0/0/0', groupScreen: 0 }),
+  );
+  await click(secondCard);
+  expect(pressed('Весь экран')).toBe('false');
+  await click('Подсветить');
+  expect(mock.test.mock.calls[1][0]).not.toHaveProperty('groupScreen');
+  expect(mock.test.mock.calls[1][0].card).toBe('0/0/1');
+});
+
+it('walks one screen from the clicked cell in grid order, skipping offline cards and wrapping once', async () => {
+  const targets = [
+    target,
+    absent,
+    { ...target, receivingCard: 2 },
+    { ...target, receivingCard: 3 },
+    { ...target, port: 1 },
+  ];
+  const cells = targets.map((t, i) => ({
+    ...report.screens[0][0],
+    ...t,
+    card: t.receivingCard,
+    column: [0, 1, 3, 2, 0][i],
+    screen: i === 4 ? 1 : 0,
+  }));
+  mock.scan.mockReturnValue({
+    unwrap: () =>
+      Promise.resolve({
+        ...report,
+        cards: targets.map((t, i) => ({ target: t, status: i === 1 ? 'timeout' : 'ok' })),
+        screens: [cells.slice(0, 4), cells.slice(4)],
+      }),
+  });
+  mock.test.mockReturnValue({ unwrap: () => Promise.resolve({ stopped: false }) });
+  await open();
+  await click(clickMode);
+  await click('Весь экран');
+  await click('Линии');
+  expect(pressed('Весь экран')).toBe('true');
+  expect(pressed(clickMode)).toBe('true');
+  expect(
+    container.querySelectorAll('[aria-label="Тесты кабинетов"] [aria-pressed="true"]'),
+  ).toHaveLength(1);
+  await click('Порт 1 · Карта 4');
+  const requests = mock.test.mock.calls.map(([request]) => request);
+  expect(requests.map(r => r.card)).toEqual(['0/0/3', '0/0/2', '0/0/0']);
+  expect(requests.every(r => r.pattern === 'lines' && !('groupScreen' in r))).toBe(true);
+  expect(new Set(requests.map(r => r.operationId)).size).toBe(3);
+  expect(pressed('Весь экран')).toBe('true');
+  expect(pressed('Линии')).toBe('true');
+});
+
+it('stops the entire walk by clicking its current card and does not run the remaining cards', async () => {
+  const pending = Promise.withResolvers<{ stopped: boolean }>();
+  mock.test
+    .mockReturnValueOnce({ unwrap: () => Promise.resolve({ stopped: false }) })
+    .mockReturnValueOnce({ unwrap: () => pending.promise });
+  await openThreeCards();
+  await click('Весь экран');
+  await click(secondCard);
+  expect(pressed(thirdCard)).toBe('true');
+  expect(button(thirdCard)?.querySelector('[role="progressbar"]')).toBeTruthy();
+  await click(thirdCard);
+  await act(() => {
+    pending.resolve({ stopped: true });
+    return pending.promise;
+  });
+  expect(mock.test).toHaveBeenCalledTimes(2);
+  expect(mock.stop).toHaveBeenCalledOnce();
+  expect(button(thirdCard)?.querySelector('[role="progressbar"]')).toBeNull();
+});
+
+it('keeps individual cabinet tests available without group support', async () => {
+  mock.scan.mockReturnValue({
+    unwrap: () => Promise.resolve({ ...report, groupTestAvailable: false }),
+  });
+  await open();
+  expect(button('Весь экран')).toBeUndefined();
+  expect(button('Тест RGB')?.disabled).toBe(false);
+});
 
 it('pins one pattern without sending it until a click and keeps it after timeout', async () => {
   mock.test.mockReturnValue({ unwrap: () => Promise.resolve({ stopped: false }) });

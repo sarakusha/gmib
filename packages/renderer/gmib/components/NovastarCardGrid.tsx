@@ -10,6 +10,13 @@ type GridCard = Pick<
   'sender' | 'port' | 'card' | 'row' | 'column' | 'left' | 'top' | 'working'
 >;
 
+export function hasGridPositions(cards: Pick<GridCard, 'column' | 'row'>[]) {
+  return (
+    cards.every(c => c.column >= 0 && c.row >= 0) &&
+    new Set(cards.map(c => `${c.column}:${c.row}`)).size === cards.length
+  );
+}
+
 export default function NovastarCardGrid<T extends GridCard>({
   cards,
   children,
@@ -27,9 +34,7 @@ export default function NovastarCardGrid<T extends GridCard>({
 }) {
   // Some devices omit grid coordinates. Keep every address visible in that case.
   const multipleSenders = new Set(cards.map(c => c.sender)).size > 1;
-  const positioned =
-    cards.every(c => c.column >= 0 && c.row >= 0) &&
-    new Set(cards.map(c => `${c.column}:${c.row}`)).size === cards.length;
+  const positioned = hasGridPositions(cards);
   const columns = positioned ? Math.max(...cards.map(c => c.column)) + 1 : 0;
   return (
     <Box sx={{ overflowX: 'auto' }}>

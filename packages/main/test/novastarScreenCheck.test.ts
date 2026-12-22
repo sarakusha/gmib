@@ -60,6 +60,7 @@ const makeController = () => ({
   }),
   identifyCabinet: vi.fn(),
   runCabinetTest: vi.fn(),
+  runCabinetGroupTest: vi.fn(),
 });
 let controller: ReturnType<typeof makeController>;
 const devices: Map<string, unknown> = master['novastarControls'];
@@ -155,6 +156,69 @@ it('only starts explicit tests on a responding card from this scan', async () =>
     [target],
     expect.objectContaining({ modes: undefined, durationMs: 2000 }),
   );
+});
+
+it('limits a group to responders on the verified screen, even for partial layouts', async () => {
+  const second = { ...target, port: 1 };
+  const other = { ...target, port: 2 };
+  controller.screens = [{}, {}];
+  controller.getScreenCabinets.mockImplementation((screen?: number) =>
+    screen === 1
+      ? [{ ...position, ...other }]
+      : [position, { ...position, ...absent }, { ...position, ...second }],
+  );
+  controller.diagnoseScreen.mockResolvedValue({
+    ...report,
+    senders: [
+      {
+        sender: 0,
+        receivingCards: [
+          ...report.senders[0].receivingCards,
+          { target: second, status: { outcome: 'ok' } },
+          { target: other, status: { outcome: 'ok' } },
+        ],
+      },
+    ],
+  });
+  const { scanId, groupTestAvailable } = await scan();
+  expect(groupTestAvailable).toBe(true);
+  const request = { ...test, scanId, groupScreen: 0 };
+  for (const groupScreen of [-1, null, '0', 0.1, 1, 2]) {
+    expect((await post('test', { ...request, groupScreen })).status).toBe(400);
+  }
+  expect(controller.runCabinetGroupTest).not.toHaveBeenCalled();
+  for (const [pattern, modes] of [
+    ['identify', [TestModeEnum.White_Mode]],
+    ['rgb', undefined],
+    [
+      'lines',
+      [
+        TestModeEnum.HorizonLine_Mode,
+        TestModeEnum.VerticalLine_Mode,
+        TestModeEnum.InclineLine_Mode,
+      ],
+    ],
+  ] as const) {
+    expect((await post('test', { ...request, pattern })).status).toBe(200);
+    expect(controller.runCabinetGroupTest).toHaveBeenLastCalledWith(
+      [target, second],
+      expect.objectContaining({ modes, durationMs: 2000, signal: expect.any(AbortSignal) }),
+    );
+  }
+  controller.getScreenCabinets.mockReturnValue([position]);
+  expect((await post('test', request)).status).toBe(409);
+  expect(controller.runCabinetGroupTest).toHaveBeenCalledTimes(3);
+  expect(controller.runCabinetTest).not.toHaveBeenCalled();
+  expect(controller.identifyCabinet).not.toHaveBeenCalled();
+});
+
+it('does not silently fall back to a single test for an older preview', async () => {
+  Reflect.deleteProperty(controller, 'runCabinetGroupTest');
+  const { scanId, groupTestAvailable } = await scan();
+  expect(groupTestAvailable).toBe(false);
+  expect((await post('test', { ...test, scanId, groupScreen: 0 })).status).toBe(400);
+  expect(controller.runCabinetTest).not.toHaveBeenCalled();
+  expect((await post('test', { ...test, scanId })).status).toBe(200);
 });
 
 it('keeps the lock during restoration and only stops the matching operation', async () => {

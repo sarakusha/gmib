@@ -34,6 +34,8 @@ export type ScreenScanRequest = ClassicConfigurationDevice & { selectors: number
 export type ScreenCheckReport = {
   cards: ClassicEthernetCard[];
   screens: CabinetInfo[][];
+  /** The local NovaStar library supports a shared hold and per-card restoration. */
+  groupTestAvailable?: boolean;
   revision?: string;
   scanId: string;
   summary: ScreenCheckSummary;
@@ -44,6 +46,8 @@ export type CabinetTestRequest = ScreenCheckOperation & {
   scanId: string;
   /** Only a key from the most recent scan is accepted. */
   card: string;
+  /** Apply each step to all responding cards on this zero-based screen containing card. */
+  groupScreen?: number;
   pattern: 'identify' | 'rgb' | 'lines';
 };
 

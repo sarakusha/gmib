@@ -19,6 +19,14 @@ import type {
 // Narrow the local @novastar/screen preview at runtime. The published 3.1 API lacks
 // cabinet tests and per-port summaries. Remove this boundary after the dependency bump.
 type TestOptions = { signal: AbortSignal; durationMs: number };
+type PatternOptions = TestOptions & {
+  modes?: readonly (
+    | TestModeEnum.White_Mode
+    | TestModeEnum.HorizonLine_Mode
+    | TestModeEnum.VerticalLine_Mode
+    | TestModeEnum.InclineLine_Mode
+  )[];
+};
 interface CheckController extends Pick<
   ScreenConfigurator,
   'GetScreenAllPort' | 'ReadReceivingCardFPGARemarks' | 'ReadReceivingCardMCURemarks'
@@ -37,16 +45,8 @@ interface CheckController extends Pick<
     target: ClassicCardTarget,
     options: TestOptions & { mode: TestModeEnum.White_Mode },
   ): Promise<void>;
-  runCabinetTest(
-    targets: ClassicCardTarget[],
-    options: TestOptions & {
-      modes?: readonly (
-        | TestModeEnum.HorizonLine_Mode
-        | TestModeEnum.VerticalLine_Mode
-        | TestModeEnum.InclineLine_Mode
-      )[];
-    },
-  ): Promise<void>;
+  runCabinetTest(targets: ClassicCardTarget[], options: PatternOptions): Promise<void>;
+  runCabinetGroupTest?(targets: ClassicCardTarget[], options: PatternOptions): Promise<void>;
 }
 
 export function supportsScreenCheck(
@@ -167,7 +167,14 @@ export async function scanScreen(
       bitErrors,
     })),
   );
-  return { scanId, revision, summary: report.summary, cards, screens: telemetry };
+  return {
+    scanId,
+    revision,
+    summary: report.summary,
+    cards,
+    screens: telemetry,
+    groupTestAvailable: typeof controller.runCabinetGroupTest === 'function',
+  };
 }
 
 const durationMs = 2000;
@@ -180,22 +187,28 @@ const lines = [
 /** Keep the controller locked until the library has checked restoration, even on Stop. */
 export async function testCabinet(
   controller: CheckController,
-  { card, scanId, pattern }: CabinetTestRequest,
+  { card, scanId, pattern, groupScreen }: CabinetTestRequest,
   assertCurrent: () => void,
   signal: AbortSignal,
 ): Promise<CabinetTestResult> {
   const scan = scans.get(controller);
   if (!scan || scan.connectionId !== controller.configurationId || scan.scanId !== scanId)
     throw new StaleScreenCheck();
-  const responding = scan.report.senders.some(sender =>
-    sender.receivingCards.some(
-      item => classicCardKey(item.target) === card && item.status.outcome === 'ok',
+  const responding = new Set(
+    scan.report.senders.flatMap(sender =>
+      sender.receivingCards
+        .filter(item => item.status.outcome === 'ok')
+        .map(item => classicCardKey(item.target)),
     ),
   );
-  if (!responding) throw new RangeError('Выберите карту, ответившую при проверке связи.');
+  if (!responding.has(card)) throw new RangeError('Выберите карту, ответившую при проверке связи.');
+  if (pattern !== 'identify' && pattern !== 'rgb' && pattern !== 'lines')
+    throw new RangeError('Неизвестный тест кабинета.');
+  if (groupScreen !== undefined && (!Number.isSafeInteger(groupScreen) || groupScreen < 0))
+    throw new RangeError('Неизвестный экран.');
   await controller.readStoredTopology();
   assertCurrent();
-  const { targets, layout } = screenLayout(controller);
+  const { targets, layout, screens } = screenLayout(controller);
   const target = targets.get(card);
   if (!target || layout !== scan.layout) {
     scans.delete(controller);
@@ -204,19 +217,25 @@ export async function testCabinet(
   try {
     signal.throwIfAborted();
     const options = { signal, durationMs };
-    switch (pattern) {
-      case 'identify':
-        await controller.identifyCabinet(target, { ...options, mode: TestModeEnum.White_Mode });
-        break;
-      case 'rgb':
-      case 'lines':
-        await controller.runCabinetTest([target], {
-          ...options,
-          modes: pattern === 'lines' ? lines : undefined,
-        });
-        break;
-      default:
-        throw new RangeError('Неизвестный тест кабинета.');
+    const modes = pattern === 'lines' ? lines : undefined;
+    if (groupScreen !== undefined) {
+      if (typeof controller.runCabinetGroupTest !== 'function')
+        throw new RangeError('Библиотека NovaStar не поддерживает общий тест экрана.');
+      // Resolve the scope from the verified layout, never from a client-supplied list or broadcast.
+      const screen = screens[groupScreen];
+      if (!screen?.some(item => classicCardKey(item) === card))
+        throw new RangeError('Выбранная карта не относится к этому экрану.');
+      const group = screen
+        .filter(item => responding.has(classicCardKey(item)))
+        .map(({ sender, port, receivingCard }) => ({ sender, port, receivingCard }));
+      await controller.runCabinetGroupTest(group, {
+        ...options,
+        modes: pattern === 'identify' ? [TestModeEnum.White_Mode] : modes,
+      });
+    } else if (pattern === 'identify') {
+      await controller.identifyCabinet(target, { ...options, mode: TestModeEnum.White_Mode });
+    } else {
+      await controller.runCabinetTest([target], { ...options, modes });
     }
     return { stopped: false };
   } catch (error) {

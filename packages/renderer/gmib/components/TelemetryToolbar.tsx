@@ -7,7 +7,6 @@ import Filter5 from '@mui/icons-material/Filter5';
 import Filter6 from '@mui/icons-material/Filter6';
 import Filter7 from '@mui/icons-material/Filter7';
 import StartIcon from '@mui/icons-material/Refresh';
-import { IconButton, Tooltip } from '@mui/material';
 import React, { useCallback, useState } from 'react';
 
 import PropertySelectorDialog from '../dialogs/PropertySelectorDialog';
@@ -37,6 +36,7 @@ type Props = {
   cancel?: () => void;
   loading?: boolean;
   isBusy?: boolean;
+  disabled?: boolean;
   selectors?: Set<number>;
   onSelectorChanged?: (selectors: Set<number>) => void;
   properties?: Record<string, number | string>;
@@ -48,6 +48,7 @@ const TelemetryToolbar: React.FC<Props> = ({
   loading = false,
   onSelectorChanged = noop,
   isBusy = 0,
+  disabled = false,
   properties,
   selectors = new Set(properties && getEnumValues(properties)),
 }) => {
@@ -61,11 +62,12 @@ const TelemetryToolbar: React.FC<Props> = ({
   return (
     <>
       {properties && (
-        <Tooltip title="Задать переменные">
-          <IconButton color="inherit" onClick={openSelectorHandler} size="large">
-            <FilterIcon />
-          </IconButton>
-        </Tooltip>
+        <BusyButton
+          title="Задать переменные"
+          icon={<FilterIcon />}
+          disabled={disabled}
+          onClick={openSelectorHandler}
+        />
       )}
       {loading || isBusy ? (
         <BusyButton
@@ -73,14 +75,15 @@ const TelemetryToolbar: React.FC<Props> = ({
           title="Отменить опрос"
           onClick={cancel}
           isBusy={Boolean(isBusy) || loading}
-          disabled={!loading}
+          disabled={disabled || !loading}
         />
       ) : (
-        <Tooltip title="Запустить опрос модулей" enterDelay={500}>
-          <IconButton onClick={start} color="inherit" size="large">
-            <StartIcon />
-          </IconButton>
-        </Tooltip>
+        <BusyButton
+          title="Запустить опрос модулей"
+          icon={<StartIcon />}
+          disabled={disabled}
+          onClick={start}
+        />
       )}
       {properties && (
         <PropertySelectorDialog
