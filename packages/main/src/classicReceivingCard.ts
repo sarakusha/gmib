@@ -38,6 +38,7 @@ import type {
   ClassicCardTarget,
 } from '/@common/classicReceivingCard';
 import type { ClassicTopologyState } from '/@common/classicTopology';
+import { invalidateScreenCheck } from './novastarScreenCheck';
 import type { TaurusLayout } from './taurusLayout';
 
 import {
@@ -386,6 +387,7 @@ export async function startClassicEthernetMeasurement(
   }
   // A disconnect during the last probe still precedes every reset command.
   assertCurrent();
+  invalidateScreenCheck(controller);
   let started = 0;
   for (const target of selected) {
     try {

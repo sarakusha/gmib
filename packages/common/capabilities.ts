@@ -19,6 +19,7 @@ export type FeatureName =
   | 'novastarSaveAppliedCards'
   | 'novastarCardBackup'
   | 'novastarEthernetDiagnostics'
+  | 'novastarScreenCheck'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
   | 'kioskMode'
@@ -46,7 +47,7 @@ export type FeatureName =
   | 'safeImageImport'
   | 'mediaFileDownload';
 
-const minimumVersions: Record<FeatureName, string> = {
+const minimumVersions: Record<FeatureName, string | null> = {
   charonMaster: '5.8.1',
   charonManual: '5.8.1',
   charonFirmware: '5.8.0',
@@ -68,6 +69,8 @@ const minimumVersions: Record<FeatureName, string> = {
   novastarCardBackup: '5.8.1',
   // Same endpoints and first release for Classic controllers and authenticated Taurus players.
   novastarEthernetDiagnostics: '5.8.1',
+  // Local preview only. No GMIB release supports remote cabinet tests yet.
+  novastarScreenCheck: null,
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',
   kioskMode: '5.8.4',
@@ -122,7 +125,9 @@ export const supportsFeature = (
   isRemoteSession: boolean,
 ): boolean => {
   if (!isRemoteSession) return true;
-  const comparison = compareVersions(version, minimumVersions[feature]);
+  const minimum = minimumVersions[feature];
+  if (minimum === null) return false;
+  const comparison = compareVersions(version, minimum);
   // A full configuration write and a kiosk-specific UI both require a known host version.
   if (comparison === undefined)
     return feature !== 'novastarMasterPriority' && feature !== 'kioskMode';

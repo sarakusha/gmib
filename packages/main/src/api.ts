@@ -198,6 +198,8 @@ export const startRuntimeApi = async (): Promise<void> => {
     screens.filter(scr => !scr.test?.startsWith('plugin:')).map(scr => updateTest(scr)),
   );
   if (!hasLicenseCapability('novastar')) return;
+  const { default: screenCheck } = await import('./novastarScreenCheckApi');
+  api.use('/novastar/screen-check', auth, screenCheck);
   const [{ default: proxyMiddleware }, { default: novastarApi }] = await Promise.all([
     import('./proxyMiddleware'),
     import(import.meta.env.VITE_ANNOUNCE_PROXY),

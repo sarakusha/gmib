@@ -59,6 +59,7 @@ import memoize from 'lodash/memoize';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
 import { CharonMaster } from './charonMaster';
+import { supportsScreenCheck } from './novastarScreenCheck';
 import NovastarLoader from './NovastarLoader';
 import TaurusTelemetryLoader from './TaurusTelemetryLoader';
 import ExternalBroadcastDetection from './externalBroadcastDetection';
@@ -526,6 +527,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         mappingEnabled: controller.mappingEnabled,
         configurationId: controller.configurationId,
         isSerial: controller.isSerial,
+        ...(supportsScreenCheck(controller, address) && { screenCheckAvailable: true }),
       };
     } catch (err) {
       debug(`error while getNovastar: ${err}`);
@@ -1792,6 +1794,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
             mappingEnabled: controller.mappingEnabled,
             configurationId: controller.configurationId,
             isSerial: controller.isSerial,
+            ...(supportsScreenCheck(controller, address) && { screenCheckAvailable: true }),
           }
         );
       }),

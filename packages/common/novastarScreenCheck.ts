@@ -1,0 +1,50 @@
+import type { ClassicConfigurationDevice } from './classicConfiguration';
+import type { ClassicEthernetCard } from './classicEthernet';
+import type { CabinetInfo } from './helpers';
+import type { ClassicCardTarget } from './classicReceivingCard';
+
+export type ScreenCheckPort = {
+  sender: number;
+  port: number;
+  expectedCards: number;
+  respondingCards: number;
+  suspectedBreak?: { after: number; firstMissing: number };
+  bitErrors: readonly { receivingCard: number; delta?: number }[];
+};
+
+export type ScreenCheckSummary = {
+  senders: number;
+  respondingSenders: number;
+  expectedCards: number;
+  respondingCards: number;
+  cardsWithNewErrors: number;
+  ports: readonly ScreenCheckPort[];
+};
+
+export type ScreenCheckCabinet = ClassicCardTarget & {
+  left: number;
+  top: number;
+  column: number;
+  row: number;
+  width: number;
+  height: number;
+};
+
+export type ScreenScanRequest = ClassicConfigurationDevice & { selectors: number[] };
+export type ScreenCheckReport = {
+  cards: ClassicEthernetCard[];
+  screens: CabinetInfo[][];
+  revision?: string;
+  scanId: string;
+  summary: ScreenCheckSummary;
+};
+
+export type ScreenCheckOperation = ClassicConfigurationDevice & { operationId: string };
+export type CabinetTestRequest = ScreenCheckOperation & {
+  scanId: string;
+  /** Only a key from the most recent scan is accepted. */
+  card: string;
+  pattern: 'identify' | 'rgb' | 'lines';
+};
+
+export type CabinetTestResult = { stopped: boolean };

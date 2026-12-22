@@ -64,6 +64,8 @@ export type Novastar = {
   cardProgress?: ClassicCardProgress | null;
   error?: string;
   isSerial?: boolean;
+  /** Local controller with an installed cabinet-test API. */
+  screenCheckAvailable?: boolean;
   taurus?: {
     address: string;
     port: number;
