@@ -1,0 +1,119 @@
+import { Box, Stack, Typography } from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import React from 'react';
+import type { CabinetInfo } from '/@common/helpers';
+
+import { portColor, portStripe } from './novastarPort';
+
+type GridCard = Pick<
+  CabinetInfo,
+  'sender' | 'port' | 'card' | 'row' | 'column' | 'left' | 'top' | 'working'
+>;
+
+export default function NovastarCardGrid<T extends GridCard>({
+  cards,
+  children,
+  onSelect,
+  isSelected,
+  disabled,
+}: {
+  cards: T[];
+  children: (card: T) => React.ReactNode;
+  onSelect?: (card: T) => void;
+  isSelected?: (card: T) => boolean;
+  disabled?: boolean;
+}) {
+  // Some devices omit grid coordinates. Keep every address visible in that case.
+  const multipleSenders = new Set(cards.map(c => c.sender)).size > 1;
+  const positioned =
+    cards.every(c => c.column >= 0 && c.row >= 0) &&
+    new Set(cards.map(c => `${c.column}:${c.row}`)).size === cards.length;
+  const columns = positioned ? Math.max(...cards.map(c => c.column)) + 1 : 0;
+  return (
+    <Box sx={{ overflowX: 'auto' }}>
+      <Box
+        sx={{
+          display: 'grid',
+          gap: 0.75,
+          gridTemplateColumns: positioned
+            ? `repeat(${columns}, minmax(152px, 1fr))`
+            : 'repeat(auto-fit, minmax(152px,1fr))',
+        }}
+      >
+        {cards.map(c => {
+          const selected = isSelected?.(c);
+          const offline = c.working === false;
+          const address = `${multipleSenders ? `К${c.sender + 1} · ` : ''}Порт ${c.port + 1} · Карта ${c.card + 1}`;
+          return (
+            <Box
+              key={`${c.sender}:${c.port}:${c.card}`}
+              component={onSelect ? 'button' : 'div'}
+              role={onSelect ? undefined : 'group'}
+              type={onSelect ? 'button' : undefined}
+              disabled={onSelect && disabled}
+              aria-pressed={selected}
+              onClick={onSelect && (() => onSelect(c))}
+              aria-label={address}
+              title={onSelect ? undefined : `X ${c.left}, Y ${c.top}`}
+              sx={{
+                ...(positioned && { gridColumn: c.column + 1, gridRow: c.row + 1 }),
+                bgcolor: theme =>
+                  offline
+                    ? theme.palette.action.hover
+                    : alpha(
+                        portColor(c.port, c.sender),
+                        theme.palette.mode === 'dark' ? 0.3 : 0.12,
+                      ),
+                ...(onSelect && {
+                  border: 0,
+                  textAlign: 'left',
+                  font: 'inherit',
+                  cursor: disabled ? 'default' : 'pointer',
+                  '&:enabled:hover': { bgcolor: 'action.selected' },
+                  '&:focus-visible': {
+                    outline: '2px solid',
+                    outlineColor: 'primary.main',
+                    outlineOffset: -2,
+                  },
+                  ...(selected && {
+                    boxShadow: theme => 'inset 0 0 0 2px ' + theme.palette.primary.main,
+                  }),
+                }),
+                ...portStripe(c.port, c.sender),
+                ...(offline && { borderColor: 'divider' }),
+                px: 1.5,
+                py: 1,
+                color: theme =>
+                  offline
+                    ? alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.62 : 0.56)
+                    : theme.palette.text.primary,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <Typography
+                variant="subtitle2"
+                title={onSelect ? `X ${c.left}, Y ${c.top}` : undefined}
+                sx={{ fontWeight: offline ? 400 : 600 }}
+              >
+                {address}
+              </Typography>
+              <Stack
+                direction="row"
+                useFlexGap
+                sx={{
+                  flexWrap: 'wrap',
+                  columnGap: 1,
+                  alignItems: 'center',
+                  typography: 'body2',
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                {children(c)}
+              </Stack>
+            </Box>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}

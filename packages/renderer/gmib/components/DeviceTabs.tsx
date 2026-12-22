@@ -83,7 +83,7 @@ const DeviceTabs: React.FC<Props> = ({ id }) => {
         >
           <Tab label="Свойства" disabled={isEmpty} value="props" />
           {hasTelemetry && !isEmpty && (
-            <Tab label="Телеметрия" disabled={isEmpty} value="telemetry" />
+            <Tab label="Диагностика" disabled={isEmpty} value="telemetry" />
           )}
           {(isMinihost3 || canFlashCharon) && <Tab label="Прошивка" value="firmware" />}
         </Tabs>

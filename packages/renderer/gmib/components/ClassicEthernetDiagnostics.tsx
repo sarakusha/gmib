@@ -35,38 +35,10 @@ import {
   type ClassicEthernetCard,
   type ClassicEthernetReport,
 } from '/@common/classicEthernet';
-import {
-  classicCardKey,
-  type ClassicCardProgress,
-  type ClassicCardTarget,
-} from '/@common/classicReceivingCard';
+import { classicCardKey, type ClassicCardProgress } from '/@common/classicReceivingCard';
 import type { ClassicConfigurationDevice } from '/@common/classicConfiguration';
 
-const addressLabel = (t: ClassicCardTarget) =>
-  `Контроллер ${t.sender + 1}, порт ${t.port + 1}, карта ${t.receivingCard + 1}`;
-
-const statusText = {
-  ok: 'На связи',
-  timeout: 'Нет ответа',
-  'negative-ack': 'Ошибка карты',
-  'invalid-response': 'Неверный ответ',
-};
-
-const count = ({ bitErrors }: ClassicEthernetCard) =>
-  bitErrors?.outcome === 'ok' ? bitErrors.value : undefined;
-
-function counterLabel(card: ClassicEthernetCard, previous?: number) {
-  const value = count(card);
-  if (value === undefined) {
-    if (card.status !== 'ok') return '—';
-    if (card.bitErrors?.outcome === 'timeout') return 'Нет ответа';
-    return 'Нет данных';
-  }
-  if (value === 65535) return '65 535 (предел)';
-  return previous !== undefined && value > previous
-    ? `${value} (+${value - previous})`
-    : String(value);
-}
+import { addressLabel, count, counterLabel, statusText } from './ethernetReadings';
 
 function errorMessage(error: unknown, resetting: boolean) {
   if (error && typeof error === 'object') {

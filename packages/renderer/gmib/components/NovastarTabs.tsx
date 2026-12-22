@@ -11,6 +11,7 @@ import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import ClassicConfigurationTab from './ClassicConfigurationTab';
 import NovastarDeviceTab from './NovastarDeviceTab';
+import NovastarScreenCheckTab from './NovastarScreenCheckTab';
 import NovastarTelemetryTab from './NovastarTelemetryTab';
 import TaurusConfigurationTab from './TaurusConfigurationTab';
 
@@ -46,6 +47,12 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
   const isClassicSupported =
     Boolean(connectionId) && supportsFeature('novastarConfiguration', version, isRemoteSession);
   const hasConfiguration = isTaurus || isClassicSupported;
+  const hasCheck =
+    !isTaurus &&
+    device?.connected &&
+    device.screenCheckAvailable &&
+    connectionId &&
+    supportsFeature('novastarScreenCheck', version, isRemoteSession);
   const value = requestedTab === 'configuration' && !hasConfiguration ? 'props' : requestedTab;
 
   useEffect(() => {
@@ -62,13 +69,21 @@ const NovastarTabs: React.FC<{ device: Novastar | undefined }> = ({ device }) =>
           variant="fullWidth"
         >
           <Tab label="Свойства" value="props" />
-          <Tab label="Телеметрия" value="telemetry" />
+          <Tab label="Диагностика" value="telemetry" />
           {hasConfiguration && <Tab label="Конфигурация" value="configuration" />}
         </Tabs>
       </Paper>
       <Container>
         <NovastarDeviceTab device={device} selected={value === 'props'} />
-        <NovastarTelemetryTab device={device} selected={value === 'telemetry'} />
+        {!hasCheck && <NovastarTelemetryTab device={device} selected={value === 'telemetry'} />}
+        {hasCheck && value === 'telemetry' && currentTab === 'devices' && (
+          <NovastarScreenCheckTab
+            key={JSON.stringify(['check', device.path, connectionId])}
+            path={device.path}
+            connectionId={connectionId}
+            busy={device.isBusy}
+          />
+        )}
         {isTaurus && !useSharedTaurus && (
           <TaurusConfigurationTab
             key={device?.path}

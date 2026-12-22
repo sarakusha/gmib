@@ -66,6 +66,7 @@ vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: mock.enqueu
 vi.mock('./TaurusConfigurationTab', () => ({
   default: ({ selected }: { selected: boolean }) => selected && <p>Taurus configuration</p>,
 }));
+vi.mock('./NovastarScreenCheckTab', () => ({ default: () => null }));
 vi.mock('./NovastarDeviceTab', () => ({ default: () => null }));
 vi.mock('./NovastarTelemetryTab', () => ({ default: () => null }));
 
