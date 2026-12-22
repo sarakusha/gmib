@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { connect, type Socket } from 'net';
 import type * as Net from 'net';
 import { Duplex } from 'node:stream';
-import { Packet, RESPONSE } from '@novastar/codec';
+import { Connection, IO, Packet, RESPONSE, Session } from '@novastar/codec';
+import { findUsbDevices, usb, watchUsbDevices } from '@novastar/usb';
 import AddressMapping from '@novastar/native/AddressMapping';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -19,6 +20,11 @@ vi.mock('@novastar/net', async importOriginal => ({
   findNetDevices: async () => [],
 }));
 vi.mock('../src/screen', () => ({ getScreens: async () => [] }));
+vi.mock('@novastar/usb', () => ({
+  findUsbDevices: vi.fn(() => []),
+  watchUsbDevices: vi.fn(),
+  usb: { open: vi.fn(), release: vi.fn(async () => {}) },
+}));
 vi.mock('../src/licenseState', () => ({ hasLicenseCapability: () => false }));
 vi.mock('../src/localConfig', () => ({ default: { get: () => 'local' } }));
 
@@ -28,15 +34,17 @@ const attach = () => master.createSerialConnection('COM4', 9001, 'localhost');
 
 // NiBUS keeps the bridge open even when the sender is off. Exercise the real
 // NovaStar encoder, response decoder and timeout with a sender that has no DVI.
-async function bridge(initialPower = false, host = 'localhost', path = 'COM4') {
+function mockSender(initialPower: boolean, path?: string) {
   let powered = initialPower;
   const requests: number[] = [];
+  const writes: number[] = [];
   const socket = new Duplex({
     read() {},
     write(chunk: Buffer, _, done) {
       if (chunk.toString() !== path) {
         const request = new Packet(chunk);
         requests.push(request.address);
+        if (request.io !== IO.Read) writes.push(request.address);
         if (powered && request.destination === 0) {
           const reply = new Packet(Packet.baseSize + request.length);
           reply.head = RESPONSE;
@@ -55,17 +63,23 @@ async function bridge(initialPower = false, host = 'localhost', path = 'COM4') {
       done();
     },
   });
-  vi.mocked(connect).mockReturnValueOnce(socket as Socket);
-  const ready = master.createSerialConnection(path, 9001, host);
-  socket.emit('connect');
-  await ready;
   return {
     socket,
     requests,
+    writes,
     power: (on: boolean) => {
       powered = on;
     },
   };
+}
+
+async function bridge(initialPower = false, host = 'localhost', path = 'COM4') {
+  const sender = mockSender(initialPower, path);
+  vi.mocked(connect).mockReturnValueOnce(sender.socket as Socket);
+  const ready = master.createSerialConnection(path, 9001, host);
+  sender.socket.emit('connect');
+  await ready;
+  return sender;
 }
 
 const add = vi.fn<(device: Novastar) => void>();
@@ -208,6 +222,36 @@ it('cancels the initial probe on shutdown', async () => {
   expect(port.socket.destroyed).toBe(true);
   expect(port.requests).toEqual([]);
   expect(add).not.toHaveBeenCalled();
+});
+
+it('discovers a native USB controller without NiBUS and keeps it local until detach', async () => {
+  const stop = vi.fn();
+  vi.mocked(watchUsbDevices).mockReturnValue(stop);
+  const device = { path: 'USB@0-1.2', busNumber: 0, deviceAddress: 3 };
+  vi.mocked(findUsbDevices).mockReturnValue([device]);
+  vi.mocked(master.reload).mockRestore();
+  const sender = mockSender(true);
+  const session = new Session(new Connection(sender.socket));
+  vi.mocked(usb.open).mockResolvedValue(session);
+  master.startNativeUsb();
+  await vi.advanceTimersByTimeAsync(5000);
+  await master.discoverSerial();
+  expect(usb.open).toHaveBeenCalledOnce();
+  expect(sender.requests).toContain(AddressMapping.Sender_SoftwareSpaceAddr);
+  expect(sender.writes).toEqual([]);
+  expect(add).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ path: '/' + device.path, isSerial: true, connected: true }),
+  );
+  expect(connect).not.toHaveBeenCalled();
+  await master.closeNetwork();
+  expect(session.isConnected).toBe(true);
+  vi.mocked(findUsbDevices).mockReturnValue([]);
+  vi.mocked(watchUsbDevices).mock.calls[0][0]();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(session.isConnected).toBe(false);
+  expect(remove).toHaveBeenCalledExactlyOnceWith('/' + device.path);
+  await master.close();
+  expect(stop).toHaveBeenCalledOnce();
 });
 
 it('reads the MCTRL300 model and screen topology again when power returns', async () => {

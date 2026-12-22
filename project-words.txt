@@ -64,6 +64,7 @@ machineid
 matroska
 maximizable
 mcdvi
+MCTRL
 mdns
 mediastream
 mediump

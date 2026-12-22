@@ -48,4 +48,6 @@ minimumReleaseAgeExclude:
   - "@sarakusha/material-ui-chip-input"
   - "@novastar/native"
   - "@novastar/screen"
+  - "@novastar/serial@3.2.0"
   - "@novastar/taurus"
+  - "@novastar/usb@0.1.0"

@@ -29,10 +29,12 @@ import { createHash, randomUUID } from 'crypto';
 import { connect, Socket as TcpSocket } from 'net';
 import dgram, { type Socket } from 'dgram';
 import { networkInterfaces } from 'os';
+import type { Duplex } from 'node:stream';
 import pathModule from 'node:path';
 import flatten from 'lodash/flatten';
 
 import { Connection, Request, series } from '@novastar/codec';
+import { findUsbDevices, usb, watchUsbDevices } from '@novastar/usb';
 import AddressMapping from '@novastar/native/AddressMapping';
 import { findNetDevices, MULTICAST_ADDRESS, net, REQ, UDP_PORT } from '@novastar/net';
 import {
@@ -179,9 +181,10 @@ class SafeScreenConfigurator extends ScreenConfigurator {
     return packet.data.length === 1 ? packet.data[0] : undefined;
   });
 
-  safeReload(): Promise<void> {
+  safeReload(keepSenderOrder = false): Promise<void> {
     this.#isBusy += 1;
-    return this.reload()
+    // The usual reload starts by broadcasting SetSortOrder to all senders.
+    return (keepSenderOrder ? this.readStoredTopology() : this.reload())
       .catch(err => debug(`error while reload ${(err as Error).message}`))
       .finally(() => {
         this.#isBusy -= 1;
@@ -198,8 +201,9 @@ class SafeScreenConfigurator extends ScreenConfigurator {
 }
 
 type SerialPort = {
-  socket: TcpSocket;
-  connection?: Connection<TcpSocket>;
+  socket: Duplex;
+  connection?: Connection<Duplex>;
+  nativeUsb?: boolean;
   timer?: NodeJS.Timeout;
   checking?: Promise<void>;
 };
@@ -242,6 +246,9 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
 
   // The USB bridge can stay connected while the sender has no power.
   private serialPorts = new Map<string, SerialPort>();
+
+  private stopUsbWatch?: () => void;
+  private usbTimer?: NodeJS.Timeout;
 
   private taurusControls = new Map<string, TaurusControl>();
 
@@ -556,7 +563,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     if (!controller) return;
     if (controller.configurationBusy) return;
     this.emit('change', address, { isBusy: true });
-    await controller.safeReload();
+    await controller.safeReload(this.serialPorts.get(address)?.nativeUsb);
     if (this.novastarControls.get(address) !== controller) return;
     const novastar = await this.getNovastar(address, first);
     if (this.novastarControls.get(address) !== controller) return;
@@ -1668,10 +1675,54 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   }
 
   async discoverSerial(localOnly = true): Promise<void> {
+    if (this.stopUsbWatch) await this.findNativeUsb(this.stopUsbWatch);
     const pending = [...this.serialPorts.keys()].filter(
       id => (!localOnly || id.startsWith('/')) && !this.novastarControls.has(id),
     );
     await Promise.all(pending.map(id => this.checkSerial(id)));
+  }
+
+  /** USB stays attached when another GMIB takes over LAN discovery. */
+  startNativeUsb(): void {
+    if (this.stopUsbWatch) return;
+    const refresh = () => {
+      void this.discoverSerial().catch(error => debug('Native USB discovery failed: %s', error));
+    };
+    this.stopUsbWatch = watchUsbDevices(() => {
+      clearTimeout(this.usbTimer);
+      // NiBUS reads USB string descriptors two seconds after hot-plug.
+      this.usbTimer = setTimeout(refresh, 2500).unref();
+    });
+    refresh();
+  }
+
+  private async findNativeUsb(watch: () => void): Promise<void> {
+    const devices = findUsbDevices();
+    const present = new Set(devices.map(({ path }) => '/' + path));
+    this.serialPorts.forEach((port, id) => {
+      if (port.nativeUsb && !present.has(id)) this.closeSerialPort(id, port);
+    });
+    await Promise.all(
+      devices.map(async ({ path }) => {
+        const id = '/' + path;
+        if (this.serialPorts.has(id)) return;
+        try {
+          const { connection } = await usb.open(path, {
+            readOnly: process.env.GMIB_NOVASTAR_USB === 'read-only',
+          });
+          if (this.stopUsbWatch !== watch) {
+            if (!this.stopUsbWatch) connection.close();
+            return;
+          }
+          if (!connection.isConnected || this.serialPorts.has(id)) return;
+          const port: SerialPort = { socket: connection.stream, connection, nativeUsb: true };
+          this.serialPorts.set(id, port);
+          connection.once('close', () => this.closeSerialPort(id, port));
+        } catch (error) {
+          debug('Cannot open %s: %s', path, error);
+        }
+      }),
+    );
   }
 
   private async discoverNetwork(): Promise<void> {
@@ -1714,9 +1765,13 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     return true;
   }
 
-  close(): Promise<boolean> {
+  async close(): Promise<boolean> {
+    clearTimeout(this.usbTimer);
+    this.stopUsbWatch?.();
+    this.stopUsbWatch = undefined;
     this.serialPorts.forEach((port, id) => this.closeSerialPort(id, port));
-    return this.closeNetwork();
+    const [closed] = await Promise.all([this.closeNetwork(), usb.release()]);
+    return closed;
   }
 
   /** Yield network discovery and legacy forwarded ports, keeping local USB bridges alive. */
@@ -1820,7 +1875,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     ];
   };
 
-  private async probeSerial(id: string, connection: Connection<TcpSocket>): Promise<void> {
+  private async probeSerial(id: string, connection: Connection<Duplex>): Promise<void> {
     const controller = new SafeScreenConfigurator(connection);
     controller.isSerial = true;
     // A reply without DVI input is valid. Only enumerate the screen once the sender responds.

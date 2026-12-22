@@ -51,14 +51,17 @@ importers:
         specifier: 3.0.0
         version: 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/screen':
-        specifier: 3.1.0
-        version: 3.1.0(debug@4.4.3)(iconv-lite@0.6.3)
+        specifier: 3.3.0
+        version: 3.3.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/serial':
-        specifier: 3.0.0
-        version: 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
+        specifier: 3.2.0
+        version: 3.2.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/taurus':
         specifier: 0.4.2
         version: 0.4.2(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/usb':
+        specifier: 0.1.0
+        version: 0.1.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@reduxjs/toolkit':
         specifier: ^2.13.0
         version: 2.13.0(react-redux@9.3.1(@types/react@19.3.0)(react@19.3.1)(redux@5.0.1))(react@19.3.1)
@@ -1411,18 +1414,21 @@ packages:
     peerDependencies:
       debug: ^4.3.3
 
-  '@novastar/screen@3.1.0':
-    resolution: {integrity: sha512-N6VsskQ3fwzS444LMs0xq4oVbKM7kqAhhP4mMmR5DntNH1cj0xO0HszasOfvNRXr3OvjCeFE4OSzwkHYS4ggfw==}
+  '@novastar/screen@3.3.0':
+    resolution: {integrity: sha512-AkeLvSzxFiDhx6ArOienuhXSgfXLAgY9GADmg1VvcDMF+0Vmy5JjAnvbHtF1GTVRDyFlTn9hLhSGVKLqP9odBg==}
     peerDependencies:
       debug: ^4.3.3
 
-  '@novastar/serial@3.0.0':
-    resolution: {integrity: sha512-93qN3LNqp76A+XFd9GBua8rpL+EjrLyxEESQuklog4gVPlL0q3QktRPRD4e9+KJCvVUIdsX24s6B4QeYjqCCyg==}
+  '@novastar/serial@3.2.0':
+    resolution: {integrity: sha512-ZPAxj2udjHR4sVI3Vaft2QiFRKDvgFHpFjt5zi7KePRLUx+FVvbObwulIIBSACpOx5kUP2rzqIeVfCA5lB4xxw==}
     peerDependencies:
       debug: ^4.3.3
 
   '@novastar/taurus@0.4.2':
     resolution: {integrity: sha512-DHllv4JOrnr58X00XN62dYMTIXV+hN6w3kyOc1+ZqjJFnGmHi68OA63QXGNNlS2kDYH0aaioqY1Q4AvQSjrpKA==}
+
+  '@novastar/usb@0.1.0':
+    resolution: {integrity: sha512-drhmhWEBTl/NF+gDwyU3lFzNJlj44e0V7cjAMYXJptniV/v4b90fHLzfCLyGc0nqSQrElUNLrZVs4OhJ/wjd5A==}
 
   '@oxc-project/types@0.155.0':
     resolution: {integrity: sha512-SeE8JPwW1xs1tHeNycjUtUBdhorRa8o4jlvjwk49R7/Z291i+4DQa7JJIgOm/TaYQZx+QrPQbVJ/9c8dMIZN8Q==}
@@ -7005,12 +7011,12 @@ snapshots:
       - buffer
       - iconv-lite
 
-  '@novastar/screen@3.1.0(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/screen@3.3.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
       '@novastar/codec': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/native': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/net': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
-      '@novastar/serial': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/serial': 3.2.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@sarakusha/lzma': 2.3.4
       '@zip.js/zip.js': 2.25.1
       adm-zip: 0.6.1
@@ -7025,9 +7031,10 @@ snapshots:
       - iconv-lite
       - supports-color
 
-  '@novastar/serial@3.0.0(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/serial@3.2.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
       '@novastar/codec': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/native': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@serialport/bindings-cpp': 13.0.1
       conf: 16.0.0
       debug: 4.4.3
@@ -7042,6 +7049,16 @@ snapshots:
     dependencies:
       '@novastar/codec': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
       typed-struct: 2.7.3(debug@4.4.3)(iconv-lite@0.6.3)
+    transitivePeerDependencies:
+      - buffer
+      - debug
+      - iconv-lite
+
+  '@novastar/usb@0.1.0(debug@4.4.3)(iconv-lite@0.6.3)':
+    dependencies:
+      '@novastar/codec': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/native': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
+      usb: 2.17.0
     transitivePeerDependencies:
       - buffer
       - debug

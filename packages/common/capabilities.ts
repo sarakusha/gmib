@@ -69,7 +69,7 @@ const minimumVersions: Record<FeatureName, string | null> = {
   novastarCardBackup: '5.8.1',
   // Same endpoints and first release for Classic controllers and authenticated Taurus players.
   novastarEthernetDiagnostics: '5.8.1',
-  // Local preview only. No GMIB release supports remote cabinet tests yet.
+  // Cabinet tests are local until a GMIB host release supports remote commands.
   novastarScreenCheck: null,
   gmibScheduler: '5.0.1',
   gmibSchedulerExpiry: '5.7.8',

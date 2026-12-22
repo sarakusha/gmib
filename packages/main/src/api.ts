@@ -206,6 +206,7 @@ export const startRuntimeApi = async (): Promise<void> => {
   ]);
   api.use(proxyMiddleware);
   api.use(import.meta.env.VITE_ANNOUNCE_PATH, novastarApi);
+  master.startNativeUsb();
 };
 
 api.get('/media', (req, res, next) => {

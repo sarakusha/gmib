@@ -188,7 +188,7 @@ describe('GMIB scheduler expiry compatibility', () => {
   });
 });
 
-describe('local NovaStar screen check preview', () => {
+describe('local NovaStar screen diagnostics', () => {
   it.each(['5.8.4', '5.8.5', '6.0.0', undefined])('disables remote tests for %s', version => {
     expect(supportsFeature('novastarScreenCheck', version, true)).toBe(false);
     expect(supportsFeature('novastarScreenCheck', version, false)).toBe(true);
