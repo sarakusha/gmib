@@ -15,12 +15,14 @@ export default function NovastarCardGrid<T extends GridCard>({
   children,
   onSelect,
   isSelected,
+  actionLabel,
   disabled,
 }: {
   cards: T[];
   children: (card: T) => React.ReactNode;
   onSelect?: (card: T) => void;
   isSelected?: (card: T) => boolean;
+  actionLabel?: (card: T) => string | undefined;
   disabled?: boolean;
 }) {
   // Some devices omit grid coordinates. Keep every address visible in that case.
@@ -42,6 +44,7 @@ export default function NovastarCardGrid<T extends GridCard>({
       >
         {cards.map(c => {
           const selected = isSelected?.(c);
+          const action = actionLabel?.(c);
           const offline = c.working === false;
           const stripe = portStripe(c.port, c.sender);
           const intensity = offline ? 0.4 : 1;
@@ -56,7 +59,8 @@ export default function NovastarCardGrid<T extends GridCard>({
               aria-pressed={selected}
               onClick={onSelect && (() => onSelect(c))}
               aria-label={address}
-              title={onSelect ? undefined : `X ${c.left}, Y ${c.top}`}
+              aria-description={action}
+              title={onSelect ? action : `X ${c.left}, Y ${c.top}`}
               sx={{
                 ...(positioned && { gridColumn: c.column + 1, gridRow: c.row + 1 }),
                 bgcolor: theme =>
@@ -98,7 +102,7 @@ export default function NovastarCardGrid<T extends GridCard>({
             >
               <Typography
                 variant="subtitle2"
-                title={onSelect ? `X ${c.left}, Y ${c.top}` : undefined}
+                title={onSelect && !action ? `X ${c.left}, Y ${c.top}` : undefined}
                 sx={{ fontWeight: offline ? 400 : 600 }}
               >
                 {address}

@@ -18,6 +18,7 @@ type Props = {
     disabled: boolean;
     onSelect: (card: CabinetInfo) => void;
     isSelected: (card: CabinetInfo) => boolean;
+    actionLabel?: (card: CabinetInfo) => string | undefined;
     details: (card: CabinetInfo) => React.ReactNode;
     help: React.ReactNode;
     summary: React.ReactNode;
@@ -114,6 +115,7 @@ export default function NovastarCardTelemetry({
                 cards={items}
                 onSelect={diagnostics?.onSelect}
                 isSelected={diagnostics?.isSelected}
+                actionLabel={diagnostics?.actionLabel}
                 disabled={diagnostics?.disabled}
               >
                 {card => {

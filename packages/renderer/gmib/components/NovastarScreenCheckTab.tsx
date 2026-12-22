@@ -2,17 +2,19 @@ import ColorLensIcon from '@mui/icons-material/ColorLens';
 import HighlightIcon from '@mui/icons-material/Highlight';
 import SettingsEthernetIcon from '@mui/icons-material/SettingsEthernet';
 import StopIcon from '@mui/icons-material/Stop';
+import TouchAppIcon from '@mui/icons-material/TouchApp';
+import TouchAppOutlinedIcon from '@mui/icons-material/TouchAppOutlined';
 import ViewWeekIcon from '@mui/icons-material/ViewWeek';
 import {
   Alert,
+  Box,
   Button,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
   DialogTitle,
-  IconButton,
-  LinearProgress,
   Stack,
   Tooltip,
   Typography,
@@ -32,10 +34,19 @@ import {
   useTestCabinetMutation,
 } from '../api/novastarScreenCheck';
 import { useToolbar } from '../providers/ToolbarProvider';
+import BusyButton from './BusyButton';
 import { addressLabel, count, counterLabel, statusText } from './ethernetReadings';
 import NovastarCardTelemetry from './NovastarCardTelemetry';
 import ReceivingCardSelection, { receivingCardSelectionKey } from './ReceivingCardSelection';
 import TelemetryToolbar from './TelemetryToolbar';
+
+type Pattern = CabinetTestRequest['pattern'];
+
+const testActions = [
+  { pattern: 'identify', label: 'Подсветить', Icon: HighlightIcon },
+  { pattern: 'rgb', label: 'Тест RGB', Icon: ColorLensIcon },
+  { pattern: 'lines', label: 'Линии', Icon: ViewWeekIcon },
+] as const;
 
 const patterns = {
   identify: 'Подсветка белым',
@@ -59,33 +70,6 @@ function errorText(error: unknown, fallback: string) {
   return fallback;
 }
 
-function Action({
-  label,
-  onClick,
-  disabled,
-  children,
-}: React.PropsWithChildren<{
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-}>) {
-  return (
-    <Tooltip title={label} enterDelay={500}>
-      <span>
-        <IconButton
-          size="large"
-          color="inherit"
-          aria-label={label}
-          disabled={disabled}
-          onClick={onClick}
-        >
-          {children}
-        </IconButton>
-      </span>
-    </Tooltip>
-  );
-}
-
 export default function NovastarScreenCheckTab({
   path,
   connectionId,
@@ -102,11 +86,18 @@ export default function NovastarScreenCheckTab({
   const [report, setReport] = useState<ScreenCheckReport>();
   const [selected, setSelected] = useState('');
   const [resetSelection, setResetSelection] = useState<Set<string>>();
+  const [pinned, setPinned] = useState<Pattern>();
   const [running, setRunning] = useState<CabinetTestRequest>();
-  const [stopping, setStopping] = useState(false);
+  const [stopping, setStopping] = useState<'switch' | 'stop'>();
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const active = useRef<ReturnType<typeof test> | undefined>(undefined);
+  type ActiveTest = {
+    request: CabinetTestRequest;
+    task: ReturnType<typeof test>;
+    stopping: boolean;
+    next?: CabinetTestRequest;
+  };
+  const active = useRef<ActiveTest | undefined>(undefined);
   const reading = useRef<ReturnType<typeof scan> | undefined>(undefined);
   const mounted = useRef(false);
 
@@ -116,11 +107,14 @@ export default function NovastarScreenCheckTab({
       mounted.current = false;
       reading.current?.abort();
       // Closing this view aborts the HTTP request. The main process still awaits restoration.
-      active.current?.abort();
+      active.current?.task.abort();
+      active.current = undefined;
     };
   }, []);
 
   const blocked = busy || scanning || resetting || Boolean(running);
+  // Our own test holds the controller lock. A new pattern or cabinet can replace it.
+  const testBlocked = scanning || resetting || (busy && !running);
   const cards = useMemo(
     () => new Map(report?.cards.map(c => [classicCardKey(c.target), c])),
     [report],
@@ -177,101 +171,165 @@ export default function NovastarScreenCheckTab({
     }
   };
 
+  const cancel = useCallback(
+    async (next?: CabinetTestRequest) => {
+      const current = active.current;
+      if (!current) return;
+      // Repeated clicks replace the destination. An explicit Stop also clears any pending test.
+      current.next = next;
+      setStopping(next ? 'switch' : 'stop');
+      if (current.stopping) return;
+      current.stopping = true;
+      try {
+        await stop({ path, connectionId, operationId: current.request.operationId }).unwrap();
+      } catch {
+        if (active.current === current) {
+          current.stopping = false;
+          setStopping(undefined);
+          setError('Не удалось отправить команду остановки. Дождитесь окончания теста.');
+        }
+      }
+    },
+    [path, connectionId, stop],
+  );
+
   const run = useCallback(
-    async (pattern: CabinetTestRequest['pattern']) => {
-      if (!report || card?.status !== 'ok' || blocked || active.current || reading.current) return;
-      const request = {
+    async (key: string, pattern: Pattern) => {
+      if (!report || testBlocked || reading.current) return;
+      if (cards.get(key)?.status !== 'ok') {
+        if (pinned) await cancel();
+        return;
+      }
+      let request: CabinetTestRequest | undefined = {
         path,
         connectionId,
         pattern,
-        card: selected,
+        card: key,
         scanId: report.scanId,
         operationId: crypto.randomUUID(),
       };
-      setError('');
-      setMessage('');
-      setRunning(request);
-      const task = test(request);
-      active.current = task;
+      if (active.current) {
+        const current = active.current.request;
+        const same = current.card === key && (pinned || current.pattern === pattern);
+        await cancel(same ? undefined : request);
+        return;
+      }
       try {
-        const { stopped } = await task.unwrap();
+        do {
+          setError('');
+          setMessage('');
+          setStopping(undefined);
+          setRunning(request);
+          const current: ActiveTest = { request, task: test(request), stopping: false };
+          active.current = current;
+          // Stop only acknowledges cancellation. The test response confirms restoration and unlock.
+          const { stopped } = await current.task.unwrap();
+          if (active.current !== current) return;
+          request = current.next;
+          if (!request)
+            setMessage(
+              stopped
+                ? 'Тест остановлен. Исходный режим восстановлен.'
+                : 'Тест завершён. Исходный режим восстановлен.',
+            );
+        } while (request);
         setError('');
-        setMessage(
-          stopped
-            ? 'Тест остановлен. Исходный режим восстановлен.'
-            : 'Тест завершён. Исходный режим восстановлен.',
-        );
       } catch (reason) {
+        if (!mounted.current) return;
         setError(
           errorText(reason, 'Нет ответа от GMIB. Проверьте, вернулась ли карта в исходный режим.'),
         );
+        setPinned(undefined);
         setReport(undefined);
       } finally {
         active.current = undefined;
-        setRunning(undefined);
-        setStopping(false);
+        if (mounted.current) {
+          setRunning(undefined);
+          setStopping(undefined);
+        }
       }
     },
-    [path, connectionId, report, card, blocked, selected, test],
+    [path, connectionId, report, cards, testBlocked, pinned, cancel, test],
   );
 
-  const cancel = useCallback(async () => {
-    if (!running || stopping) return;
-    setStopping(true);
-    const task = active.current;
-    try {
-      await stop({ path, connectionId, operationId: running.operationId }).unwrap();
-    } catch {
-      if (active.current === task) {
-        setStopping(false);
-        setError('Не удалось отправить команду остановки. Дождитесь окончания теста.');
-      }
-    }
-  }, [path, connectionId, running, stopping, stop]);
-
   useEffect(() => {
-    const disabled = blocked || card?.status !== 'ok';
+    const disabled = testBlocked || (!pinned && card?.status !== 'ok');
+    const choose = (pattern: Pattern) => {
+      if (!pinned) void run(selected, pattern);
+      else if (pinned !== pattern) {
+        void cancel();
+        setPinned(pattern);
+        setMessage('');
+      }
+    };
     setToolbar(
-      running ? (
-        <Action label="Остановить" disabled={stopping} onClick={() => void cancel()}>
-          <StopIcon />
-        </Action>
-      ) : (
-        <>
-          <TelemetryToolbar
-            properties={NovastarSelector}
-            selectors={selectors}
-            onSelectorChanged={setSelectors}
-            isBusy={busy || resetting}
-            loading={scanning}
-            start={() => void check()}
-            cancel={() => {
-              reading.current?.abort();
-              reading.current = undefined;
-              setReport(undefined);
+      <>
+        {!running && (
+          <>
+            <TelemetryToolbar
+              properties={NovastarSelector}
+              selectors={selectors}
+              onSelectorChanged={setSelectors}
+              isBusy={busy || resetting}
+              loading={scanning}
+              start={() => void check()}
+              cancel={() => {
+                reading.current?.abort();
+                reading.current = undefined;
+                setReport(undefined);
+              }}
+            />
+            <BusyButton
+              title="Новый замер Ethernet"
+              icon={<SettingsEthernetIcon />}
+              disabled={blocked || !eligible.length}
+              onClick={() => {
+                const chosen = eligible.find(t => classicCardKey(t) === selected);
+                setResetSelection(new Set(chosen ? [receivingCardSelectionKey(chosen)] : []));
+              }}
+            />
+          </>
+        )}
+        <Stack
+          direction="row"
+          role="group"
+          aria-label="Тесты кабинетов"
+          sx={{ ml: 0.5, pl: 0.5, borderLeft: 1, borderColor: 'divider' }}
+        >
+          <BusyButton
+            title="Тест по клику на кабинет"
+            icon={pinned ? <TouchAppIcon /> : <TouchAppOutlinedIcon />}
+            pressed={Boolean(pinned)}
+            disabled={!pinned && (blocked || !report?.summary.respondingCards)}
+            onClick={() => {
+              if (pinned) void cancel();
+              setPinned(pinned ? undefined : 'identify');
+              setMessage('');
             }}
           />
-          <Action
-            label="Новый замер Ethernet"
-            disabled={blocked || !eligible.length}
-            onClick={() => {
-              const chosen = eligible.find(t => classicCardKey(t) === selected);
-              setResetSelection(new Set(chosen ? [receivingCardSelectionKey(chosen)] : []));
-            }}
-          >
-            <SettingsEthernetIcon />
-          </Action>
-          <Action label="Подсветить" disabled={disabled} onClick={() => void run('identify')}>
-            <HighlightIcon />
-          </Action>
-          <Action label="Тест RGB" disabled={disabled} onClick={() => void run('rgb')}>
-            <ColorLensIcon />
-          </Action>
-          <Action label="Линии" disabled={disabled} onClick={() => void run('lines')}>
-            <ViewWeekIcon />
-          </Action>
-        </>
-      ),
+          {testActions.map(({ pattern, label, Icon }) =>
+            !pinned && running?.pattern === pattern ? (
+              <BusyButton
+                key={pattern}
+                title="Остановить"
+                isBusy
+                disabled={stopping === 'stop'}
+                icon={<StopIcon />}
+                onClick={() => void cancel()}
+              />
+            ) : (
+              <BusyButton
+                key={pattern}
+                title={label}
+                icon={<Icon />}
+                pressed={pinned && pinned === pattern}
+                disabled={disabled}
+                onClick={() => choose(pattern)}
+              />
+            ),
+          )}
+        </Stack>
+      </>,
     );
     return () => setToolbar(null);
   }, [
@@ -280,6 +338,9 @@ export default function NovastarScreenCheckTab({
     resetting,
     scanning,
     card,
+    testBlocked,
+    pinned,
+    report,
     check,
     selectors,
     eligible,
@@ -292,6 +353,7 @@ export default function NovastarScreenCheckTab({
   ]);
 
   const summary = report?.summary;
+  const testing = pinned && running;
   return (
     <>
       <NovastarCardTelemetry
@@ -301,12 +363,20 @@ export default function NovastarScreenCheckTab({
         selectors={selectors}
         screens={report?.screens.map((items, index) => [String(index), items]) ?? []}
         diagnostics={{
-          disabled: blocked,
+          disabled: testBlocked || Boolean(running && !pinned),
           onSelect: c => {
-            setSelected(keyOf(c));
+            const key = keyOf(c);
+            setSelected(key);
             setMessage('');
+            if (pinned) void run(key, pinned);
           },
           isSelected: c => keyOf(c) === selected,
+          actionLabel: c =>
+            testing?.card === keyOf(c)
+              ? stopping === 'stop'
+                ? 'Возвращаем исходный режим…'
+                : 'Остановить тест'
+              : undefined,
           summary: summary && (
             <Typography variant="body2">
               На связи {summary.respondingCards} из {summary.expectedCards}
@@ -326,12 +396,34 @@ export default function NovastarScreenCheckTab({
                 Выберите кабинет в сетке. Белая подсветка, RGB и линии временно меняют изображение
                 на этой карте. Каждый рисунок показывается 2 секунды.
               </p>
+              <p>
+                Чтобы остановить тест, нажмите на квадрат в панели инструментов. В режиме «Тест по
+                клику на кабинет» нажмите на карту для запуска и повторно для остановки. При
+                переходе GMIB сначала вернёт предыдущую карту в исходный режим.
+              </p>
             </>
           ),
           details: c => {
             const item = cards.get(keyOf(c));
             if (!item) return null;
             if (item.status !== 'ok') return statusText[item.status];
+            if (testing?.card === keyOf(c)) {
+              // Keep the indicator in the Ethernet icon's slot so the grid doesn't move on click.
+              return (
+                <Box
+                  component="span"
+                  sx={{ position: 'relative', display: 'inline-flex', color: 'primary.main' }}
+                >
+                  <StopIcon sx={{ fontSize: 18 }} />
+                  <CircularProgress
+                    aria-label={stopping ? 'Возвращаем исходный режим' : patterns[testing.pattern]}
+                    color="inherit"
+                    size={22}
+                    sx={{ position: 'absolute', top: -2, left: -2, pointerEvents: 'none' }}
+                  />
+                </Box>
+              );
+            }
             const delta = summary?.ports
               .find(p => p.port === c.port && p.sender === c.sender)
               ?.bitErrors.find(b => b.receivingCard === c.card)?.delta;
@@ -356,14 +448,6 @@ export default function NovastarScreenCheckTab({
         }}
       />
       <Stack spacing={1} sx={{ px: 2, py: 1.5 }}>
-        {running && (
-          <>
-            <LinearProgress />
-            <Typography role="status" variant="body2">
-              {stopping ? 'Возвращаем исходный режим…' : patterns[running.pattern]}
-            </Typography>
-          </>
-        )}
         {error && <Alert severity="error">{error}</Alert>}
         {message && <Alert severity="success">{message}</Alert>}
         {summary && !scanning && (

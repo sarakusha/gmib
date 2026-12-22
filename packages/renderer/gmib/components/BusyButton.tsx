@@ -7,6 +7,7 @@ export type BusyButtonProps = {
   onClick?: React.MouseEventHandler<HTMLButtonElement>;
   icon: React.ReactNode;
   disabled?: boolean;
+  pressed?: boolean;
   className?: string;
 };
 
@@ -14,6 +15,7 @@ const BusyButton: React.FC<BusyButtonProps> = ({
   title = '',
   onClick,
   disabled,
+  pressed,
   isBusy,
   icon,
   className,
@@ -25,7 +27,19 @@ const BusyButton: React.FC<BusyButtonProps> = ({
         position: 'relative',
       }}
     >
-      <IconButton color="inherit" onClick={onClick} disabled={disabled ?? isBusy} size="large">
+      <IconButton
+        color="inherit"
+        size="large"
+        onClick={onClick}
+        disabled={disabled ?? isBusy}
+        aria-label={title || undefined}
+        aria-pressed={pressed}
+        sx={
+          pressed
+            ? { bgcolor: 'action.selected', boxShadow: 'inset 0 0 0 2px currentColor' }
+            : undefined
+        }
+      >
         {icon}
       </IconButton>
       {isBusy && (
