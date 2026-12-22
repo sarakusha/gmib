@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { Novastar } from '/@common/novastar';
+import type { CabinetTestRequest } from '/@common/novastarScreenCheck';
 import ToolbarProvider, { useToolbar } from '../providers/ToolbarProvider';
 import NovastarTabs from './NovastarTabs';
 
@@ -11,7 +12,7 @@ const mock = vi.hoisted(() => ({
   tab: 'devices',
   scan: vi.fn(),
   reset: vi.fn(),
-  test: vi.fn(),
+  test: vi.fn<(request: CabinetTestRequest) => unknown>(),
   stop: vi.fn(),
 }));
 vi.mock('../api/classicConfiguration', () => ({
@@ -109,17 +110,18 @@ const button = (label: string) =>
     el => el.textContent === label || el.getAttribute('aria-label') === label,
   );
 const click = async (label: string) =>
-  act(async () => {
+  act(() => {
     const element = button(label);
     if (!element || element.disabled) throw new Error('Unavailable: ' + label);
     element.click();
+    return Promise.resolve();
   });
 beforeEach(() => {
   vi.resetAllMocks();
   mock.remote = false;
   mock.tab = 'devices';
-  mock.scan.mockReturnValue({ unwrap: async () => report });
-  mock.stop.mockReturnValue({ unwrap: async () => undefined });
+  mock.scan.mockReturnValue({ unwrap: () => Promise.resolve(report) });
+  mock.stop.mockReturnValue({ unwrap: () => Promise.resolve() });
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -164,6 +166,9 @@ it('shows port hints, selects by physical address and does not send patterns on 
   expect(container.textContent).toContain('между картами 1 и 2');
   const icon = container.querySelector('[role="img"][aria-label="Ошибки Ethernet — 5 (+3)"]');
   expect(icon?.previousElementSibling?.textContent).toBe('3,4 В');
+  const ethernetIcon = '[data-testid="SettingsEthernetIcon"]';
+  expect(icon?.querySelector(ethernetIcon)).toBeTruthy();
+  expect(button('Новый замер Ethernet')?.querySelector(ethernetIcon)).toBeTruthy();
   expect(container.textContent).not.toContain('Ошибки Ethernet —');
   expect(container.textContent).toContain('27 °C');
   expect(container.querySelector('[role="combobox"]')).toBeNull();
@@ -183,11 +188,17 @@ it('shows port hints, selects by physical address and does not send patterns on 
     cards[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   expect(mock.test).not.toHaveBeenCalled();
-  mock.test.mockReturnValue({ unwrap: async () => ({ stopped: false }) });
+  const pending = Promise.withResolvers<{ stopped: boolean }>();
+  mock.test.mockReturnValue({ unwrap: () => pending.promise });
   await click('Подсветить');
+  expect(container.textContent).toContain('Подсветка белым');
   expect(mock.test).toHaveBeenCalledWith(
     expect.objectContaining({ card: '0/0/0', scanId: 'scan', pattern: 'identify' }),
   );
+  await act(() => {
+    pending.resolve({ stopped: false });
+    return pending.promise;
+  });
   expect(container.textContent).toContain('Исходный режим восстановлен');
 });
 
@@ -204,8 +215,9 @@ it('waits for the original test result after Stop and surfaces failed restoratio
     operationId: mock.test.mock.calls[0][0].operationId,
   });
   expect(container.textContent).toContain('Возвращаем');
-  await act(async () => {
+  await act(() => {
     pending.reject({ data: { message: 'Возврат не подтверждён' } });
+    return Promise.resolve();
   });
   expect(container.textContent).toContain('Возврат не подтверждён');
   expect(container.textContent).not.toContain('режим восстановлен');
@@ -223,14 +235,15 @@ it('aborts on tab exit and discards the old selection', async () => {
 });
 
 it('handles a missing endpoint without enabling tests', async () => {
-  mock.scan.mockReturnValue({ unwrap: () => Promise.reject({ status: 404 }) });
+  const missing = Object.assign(new Error('Not found'), { status: 404 });
+  mock.scan.mockReturnValue({ unwrap: () => Promise.reject(missing) });
   await open();
   expect(container.textContent).toContain('недоступна');
   expect(button('Подсветить')?.disabled).toBe(true);
 });
 
 it('confirms a new Ethernet measurement for the selected address before refreshing', async () => {
-  mock.reset.mockReturnValue({ unwrap: async () => ({ started: 1 }) });
+  mock.reset.mockReturnValue({ unwrap: () => Promise.resolve({ started: 1 }) });
   await open();
   await click('Новый замер Ethernet');
   expect(mock.reset).not.toHaveBeenCalled();

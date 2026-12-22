@@ -1,6 +1,5 @@
 import ColorLensIcon from '@mui/icons-material/ColorLens';
 import HighlightIcon from '@mui/icons-material/Highlight';
-import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import SettingsEthernetIcon from '@mui/icons-material/SettingsEthernet';
 import StopIcon from '@mui/icons-material/Stop';
 import ViewWeekIcon from '@mui/icons-material/ViewWeek';
@@ -39,7 +38,7 @@ import ReceivingCardSelection, { receivingCardSelectionKey } from './ReceivingCa
 import TelemetryToolbar from './TelemetryToolbar';
 
 const patterns = {
-  identify: 'Подсветка красным',
+  identify: 'Подсветка белым',
   rgb: 'Красный → зелёный → синий',
   lines: 'Горизонтали → вертикали → диагонали',
 };
@@ -260,7 +259,7 @@ export default function NovastarScreenCheckTab({
               setResetSelection(new Set(chosen ? [receivingCardSelectionKey(chosen)] : []));
             }}
           >
-            <RestartAltIcon />
+            <SettingsEthernetIcon />
           </Action>
           <Action label="Подсветить" disabled={disabled} onClick={() => void run('identify')}>
             <HighlightIcon />
@@ -324,8 +323,8 @@ export default function NovastarScreenCheckTab({
                 выбранных карт.
               </p>
               <p>
-                Выберите кабинет в сетке. Подсветка, RGB и линии временно меняют изображение на этой
-                карте. Каждый рисунок показывается 2 секунды.
+                Выберите кабинет в сетке. Белая подсветка, RGB и линии временно меняют изображение
+                на этой карте. Каждый рисунок показывается 2 секунды.
               </p>
             </>
           ),

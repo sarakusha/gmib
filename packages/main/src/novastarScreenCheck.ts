@@ -33,7 +33,10 @@ interface CheckController extends Pick<
       previous?: ScreenDiagnosticsReport;
     },
   ): Promise<ScreenDiagnosticsReport & { summary?: ScreenCheckSummary }>;
-  identifyCabinet(target: ClassicCardTarget, options: TestOptions): Promise<void>;
+  identifyCabinet(
+    target: ClassicCardTarget,
+    options: TestOptions & { mode: TestModeEnum.White_Mode },
+  ): Promise<void>;
   runCabinetTest(
     targets: ClassicCardTarget[],
     options: TestOptions & {
@@ -203,7 +206,7 @@ export async function testCabinet(
     const options = { signal, durationMs };
     switch (pattern) {
       case 'identify':
-        await controller.identifyCabinet(target, options);
+        await controller.identifyCabinet(target, { ...options, mode: TestModeEnum.White_Mode });
         break;
       case 'rgb':
       case 'lines':

@@ -1,4 +1,5 @@
 import { EventEmitter, once } from 'node:events';
+import { TestModeEnum } from '@novastar/native/TestMode';
 import type { Request, Response as ExpressResponse } from 'express';
 import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 
@@ -147,12 +148,12 @@ it('only starts explicit tests on a responding card from this scan', async () =>
   expect((await post('test', { ...test, scanId, pattern: 'identify' })).status).toBe(200);
   expect(controller.identifyCabinet).toHaveBeenCalledWith(
     target,
-    expect.objectContaining({ durationMs: 2000 }),
+    expect.objectContaining({ mode: TestModeEnum.White_Mode, durationMs: 2000 }),
   );
   expect((await post('test', { ...test, scanId })).status).toBe(200);
   expect(controller.runCabinetTest).toHaveBeenCalledWith(
     [target],
-    expect.objectContaining({ modes: undefined }),
+    expect.objectContaining({ modes: undefined, durationMs: 2000 }),
   );
 });
 
