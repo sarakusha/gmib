@@ -2,8 +2,11 @@ import { nanoid } from 'nanoid';
 import type { Schema } from 'electron-store';
 
 import type { LocalConfig } from '/@common/helpers';
+import type { StoredHealth } from './healthStorage';
 
-export const localConfigSchema: Schema<LocalConfig> = {
+export type StoredLocalConfig = Omit<LocalConfig, 'health'> & { health: StoredHealth };
+
+export const localConfigSchema: Schema<StoredLocalConfig> = {
   charonAddresses: { type: 'array', items: { type: 'string' }, uniqueItems: true },
   hosts: {
     type: 'array',
@@ -38,6 +41,12 @@ export const localConfigSchema: Schema<LocalConfig> = {
             aggregations: {
               type: 'array',
               items: { type: 'integer' },
+              maxItems: 3,
+              minItems: 3,
+            },
+            preciseAggregations: {
+              type: 'array',
+              items: { type: 'number' },
               maxItems: 3,
               minItems: 3,
             },

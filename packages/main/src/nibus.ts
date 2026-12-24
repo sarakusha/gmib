@@ -11,6 +11,7 @@ import tcpPortUsed from 'tcp-port-used';
 import config from './config';
 import bonjour from './bonjour';
 import getAllDisplays from './getAllDisplays';
+import { decodeStoredHealth } from './healthStorage';
 import { getBrightnessHistoryOn } from './history';
 import localConfig from './localConfig';
 import master from './MasterBrowser';
@@ -190,7 +191,9 @@ let lastHealth: number | undefined;
 localConfig.onDidChange('health', health => {
   if (health && health.timestamp !== lastHealth) {
     lastHealth = health.timestamp;
-    void service.server.broadcast('health', health).catch(handleNibusMessageError);
+    void service.server
+      .broadcast('health', decodeStoredHealth(health))
+      .catch(handleNibusMessageError);
   }
 });
 
