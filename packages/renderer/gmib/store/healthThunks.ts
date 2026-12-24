@@ -226,7 +226,7 @@ const checkTemperature =
         }
         return;
       }
-      const sorted = temperatures.sort();
+      const sorted = temperatures.sort((a, b) => a - b);
       const maximum = sorted[sorted.length - 1];
       const average = calcAverage(sorted);
       const median = calcMedian(sorted);
