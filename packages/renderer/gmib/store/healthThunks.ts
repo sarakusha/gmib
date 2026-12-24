@@ -6,10 +6,10 @@ import flatten from 'lodash/flatten';
 import groupBy from 'lodash/groupBy';
 import intersection from 'lodash/intersection';
 
-import type { Aggregations, Modules } from '/@common/helpers';
+import type { Aggregations, Health, Modules, ScreenHealth } from '/@common/helpers';
 import { Minihost3Selector, minmax, MINUTE, notEmpty } from '/@common/helpers';
 import { isRemoteSession } from '/@common/remote';
-import { reAddress } from '/@common/config';
+import { type OverheatProtection, reAddress } from '/@common/config';
 
 import screenApi, { selectScreen, selectScreens } from '../api/screens';
 
@@ -26,7 +26,7 @@ import {
   selectOverheatProtection,
 } from './selectors';
 
-import type { AppThunk, RootState } from '.';
+import type { AppDispatch, AppThunk, RootState } from '.';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:health`);
 
@@ -69,42 +69,30 @@ const calcMedian = (sorted: number[]): number => {
   return Math.round((sorted[half - 1] + sorted[half]) / 2);
 };
 
-const updateMaxBrightness =
-  (id: number, aggregations: Aggregations, desiredBrightness: number): AppThunk =>
-  async (dispatch, getState) => {
-    const health = (await window.config.get('health')) ?? {};
-    if (!health.screens) {
-      health.screens = {};
-    }
-    const state = getState();
-    const overheatProtection = selectOverheatProtection(state);
-    if (!overheatProtection) return;
-    const {
-      aggregations: prevAggregations = aggregations,
-      maxBrightness: prevBrightness = desiredBrightness,
-    } =
-      !health.timestamp || Date.now() - health.timestamp >= overheatProtection.interval * 2 * MINUTE
-        ? {}
-        : (health.screens[id] ?? {});
-    let brightness = Math.min(prevBrightness, desiredBrightness);
-    const max = aggregations[overheatProtection.aggregation];
-    const prevMax = prevAggregations[overheatProtection.aggregation];
-    if (
-      max >= overheatProtection.upperBound ||
-      (max >= overheatProtection.bottomBound && prevMax < max)
-    ) {
-      brightness -= overheatProtection.step;
-    }
-    health.screens[id] = {
-      aggregations,
-      maxBrightness: max < overheatProtection.bottomBound ? undefined : Math.max(brightness, 0),
-    };
-    void window.config.set('health', health);
-  };
+const calculateScreenHealth = (
+  previous: ScreenHealth | undefined,
+  aggregations: Aggregations,
+  desiredBrightness: number,
+  { aggregation, bottomBound, upperBound, step }: OverheatProtection,
+  retainedLimit: number | undefined,
+): ScreenHealth => {
+  const temperature = aggregations[aggregation];
+  if (temperature < bottomBound) {
+    return { aggregations, maxBrightness: retainedLimit };
+  }
+  const previousTemperature = previous?.aggregations?.[aggregation] ?? temperature;
+  let brightness = Math.min(
+    previous?.maxBrightness ?? retainedLimit ?? desiredBrightness,
+    desiredBrightness,
+  );
+  if (temperature >= upperBound || temperature > previousTemperature) brightness -= step;
+  return { aggregations, maxBrightness: Math.max(brightness, 0) };
+};
 
 type GroupedByScreens = {
   screens: number[];
   devices: DeviceId[];
+  missingDevice: boolean;
 };
 
 const groupDevicesByScreens = (state: RootState): GroupedByScreens[] => {
@@ -113,22 +101,16 @@ const groupDevicesByScreens = (state: RootState): GroupedByScreens[] => {
   // const screens = selectScreens(state);
   const allDevices = selectAllDevices(state);
   const series = screens
-    .filter(
-      ({ addresses }) =>
-        addresses !== undefined && addresses.filter(address => reAddress.test(address)).length > 0,
-    )
-    .map(({ id, addresses = [] }) => ({
-      screens: [id],
-      devices: flatten(
-        addresses
-          .filter(address => reAddress.test(address))
-          .map(address =>
-            filterDevicesByAddress(allDevices, new Address(address)).map(
-              ({ id: deviceId }) => deviceId,
-            ),
-          ),
-      ),
-    }))
+    .map(({ id, addresses = [] }) => {
+      const matches = addresses
+        .filter(address => reAddress.test(address))
+        .map(address => filterDevicesByAddress(allDevices, new Address(address)));
+      return {
+        screens: [id],
+        devices: flatten(matches).map(device => device.id),
+        missingDevice: matches.some(devices => !devices.length),
+      };
+    })
     .filter(({ devices }) => devices.length > 0);
   const groupedByScreens: GroupedByScreens[] = [];
   /*
@@ -146,6 +128,7 @@ const groupDevicesByScreens = (state: RootState): GroupedByScreens[] => {
     } else {
       container.screens.push(...item.screens);
       container.devices = [...new Set([...container.devices, ...item.devices])];
+      container.missingDevice ||= item.missingDevice;
       debug(
         `WARNING: screens ${container.screens
           .map(screenId => screensData && selectScreen(screensData, screenId))
@@ -171,6 +154,41 @@ const checkDevice = async ({ id }: DeviceState): Promise<number[]> => {
   return res.map((module: Modules[number]) => module.info?.t).filter(isNumber);
 };
 
+const readGroupTemperatures = async (
+  { screens, devices, missingDevice }: GroupedByScreens,
+  state: RootState,
+  dispatch: AppDispatch,
+) => {
+  const connected = devices
+    .map(id => selectDeviceById(state, id))
+    .filter(notEmpty)
+    .filter(device => device.connected);
+  const results = await Promise.all(
+    groupDevicesByConnection(connected).map(connection =>
+      pMap(connection, async device => {
+        dispatch(deviceBusy(device.id));
+        try {
+          return await checkDevice(device);
+        } catch (error) {
+          debug('temperature read failed for %s', device.id, error);
+          return [];
+        } finally {
+          dispatch(deviceReady(device.id));
+        }
+      }),
+    ),
+  );
+  const readings = results.flat();
+  return {
+    screens,
+    temperatures: readings.flat(),
+    incomplete:
+      missingDevice ||
+      connected.length !== devices.length ||
+      readings.some(values => !values.length),
+  };
+};
+
 const checkTemperature =
   (): AppThunk<Promise<void>> =>
   async (dispatch, getState): Promise<void> => {
@@ -191,67 +209,50 @@ const checkTemperature =
     }
     running = true;
 
-    debug('screens overheating check started...');
-    const groups = groupDevicesByScreens(state);
-    const all = await Promise.all(
-      groups.map(
-        async ({ screens, devices }): Promise<{ screens: number[]; temperatures: number[] }> => {
-          const results = await Promise.all(
-            groupDevicesByConnection(
-              devices
-                .map(deviceId => selectDeviceById(state, deviceId))
-                .filter(notEmpty)
-                .filter(({ connected }) => connected),
-            ).map(groupedByConnection =>
-              pMap(groupedByConnection, async device => {
-                dispatch(deviceBusy(device.id));
-                const temperatures = await checkDevice(device);
-                dispatch(deviceReady(device.id));
-                return temperatures;
-              }),
-            ),
-          );
-          return {
-            screens,
-            temperatures: flatten(flatten(results)),
-          };
-        },
-      ),
-    );
-    const health = await window.config.get('health');
-    all.forEach(({ screens, temperatures }) => {
-      if (temperatures.length === 0) {
-        if (health) {
-          screens.forEach(name => delete health.screens[name]);
-        }
-        return;
-      }
-      const sorted = temperatures.sort((a, b) => a - b);
-      const maximum = sorted[sorted.length - 1];
-      const average = calcAverage(sorted);
-      const median = calcMedian(sorted);
-      const { brightnessFactor = 1 } = (screensData && selectScreen(screensData, screens[0])) ?? {};
-      screens.forEach(id => {
-        dispatch(
-          updateMaxBrightness(
-            id,
+    try {
+      debug('screens overheating check started...');
+      const groups = groupDevicesByScreens(state);
+      const readings = await Promise.all(
+        groups.map(group => readGroupTemperatures(group, state, dispatch)),
+      );
+      if (!readings.some(group => group.temperatures.length)) return;
+
+      const health: Health = (await window.config.get('health')) ?? { screens: {} };
+      health.screens ??= {};
+      const now = Date.now();
+      const fresh =
+        health.timestamp && now - health.timestamp < 2 * overheatProtection.interval * MINUTE;
+      for (const { screens, temperatures, incomplete } of readings) {
+        if (!temperatures.length) continue;
+        const sorted = temperatures.sort((a, b) => a - b);
+        const maximum = sorted[sorted.length - 1];
+        const average = calcAverage(sorted);
+        const median = calcMedian(sorted);
+        const { brightnessFactor = 1 } =
+          (screensData && selectScreen(screensData, screens[0])) ?? {};
+        for (const id of screens) {
+          const previous = health.screens[id];
+          // A partial recovery cannot confirm cooling, even if the last full poll has expired.
+          health.screens[id] = calculateScreenHealth(
+            fresh ? previous : undefined,
             [maximum, average, median],
             minmax(100, desiredBrightness * brightnessFactor),
-          ),
-        );
-      });
-    });
-    const existingScreens = flatten(groups.map(({ screens }) => screens));
-    // const health = window.config.get('health');
-    Object.keys(health.screens).forEach(id => {
-      existingScreens.includes(Number(id)) || delete health.screens[id];
-    });
-    health.timestamp = Date.now();
-    await window.config.set('health', health);
-    void dispatch(updateBrightness());
-
-    running = false;
-    debug('screens overheating check completed');
+            overheatProtection,
+            incomplete ? previous?.maxBrightness : undefined,
+          );
+        }
+      }
+      const existingScreens = new Set(groups.flatMap(group => group.screens));
+      for (const id of Object.keys(health.screens)) {
+        if (!existingScreens.has(Number(id))) delete health.screens[id];
+      }
+      health.timestamp = now;
+      await window.config.set('health', health);
+      void dispatch(updateBrightness());
+      debug('screens overheating check completed');
+    } finally {
+      running = false;
+    }
   };
 
 const updateOverheatProtection = (): AppThunk => (dispatch, getState) => {
@@ -262,7 +263,7 @@ const updateOverheatProtection = (): AppThunk => (dispatch, getState) => {
   } else if (currentInterval !== interval) {
     clearInterval(monitorTimeout);
     monitorTimeout = window.setInterval(() => {
-      void dispatch(checkTemperature());
+      void dispatch(checkTemperature()).catch(error => debug('temperature check failed', error));
     }, interval * MINUTE);
     // dispatch(checkTemperature());
     const next = new Date();

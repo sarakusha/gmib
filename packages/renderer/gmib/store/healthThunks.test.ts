@@ -1,29 +1,86 @@
 import type { DeviceId } from '@nibus/core';
 import { configureStore } from '@reduxjs/toolkit';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { Health, Modules } from '/@common/helpers';
 import { MINUTE } from '/@common/helpers';
 
-import configSlice, { setProtectionProp } from './configSlice';
-import devicesSlice, { addDevice } from './devicesSlice';
+import configSlice, { setBrightness, setProtectionProp } from './configSlice';
+import { updateBrightness } from './configThunks';
+import devicesSlice, { addDevice, deviceBusy, removeDevice, setConnected } from './devicesSlice';
 import './healthThunks';
 import listenerMiddleware from './listenerMiddleware';
 
 vi.mock('/@common/remote', () => ({ isRemoteSession: false }));
-vi.mock('./configThunks', () => ({ updateBrightness: () => vi.fn() }));
-vi.mock('../api/screens', () => {
-  const screen = { id: 1, addresses: ['1.2.3'] };
-  return {
-    default: { endpoints: { getScreens: { select: () => () => ({ data: [screen] }) } } },
-    selectScreens: (screens: unknown[]) => screens,
-    selectScreen: () => screen,
+vi.mock('./configThunks', () => ({ updateBrightness: vi.fn(() => () => {}) }));
+const screen = vi.hoisted(() => ({ id: 1, addresses: [] as string[] }));
+vi.mock('../api/screens', () => ({
+  default: { endpoints: { getScreens: { select: () => () => ({ data: [screen] }) } } },
+  selectScreens: (screens: unknown[]) => screens,
+  selectScreen: () => screen,
+}));
+
+const samples = (...values: number[]): Modules => values.map((t, x) => ({ x, y: 0, info: { t } }));
+const first = '1.2.3' as DeviceId;
+const second = '1.2.4' as DeviceId;
+
+function createMonitor() {
+  const store = configureStore({
+    reducer: { config: configSlice.reducer, devices: devicesSlice.reducer },
+    middleware: getDefault => getDefault().prepend(listenerMiddleware.middleware),
+  });
+  const addMinihost = (id: DeviceId, path = 'COM1') => {
+    screen.addresses.push(id);
+    store.dispatch(
+      addDevice({
+        id,
+        path,
+        address: id,
+        mib: 'minihost3',
+        connected: true,
+        isEmptyAddress: false,
+        props: {},
+        isBusy: 0,
+      }),
+    );
   };
-});
+  screen.addresses = [];
+  addMinihost(first);
+  const read = vi.fn(async (_id: DeviceId) => samples(90));
+  vi.stubGlobal('nibus', { telemetry: (id: DeviceId) => ({ start: () => read(id) }) });
+  let health: Health = { screens: {} };
+  const get = vi.fn(async () => structuredClone(health));
+  const set = vi.fn(async (_key: string, value: Health) => {
+    health = structuredClone(value);
+  });
+  vi.stubGlobal('config', { get, set });
+  store.dispatch(setBrightness(80));
+  store.dispatch(setProtectionProp(['interval', 1]));
+  store.dispatch(setProtectionProp(['enabled', true]));
+  return {
+    store,
+    addMinihost,
+    read,
+    get,
+    set,
+    saved: () => health,
+    busy: (id: DeviceId) => store.getState().devices.entities[id]?.isBusy,
+    tick: () => vi.advanceTimersByTimeAsync(MINUTE),
+  };
+}
 
 describe('overheat protection', () => {
+  let monitor: ReturnType<typeof createMonitor>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    monitor = createMonitor();
+  });
+
   afterEach(() => {
+    monitor.store.dispatch(setProtectionProp(['enabled', false]));
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.clearAllMocks();
   });
 
   it.each([
@@ -33,36 +90,116 @@ describe('overheat protection', () => {
     { temperatures: [62.5, 90.5, 101.5, 5.5], maximum: 101.5, average: 65, median: 77 },
     { temperatures: [63.5], maximum: 63.5, average: 64, median: 63.5 },
   ])('aggregates $temperatures', async ({ temperatures, maximum, average, median }) => {
-    vi.useFakeTimers();
-    const set = vi.fn();
-    vi.stubGlobal('config', { get: async () => ({ screens: {} }), set });
-    const start = async () => temperatures.map(t => ({ info: { t } }));
-    vi.stubGlobal('nibus', { telemetry: () => ({ start }) });
-    const store = configureStore({
-      reducer: { config: configSlice.reducer, devices: devicesSlice.reducer },
-      middleware: getDefault => getDefault().prepend(listenerMiddleware.middleware),
-    });
-    store.dispatch(
-      addDevice({
-        id: 'minihost' as DeviceId,
-        address: '1.2.3',
-        mib: 'minihost3',
-        connected: true,
-        isEmptyAddress: false,
-        props: {},
-        isBusy: 0,
-      }),
-    );
-    store.dispatch(setProtectionProp(['interval', 1]));
-    store.dispatch(setProtectionProp(['enabled', true]));
-    await vi.advanceTimersByTimeAsync(MINUTE);
-    store.dispatch(setProtectionProp(['enabled', false]));
+    monitor.read.mockResolvedValueOnce(samples(...temperatures));
+    await monitor.tick();
+    expect(monitor.saved().screens[1].aggregations).toEqual([maximum, average, median]);
+  });
 
-    expect(set).toHaveBeenCalledWith(
-      'health',
-      expect.objectContaining({
-        screens: { 1: expect.objectContaining({ aggregations: [maximum, average, median] }) },
-      }),
-    );
+  it('recovers after a disconnect and releases only its own busy count', async () => {
+    const { store, read, tick, busy, set, saved } = monitor;
+    store.dispatch(deviceBusy(first));
+    read.mockRejectedValueOnce(new Error('disconnected'));
+    await tick();
+    expect(busy(first)).toBe(1);
+    expect(set).not.toHaveBeenCalled();
+    await tick();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(busy(first)).toBe(1);
+    expect(saved().screens[1].maxBrightness).toBe(75);
+  });
+
+  it('keeps the previous readings and timestamp while all devices are unavailable', async () => {
+    const { tick, read, saved, set } = monitor;
+    await tick();
+    const previous = structuredClone(saved());
+    read.mockRejectedValueOnce(new Error('offline'));
+    await tick();
+    read.mockResolvedValueOnce([{ x: 0, y: 0, error: 'unavailable' }]);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(saved()).toEqual(previous);
+    expect(previous.timestamp).toBeDefined();
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(updateBrightness).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains the limit when only part of the screen reconnects after a missed poll', async () => {
+    const { addMinihost, read, store, tick, saved } = monitor;
+    addMinihost(second);
+    await tick();
+    store.dispatch(setConnected([first, false]));
+    store.dispatch(setConnected([second, false]));
+    await tick();
+    store.dispatch(setConnected([second, true]));
+    read.mockResolvedValue(samples(40));
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(75);
+    store.dispatch(removeDevice(first));
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(75);
+  });
+
+  it('continues on the same connection without relaxing a limit on partial readings', async () => {
+    const { addMinihost, read, tick, saved, busy } = monitor;
+    addMinihost(second);
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(75);
+    read.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(samples(40));
+    await tick();
+    expect(read).toHaveBeenLastCalledWith(second);
+    expect(saved().screens[1]).toEqual({ aggregations: [40, 40, 40], maxBrightness: 75 });
+    expect(busy(first)).toBe(0);
+    expect(busy(second)).toBe(0);
+    read.mockRejectedValueOnce(new Error('offline'));
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(70);
+    read.mockResolvedValue(samples(40));
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBeUndefined();
+  });
+
+  it('waits for the other connection after a failure before allowing another poll', async () => {
+    const { addMinihost, read, tick, busy, set } = monitor;
+    addMinihost(second, 'COM2');
+    const slow = Promise.withResolvers<Modules>();
+    read.mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(() => slow.promise);
+    await tick();
+    expect(busy(first)).toBe(0);
+    expect(busy(second)).toBe(1);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(set).not.toHaveBeenCalled();
+    slow.resolve(samples(90));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(busy(second)).toBe(0);
+    expect(set).toHaveBeenCalledTimes(1);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['get', 'set'] as const)('resumes after a failed health %s', async operation => {
+    monitor[operation].mockRejectedValueOnce(new Error('storage unavailable'));
+    await monitor.tick();
+    expect(updateBrightness).not.toHaveBeenCalled();
+    await monitor.tick();
+    expect(monitor.read).toHaveBeenCalledTimes(2);
+    expect(monitor.saved().screens[1].maxBrightness).toBe(75);
+    expect(updateBrightness).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the single health write before updating brightness and polling again', async () => {
+    const { tick, set, read } = monitor;
+    const write = Promise.withResolvers<void>();
+    set.mockImplementationOnce(() => write.promise);
+    await tick();
+    await tick();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(updateBrightness).not.toHaveBeenCalled();
+    write.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updateBrightness).toHaveBeenCalledTimes(1);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
