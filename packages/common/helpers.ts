@@ -279,7 +279,7 @@ const readDimension = (property: MinihostDimension): number | undefined => {
 
 // Both Minihost 2.06b and 3 report max_modules_h and max_modules_v as unsigned bytes.
 const MAX_MODULE_COUNT = 0xff;
-const moduleLimit = (property: MinihostDimension, fallback: number): number => {
+export const moduleLimit = (property: MinihostDimension, fallback: number): number => {
   const limit = readDimension(property);
   return limit !== undefined && limit <= MAX_MODULE_COUNT ? limit : fallback;
 };

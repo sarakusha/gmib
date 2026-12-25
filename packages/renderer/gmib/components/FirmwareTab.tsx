@@ -11,6 +11,7 @@ import {
 } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import Address from '@nibus/core/Address';
+import type { DeviceId } from '@nibus/core';
 import type { SnackbarAction, SnackbarKey } from 'notistack';
 import { useSnackbar } from 'notistack';
 import type React from 'react';
@@ -19,7 +20,14 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useDevice, useSelector } from '../store';
 import { enqueueSnackbar as enqueueSnackbarAction } from '../store/flasherSlice';
 import { startAppListening } from '../store/listenerMiddleware';
-import { selectFlashing, selectProgress, selectProps } from '../store/selectors';
+import {
+  selectAutobrightness,
+  selectCurrentDeviceId,
+  selectFlashing,
+  selectOverheatProtection,
+  selectProgress,
+  selectProps,
+} from '../store/selectors';
 import { FlashKinds, KindMap } from '../flashKinds';
 import type { Kind } from '../flashKinds';
 
@@ -41,6 +49,21 @@ const KindFormFieldSet = styled(FormFieldSet)(({ theme }) => ({
     marginRight: theme.spacing(2),
   },
 }));
+
+const RetryModule: React.FC<{ id: DeviceId; retry: () => void }> = ({ id, retry }) => {
+  const device = useDevice(id);
+  const selected = useSelector(selectCurrentDeviceId) === id;
+  const flashing = useSelector(selectFlashing);
+  const protection = useSelector(selectOverheatProtection);
+  const auto = useSelector(selectAutobrightness);
+  const disabled =
+    !selected || !device?.connected || device.isBusy > 0 || flashing || protection?.enabled || auto;
+  return (
+    <Button title="Повторить" disabled={disabled} onClick={retry}>
+      <ReplayIcon />
+    </Button>
+  );
+};
 
 const FirmwareTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
   const { closeSnackbar, enqueueSnackbar } = useSnackbar();
@@ -72,12 +95,7 @@ const FirmwareTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
       (currentKind: Kind, filename: string, moduleSelect: number): SnackbarAction =>
       key => (
         <>
-          <Button
-            title="Повторить"
-            onClick={() => flashHandler(currentKind, filename, moduleSelect)}
-          >
-            <ReplayIcon />
-          </Button>
+          <RetryModule id={id} retry={() => flashHandler(currentKind, filename, moduleSelect)} />
           <Button title="Закрыть" onClick={() => closeSnackbar(key)}>
             <CloseIcon />
           </Button>

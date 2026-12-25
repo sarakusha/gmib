@@ -13,11 +13,13 @@ import extendStyled from '../util/extendStyled';
 import { KindMap } from '../flashKinds';
 import type { Kind } from '../flashKinds';
 
-import { getStatesAsync } from '/@common/helpers';
+import { moduleLimit, XMAX } from '/@common/helpers';
 
 import FilenameEllipsis from './FilenameEllipsis';
 import FormFieldSet from './FormFieldSet';
-import Selector from './Selector';
+import Selector, { type ModuleIndex, validModuleIndex } from './Selector';
+
+const ALL_MODULES_ON_AXIS = 0xff;
 
 const StyledSelector = extendStyled(Selector, { hidden: false })(({ hidden }) => ({
   flex: '0 1 12ch',
@@ -30,13 +32,7 @@ const StyledFormHelperText = extendStyled(FormHelperText, { hidden: false })(({ 
 
 export type Props = {
   kind: Kind;
-  onFlash: (
-    kind: Kind | false,
-    filename: string | undefined,
-    moduleSelect?: number,
-    column?: number,
-    row?: number,
-  ) => void;
+  onFlash: (kind: Kind | false, filename: string | undefined, moduleSelect?: number) => void;
   hidden?: boolean;
 };
 
@@ -54,11 +50,20 @@ export const displayName = (kind: string): string => {
 const FlashUpgrade: React.FC<Props> = ({ kind, onFlash, hidden = false }) => {
   const [ext, isModule] = KindMap[kind];
   const [file, setFile] = useState('');
-  const [column, setColumn] = useState(0);
-  const [row, setRow] = useState(0);
+  const [column, setColumn] = useState<ModuleIndex>(0);
+  const [row, setRow] = useState<ModuleIndex>(0);
   const { enabled = false } = useSelector(selectOverheatProtection) ?? {};
   const autobrightness = useSelector(selectAutobrightness);
-  const { isBusy = 0 } = useSelector(selectCurrentDevice) ?? {};
+  const { isBusy = 0, props, connected } = useSelector(selectCurrentDevice) ?? {};
+  const maxColumn = moduleLimit(props?.maxModulesH, XMAX) - 1;
+  const maxRow = moduleLimit(props?.maxModulesV, ALL_MODULES_ON_AXIS) - 1;
+  const valid = validModuleIndex(column, maxColumn) && validModuleIndex(row, maxRow);
+  const disabled = !connected || enabled || autobrightness || isBusy > 0;
+  const selection = () => {
+    const x = column === 'all' ? ALL_MODULES_ON_AXIS : column;
+    const y = row === 'all' ? ALL_MODULES_ON_AXIS : row;
+    return (x << 8) | y;
+  };
   const selectFileHandler = useCallback<React.MouseEventHandler<HTMLButtonElement>>(() => {
     const fileNames: string[] | undefined = window.dialogs.showOpenDialogSync({
       title: 'Выбор файла прошивки',
@@ -75,17 +80,6 @@ const FlashUpgrade: React.FC<Props> = ({ kind, onFlash, hidden = false }) => {
       setFile(firmware);
     }
   }, [ext, kind, setFile]);
-  const flashHandler = useCallback<React.MouseEventHandler>(() => {
-    void (async () => {
-      const [, needModuleSelect] = KindMap[kind];
-      const [x, y, filename] = await getStatesAsync(setColumn, setRow, setFile);
-      const moduleArgs = needModuleSelect ? [(x << 8) | (y & 0xff), x, y] : [];
-      onFlash(kind, filename, ...moduleArgs);
-    })();
-  }, [kind, onFlash, setColumn, setRow, setFile]);
-  const resetHandler = (): void => {
-    onFlash(false, undefined, (column << 8) | (row & 0xff), column, row);
-  };
   return (
     <Box
       sx={{
@@ -139,7 +133,7 @@ const FlashUpgrade: React.FC<Props> = ({ kind, onFlash, hidden = false }) => {
             groupName="Все"
             value={column}
             onChange={setColumn}
-            max={23}
+            max={maxColumn}
             hidden={!isModule}
           />
           <StyledSelector
@@ -147,18 +141,21 @@ const FlashUpgrade: React.FC<Props> = ({ kind, onFlash, hidden = false }) => {
             groupName="Все"
             value={row}
             onChange={setRow}
-            max={255}
+            max={maxRow}
             hidden={!isModule}
           />
-          <Button
-            sx={{
-              flex: '0 0 auto',
-              marginLeft: 'auto',
-            }}
-            onClick={resetHandler}
-          >
-            Сброс
-          </Button>
+          {isModule && (
+            <Button
+              sx={{
+                flex: '0 0 auto',
+                marginLeft: 'auto',
+              }}
+              disabled={disabled || !valid}
+              onClick={() => onFlash(false, undefined, selection())}
+            >
+              Сброс
+            </Button>
+          )}
           <FormControl sx={{ flexShrink: 0 }}>
             <StyledFormHelperText hidden={!enabled} error margin="dense">
               {'\u26a0'}Защита от перегрева
@@ -169,8 +166,8 @@ const FlashUpgrade: React.FC<Props> = ({ kind, onFlash, hidden = false }) => {
             <Button
               variant="contained"
               startIcon={<SaveAltIcon />}
-              disabled={!file || enabled || autobrightness || isBusy > 0}
-              onClick={flashHandler}
+              disabled={!file || disabled || (isModule && !valid)}
+              onClick={() => onFlash(kind, file, isModule ? selection() : undefined)}
             >
               Прошить
             </Button>

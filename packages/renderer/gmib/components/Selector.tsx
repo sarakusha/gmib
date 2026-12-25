@@ -1,53 +1,48 @@
 import { Checkbox, InputAdornment, TextField } from '@mui/material';
-import React, { memo, useCallback, useEffect, useState } from 'react';
+import React, { memo, useRef } from 'react';
 
-import { getStateAsync } from '/@common/helpers';
+export type ModuleIndex = number | 'all';
+export const validModuleIndex = (value: ModuleIndex, max: number): boolean =>
+  value === 'all' || (Number.isInteger(value) && value >= 0 && value <= max);
 
 export type Props = {
   label: string;
   groupName: string;
-  value: number;
-  onChange: (value: number) => void;
-  max?: number;
+  value: ModuleIndex;
+  onChange: (value: ModuleIndex) => void;
+  max: number;
   className?: string;
 };
 
-const ALL = 0xff;
-
 const Selector: React.FC<Props> = ({ label, groupName, value, onChange, max, className }) => {
-  const [, setCached] = useState(value);
-  const changeHandler = useCallback<React.ChangeEventHandler<HTMLInputElement>>(
-    e => onChange(Number(e.target.value)),
-    [onChange],
-  );
-  useEffect(() => {
-    value !== ALL && setCached(value);
-  }, [value]);
-  const checkHandler = useCallback<React.ChangeEventHandler<HTMLInputElement>>(
-    e => {
-      const { checked } = e.target;
-      void getStateAsync(setCached).then(current => {
-        onChange(checked ? ALL : current);
-      });
-    },
-    [onChange],
-  );
+  const cached = useRef(0);
+  const all = value === 'all';
+  const invalid = !validModuleIndex(value, max);
   return (
     <div className={className}>
       <TextField
         variant="standard"
         fullWidth
-        value={value === ALL ? groupName : value}
+        value={all ? groupName : Number.isNaN(value) ? '' : value}
+        error={invalid}
+        helperText={invalid ? `От 0 до ${max}` : undefined}
         label={label}
-        type={value === ALL ? 'text' : 'number'}
-        onChange={changeHandler}
+        type={all ? 'text' : 'number'}
+        onChange={event => onChange(event.target.value === '' ? NaN : Number(event.target.value))}
         className={className}
         slotProps={{
           input: {
-            readOnly: value === 0xff,
+            readOnly: all,
             endAdornment: (
               <InputAdornment position="end">
-                <Checkbox onChange={checkHandler} />
+                <Checkbox
+                  checked={all}
+                  slotProps={{ input: { 'aria-label': `${label}: ${groupName}` } }}
+                  onChange={event => {
+                    if (!all) cached.current = value;
+                    onChange(event.target.checked ? 'all' : cached.current);
+                  }}
+                />
               </InputAdornment>
             ),
             inputProps: { max, min: 0 },
