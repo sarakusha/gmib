@@ -1,6 +1,7 @@
 import { isFinitePlaybackActive } from './finitePlaybackRegistry';
 import { startFinitePlaylist } from './finitePlaylistPlayback';
 
+import { getNextPlaylistItemId } from '/@common/playlist';
 import type { PlayerSchedulerJob, PlayerSchedulerJobInput } from '/@common/scheduler';
 import { isSchedulerJobExpired } from '/@common/scheduler';
 
@@ -52,18 +53,6 @@ const notifyJobResult = (job: PlayerSchedulerJob): void => {
     ],
     all: true,
   });
-};
-
-const getNextItem = async (
-  playlistId?: number | null,
-  current?: string,
-): Promise<string | undefined> => {
-  if (!playlistId) return undefined;
-  const items = await getPlaylistItems(playlistId);
-  if (items.length === 0) return undefined;
-  if (!current) return items[0]?.id;
-  const index = items.findIndex(item => item.id === current);
-  return items[(index + 1) % items.length]?.id;
 };
 
 const runJob = async (job: PlayerSchedulerJob): Promise<string | undefined> => {
@@ -134,8 +123,11 @@ const runJob = async (job: PlayerSchedulerJob): Promise<string | undefined> => {
       break;
     }
     case 'next': {
-      const current = await getNextItem(player.playlistId, player.current);
+      if (!player.playlistId) throw new Error('Текущий плейлист не выбран');
+      const items = await getPlaylistItems(player.playlistId);
       checkDeadline();
+      const current = getNextPlaylistItemId(items, player.current);
+      if (!current) throw new Error('Плейлист пуст');
       await updatePlayerRuntime(
         {
           ...player,

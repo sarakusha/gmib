@@ -77,6 +77,73 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+describe('player scheduler Next', () => {
+  const once = makeJob({ action: 'next', kind: 'once', runAt: deadline });
+
+  it.each([
+    { playlistId: null, manual: false, message: 'Текущий плейлист не выбран' },
+    { playlistId: 2, manual: false, message: 'Плейлист пуст' },
+    { playlistId: 2, manual: true, message: 'Плейлист пуст' },
+  ])(
+    'reports "$message" without touching playback (manual=$manual)',
+    async ({ playlistId, manual, message }) => {
+      mocks.jobs.set(once.id, once);
+      mocks.getPlayer.mockResolvedValue({ id: 1, playlistId, autoPlay: false });
+      mocks.items.mockResolvedValue([]);
+      const { executePlayerSchedulerJob, runSchedulerJob } = await import('../src/playerScheduler');
+      const result = manual
+        ? await runSchedulerJob(once.id)
+        : await executePlayerSchedulerJob(once, { disableOnce: true });
+
+      expect(result).toMatchObject({ lastStatus: 'error', lastMessage: message, enabled: manual });
+      expect(mocks.items).toHaveBeenCalledTimes(playlistId == null ? 0 : 1);
+      expect(mocks.updatePlayer).not.toHaveBeenCalled();
+      expect(mocks.broadcast).toHaveBeenCalledExactlyOnceWith({
+        event: 'scheduler',
+        data: [1, { id: once.id, name: once.name, status: 'error', message }],
+        all: true,
+      });
+    },
+  );
+
+  it.each([
+    { ids: ['a', 'b'], current: undefined, next: 'a' },
+    { ids: ['a', 'b'], current: 'removed', next: 'a' },
+    { ids: ['a', 'b'], current: 'a', next: 'b' },
+    { ids: ['a', 'b'], current: 'b', next: 'a' },
+    { ids: ['a'], current: 'a', next: 'a' },
+  ])('advances from $current to $next in $ids', async ({ ids, current, next }) => {
+    mocks.jobs.set(once.id, once);
+    mocks.getPlayer.mockResolvedValue({ id: 1, playlistId: 2, current, autoPlay: false });
+    mocks.items.mockResolvedValue(ids.map(id => ({ id })));
+    const { executePlayerSchedulerJob } = await import('../src/playerScheduler');
+    expect(await executePlayerSchedulerJob(once, { disableOnce: true })).toMatchObject({
+      lastStatus: 'success',
+    });
+    expect(mocks.updatePlayer).toHaveBeenCalledExactlyOnceWith(
+      { id: 1, playlistId: 2, current: next, autoPlay: true },
+      { openHidden: true },
+    );
+  });
+
+  it('honors expiry during the playlist read even when the list is empty', async () => {
+    vi.setSystemTime(new Date('2026-11-14T13:59:59Z'));
+    const job = makeJob({ action: 'next' });
+    mocks.jobs.set(job.id, job);
+    mocks.getPlayer.mockResolvedValue({ id: 1, playlistId: 2 });
+    mocks.items.mockImplementationOnce(async () => {
+      vi.setSystemTime(new Date(deadline));
+      return [];
+    });
+    const { executePlayerSchedulerJob } = await import('../src/playerScheduler');
+    expect(await executePlayerSchedulerJob(job, { disableOnce: true })).toMatchObject({
+      enabled: false,
+      lastMessage: 'Срок действия задания истёк',
+    });
+    expect(mocks.updatePlayer).not.toHaveBeenCalled();
+  });
+});
+
 describe('player scheduler expiry', () => {
   it('does not start playback when the deadline passes while playlist metadata loads', async () => {
     vi.setSystemTime(new Date('2026-11-14T13:59:59Z'));

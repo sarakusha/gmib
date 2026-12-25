@@ -20,6 +20,15 @@ export type Playlist = {
   items: PlaylistItem[];
 };
 
+export const getNextPlaylistItemId = (
+  items: readonly PlaylistItem[],
+  current?: string,
+): string | undefined => {
+  if (!items.length) return undefined;
+  const index = items.findIndex(item => item.id === current);
+  return items[(index + 1) % items.length]?.id;
+};
+
 export type CreatePlaylist = Pick<Playlist, 'name' | 'flags'> & {
   items?: Omit<PlaylistItem, 'id'>[];
 };
