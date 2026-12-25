@@ -264,6 +264,83 @@ describe('Charon NMS update', () => {
     expect(other.reads).toEqual([0x13d]);
   });
 
+  it('checks the MAC of each new TCP owner before verifying only the matching build', async () => {
+    const { run, connection, candidates } = gateway();
+    const existing = gateway();
+    candidates.push(existing.device);
+    const other = gateway();
+    other.control.mac = 'AA:BB:CC:DD:EE:FF';
+    const next = gateway();
+    next.registers[0x1a5] = 42;
+    vi.mocked(delay).mockImplementationOnce(() => {
+      Object.assign(connection, { isClosed: true });
+      candidates.push(other.device, next.device);
+      return Promise.resolve();
+    });
+    await expect(run()).resolves.toBe(next.device);
+    expect(existing.reads).toEqual([]);
+    expect(other.reads).toEqual([0x13d]);
+    expect(next.reads).toEqual([0x13d, 0x181, 0x184, 2, 0x1a5]);
+    expect([...other.commands, ...next.commands]).toEqual([]);
+  });
+
+  it.each(['duplicate', 'unreadable', 'replaced', 'new duplicate'])(
+    'does not confirm a gateway on an ambiguous or changed port: %s',
+    async scenario => {
+      const { run, connection, candidates } = gateway();
+      const next = gateway();
+      const other = gateway();
+      next.registers[0x1a5] = 42;
+      other.registers[0x1a5] = 42;
+      if (scenario === 'unreadable') other.control.mac = 'invalid';
+      const send = next.connection.sendDatagram;
+      next.connection.sendDatagram = async request => {
+        const response = await send(request);
+        if (request instanceof NmsDatagram && request.id === 0x1a5) {
+          if (scenario === 'replaced') next.connection.owner = other.device;
+          if (scenario === 'new duplicate') candidates.push(other.device);
+        }
+        return response;
+      };
+      const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+      vi.mocked(delay).mockImplementationOnce(() => {
+        Object.assign(connection, { isClosed: true });
+        candidates.push(next.device);
+        if (scenario === 'duplicate' || scenario === 'unreadable') candidates.push(other.device);
+        now.mockReturnValue(91000);
+        return Promise.resolve();
+      });
+      await expect(run()).rejects.toThrow(/подтвердить/);
+      if (scenario === 'duplicate' || scenario === 'unreadable') {
+        expect(next.reads).toEqual([0x13d]);
+        expect(other.reads).toEqual([0x13d]);
+      }
+    },
+  );
+
+  it('does not disambiguate duplicate downstream NiBUS addresses by object identity', async () => {
+    const { run, connection, candidates } = gateway(false);
+    const other = gateway(false);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+    vi.mocked(delay).mockImplementationOnce(() => {
+      other.device.connection = connection;
+      candidates.push(other.device);
+      now.mockReturnValue(91000);
+      return Promise.resolve();
+    });
+    await expect(run()).rejects.toThrow(/подтвердить/);
+  });
+
+  it('stops transfer if a TCP connection changes owner without closing', async () => {
+    const { run, connection, control, commands } = gateway();
+    control.intercept = () => {
+      connection.owner = gateway().device;
+      return undefined;
+    };
+    await expect(run()).rejects.toThrow(/изменилось/);
+    expect(commands).toHaveLength(1);
+  });
+
   it('on lost activation ACK waits for a new connection, trial and confirmation', async () => {
     const { run, commands, control, candidates, connection } = gateway();
     const other = gateway();

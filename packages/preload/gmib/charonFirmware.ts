@@ -14,6 +14,9 @@ import {
   TimeoutError,
 } from '@nibus/core';
 import { crc16ccitt, crc32 } from 'crc';
+import debugFactory from 'debug';
+
+const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:charonFirmware`);
 
 // Charon/tools/package2.py and Charon/include/update_layout.h
 const imageSize = 59 * 2048;
@@ -106,8 +109,8 @@ type Target = {
 };
 
 async function readMac(connection: INibusConnection, address: Address): Promise<string> {
-  const { value } = await request(connection, createNmsRead(address, registers.mac));
-  if (typeof value !== 'string' || !/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(value))
+  const { status, value } = await request(connection, createNmsRead(address, registers.mac));
+  if (status !== 0 || typeof value !== 'string' || !/^([\da-f]{2}:){5}[\da-f]{2}$/i.test(value))
     throw new Error('Не удалось определить MAC Ethernet шлюза Charon.');
   return value.toUpperCase();
 }
@@ -159,7 +162,12 @@ async function transfer(
   }
 
   function checkConnection(): void {
-    if (device.connection !== connection || connection.isClosed || !device.address.equals(address))
+    if (
+      device.connection !== connection ||
+      connection.isClosed ||
+      (target.tcp && connection.owner !== device) ||
+      !device.address.equals(address)
+    )
       throw new Error('Соединение с Charon изменилось. Передача остановлена.');
   }
 
@@ -219,43 +227,76 @@ async function transfer(
   }
 }
 
+function bootCandidates(target: Target, existing: Set<INibusConnection | undefined>) {
+  const { address, connection, tcp } = target;
+  return connection.session.devices.get().flatMap(device => {
+    const active = device.connection;
+    if (
+      !active ||
+      active.isClosed ||
+      !device.address.equals(address) ||
+      Reflect.getMetadata('mib', device) !== 'charon'
+    )
+      return [];
+    // A downstream device must never be replaced by its gateway. Only a
+    // directly connected TCP owner may reappear on a new port after reboot.
+    if (!connection.isClosed) {
+      if (active !== connection) return [];
+    } else if (!tcp || existing.has(active)) return [];
+    if (tcp && (active.description.category !== 'charon' || active.owner !== device)) return [];
+    return [{ device, active }];
+  });
+}
+
 async function confirmBoot(
   target: Target,
   firmware: Firmware,
   mac: string | undefined,
   existing: Set<INibusConnection | undefined>,
 ): Promise<IDevice> {
-  const { address, connection } = target;
+  const { address } = target;
   // Before reset, update_result can already be 2 while update_state is 3.
   // Trial boot takes at least 15 seconds. TCP discovery may assign a new IP and device ID.
   const deadline = Date.now() + 90000;
   while (Date.now() < deadline) {
     await delay(3000);
-    // Different gateways may share the factory NiBUS address. Never switch
-    // to another existing port or from a downstream device to its gateway.
-    const candidates = connection.session.devices.get().filter(device => {
-      const active = device.connection;
-      if (
-        !active ||
-        active.isClosed ||
-        !device.address.equals(address) ||
-        Reflect.getMetadata('mib', device) !== 'charon'
-      )
-        return false;
-      if (!connection.isClosed) return active === connection;
+    const candidates = bootCandidates(target, existing);
+    if (!candidates.length) continue;
+    const unchanged = () => {
+      const current = bootCandidates(target, existing);
       return (
-        target.tcp &&
-        !existing.has(active) &&
-        active.description.category === 'charon' &&
-        active.owner === device
+        current.length === candidates.length &&
+        current.every(
+          ({ device, active }, i) =>
+            device === candidates[i].device && active === candidates[i].active,
+        )
       );
-    });
-    if (candidates.length !== 1) continue;
-    const [device] = candidates;
-    const active = device.connection!;
+    };
+    // Read each new port in parallel, with the normal NiBUS request timeout.
+    // Unknown identities cannot rule out a duplicate MAC. Retry a fresh snapshot.
+    let matches = candidates;
+    if (mac) {
+      const identities = await Promise.all(
+        candidates.map(async ({ active }) => {
+          try {
+            return await readMac(active, address);
+          } catch (error) {
+            debug('Cannot identify Charon on %s after reboot: %O', active.path, error);
+            return undefined;
+          }
+        }),
+      );
+      if (identities.includes(undefined) || !unchanged()) continue;
+      matches = candidates.filter((_, i) => identities[i] === mac);
+    }
+    if (matches.length !== 1) {
+      debug('Charon reboot: %d matching gateways on %d ports', matches.length, candidates.length);
+      continue;
+    }
+    const [{ device, active }] = matches;
+    if (active === target.connection && device !== target.device) continue;
     const get = (id: number) => read(active, address, id);
     try {
-      if (mac && (await readMac(active, address)) !== mac) continue;
       if ((await get(registers.state)) !== 0) continue;
       const result = await get(registers.result);
       if (result === 3) throw new Error('Загрузчик Charon отклонил прошивку или выполнил откат.');
@@ -265,14 +306,18 @@ async function confirmBoot(
         (firmware.build !== undefined && (await get(registers.build)) !== firmware.build)
       )
         throw new Error('После перезагрузки версия или сборка Charon не совпала с пакетом.');
-      return device;
+      if (unchanged()) return device;
     } catch (error) {
-      if (!(error instanceof TimeoutError) && !active.isClosed) throw error;
+      if (!(error instanceof TimeoutError) && unchanged()) throw error;
     }
   }
-  throw new Error(
-    'Не удалось подтвердить запуск Charon. Проверьте версию, сборку и результат обновления в свойствах.',
+  debug(
+    'Charon reboot confirmation timed out on %s, expected version %s, build %s',
+    target.connection.path,
+    firmware.version,
+    firmware.build,
   );
+  throw new Error('Не удалось подтвердить запуск Charon. Проверьте версию и сборку.');
 }
 
 export async function updateCharon(
