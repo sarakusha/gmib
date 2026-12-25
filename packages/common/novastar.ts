@@ -10,6 +10,18 @@ export type ScreenId = {
   screen: number;
 };
 
+// MasterBrowser prefixes local serial and native USB paths with a slash.
+// The old host/COM bridge and network addresses must never become USB targets.
+export const isLocalUsbPath = (path: unknown): path is string =>
+  typeof path === 'string' &&
+  path.startsWith('/') &&
+  path.length > 1 &&
+  !path.startsWith('//') &&
+  !/[\r\n\0]/.test(path);
+
+export const isUsbControllerList = (paths: unknown): paths is string[] =>
+  Array.isArray(paths) && paths.every(isLocalUsbPath) && new Set(paths).size === paths.length;
+
 export const TAURUS_PATH_PREFIX = 'taurus:';
 export const TAURUS_ALL_PATH = `${TAURUS_PATH_PREFIX}*`;
 export const TAURUS_MIN_SERIAL_SUFFIX_LENGTH = 4;

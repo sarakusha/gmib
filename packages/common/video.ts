@@ -62,6 +62,8 @@ export type Screen = {
   top: number;
   display?: number;
   addresses?: string[];
+  /** Local NovaStar port paths. An empty list explicitly disables USB for this screen. */
+  usbControllers?: string[];
   downToTop?: boolean;
   rightToLeft?: boolean;
   borderTop?: number;

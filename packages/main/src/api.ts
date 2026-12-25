@@ -115,6 +115,7 @@ import {
   insertPlayer,
   insertScreen,
   loadScreen,
+  setScreenUsbControllers,
   uniquePlayerName,
   uniqueScreenName,
   updatePlayer,
@@ -122,6 +123,7 @@ import {
 } from './screen';
 
 import type { Screen } from '/@common/video';
+import { isUsbControllerList } from '/@common/novastar';
 
 import { getIncomingSecret } from './secret';
 import { srpAuthRouter } from './srpAuthRuntime';
@@ -546,6 +548,30 @@ api.put('/screen', async (req, res, next) => {
   } catch (e) {
     debug(`error while update screen: ${e}`);
     next(e);
+  }
+});
+
+api.put('/screen/:id/usb', async (req, res, next) => {
+  const id = Number(req.params.id);
+  const paths = (req.body as { paths?: unknown } | undefined)?.paths;
+  if (!hasLicenseCapability('novastar')) {
+    res.sendStatus(403);
+    return;
+  }
+  if (!Number.isSafeInteger(id) || id < 1 || (paths !== null && !isUsbControllerList(paths))) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    const { changes } = await setScreenUsbControllers(id, paths);
+    if (!changes) {
+      res.sendStatus(404);
+      return;
+    }
+    res.json({ paths });
+    broadcast({ event: 'screen', all: true });
+  } catch (error) {
+    next(error);
   }
 });
 

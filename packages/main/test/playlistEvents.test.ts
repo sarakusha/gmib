@@ -43,7 +43,7 @@ vi.mock('../src/gmibScheduler', () => ({}));
 vi.mock('../src/history', () => ({}));
 vi.mock('../src/kioskMode', () => ({}));
 vi.mock('../src/operatingSystem', () => ({}));
-vi.mock('../src/licenseState', () => ({}));
+vi.mock('../src/licenseState', () => ({ hasLicenseCapability: vi.fn(() => true) }));
 vi.mock('../src/licenseSessionAssertion', () => ({}));
 vi.mock('../src/manualLicenseActivation', () => ({}));
 vi.mock('../src/machineId', () => ({}));
@@ -61,7 +61,8 @@ import api from '../src/api';
 import { closeDatabase, dbReady, withStatementTransaction } from '../src/db';
 import { insertMedia } from '../src/media';
 import { getPlaylistItems, getPlaylists, insertPlaylist } from '../src/playlist';
-import { getPlayer, insertPlayer } from '../src/screen';
+import { getPlayer, insertPlayer, insertScreen, loadScreen, updateScreen } from '../src/screen';
+import { hasLicenseCapability } from '../src/licenseState';
 import server, { app, broadcast, wss } from '../src/server';
 
 const connect = (remoteAddress: string, sourceId: number, readyState: number = WebSocket.OPEN) => {
@@ -96,6 +97,42 @@ beforeAll(async () => {
 
 beforeEach(() => {
   for (const events of [...recipients, closed]) events.length = 0;
+});
+
+it('keeps USB brightness bindings through legacy edits and notifies all open screens', async () => {
+  const { lastID: id } = await insertScreen({ name: 'USB', left: 0, top: 0 });
+  const original = await loadScreen(id);
+  const base = url.replace(/playlist$/, 'screen');
+  const put = (paths: unknown, screenId = id) =>
+    fetch(`${base}/${screenId}/usb`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paths }),
+    });
+  const paths = ['/USB@2-1', '/COM4', '/dev/ttyUSB0'];
+  vi.mocked(hasLicenseCapability).mockReturnValueOnce(false);
+  expect((await put(paths)).status).toBe(403);
+  expect((await put(paths, id + 10)).status).toBe(404);
+  expect((await put(paths)).status).toBe(200);
+  for (const events of recipients) expect(events).toContainEqual({ event: 'screen', data: [0] });
+  await updateScreen({ ...original!, name: 'Renamed' });
+  for (const invalid of [
+    undefined,
+    {},
+    ['192.0.2.1/COM4'],
+    ['taurus:*'],
+    [null],
+    ['/COM4', '/COM4'],
+  ]) {
+    expect((await put(invalid)).status).toBe(400);
+  }
+  expect(await (await fetch(base)).json()).toContainEqual(
+    expect.objectContaining({ id, usbControllers: paths, name: 'Renamed' }),
+  );
+  expect((await put([])).ok).toBe(true);
+  expect(await loadScreen(id)).toMatchObject({ usbControllers: [] });
+  expect((await put(null)).ok).toBe(true);
+  expect(await loadScreen(id)).not.toHaveProperty('usbControllers');
 });
 
 afterAll(async () => {

@@ -398,6 +398,7 @@ function createTables(error: Error | null): void {
             borderLeft INTEGER DEFAULT 0,
             borderRight INTEGER DEFAULT 0,
             brightnessFactor REAL DEFAULT 1,
+            usbControllers TEXT,
             test TEXT,
             display INTEGER,
             zIndex INTEGER DEFAULT 0,
@@ -511,8 +512,14 @@ function createTables(error: Error | null): void {
             .then(() =>
               ensureColumn('schedulerJob', 'scheduleRevision', "TEXT NOT NULL DEFAULT ''"),
             )
-            .then(() => dbDeferred.resolve())
-            .catch(error => schemaError('schedulerJob', error));
+            .then(
+              () =>
+                ensureColumn('screen', 'usbControllers', 'TEXT').then(
+                  () => dbDeferred.resolve(),
+                  error => schemaError('screen', error),
+                ),
+              error => schemaError('schedulerJob', error),
+            );
         }
       },
     );

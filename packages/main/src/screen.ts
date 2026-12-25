@@ -1,6 +1,7 @@
 // import debugFactory from 'debug';
 
 import type { NullableOptional } from '/@common/helpers';
+import { isUsbControllerList } from '/@common/novastar';
 import type { Player, Screen } from '/@common/video';
 
 import db, {
@@ -32,12 +33,24 @@ const enum PlayerFlags {
   CaptureEngine = 1 << 4,
 }
 
+function decodeUsbControllers(encoded: string): string[] {
+  try {
+    const paths: unknown = JSON.parse(encoded);
+    if (isUsbControllerList(paths)) return paths;
+  } catch {
+    // A corrupt binding must not enable automatic control of every USB port.
+  }
+  return [];
+}
+
 const toScreen = (result: NullableOptional): Omit<Screen, 'addresses'> => {
   const {
     flags = 0,
     brightnessFactor,
+    usbControllers,
     ...props
-  } = removeNull(result) as Omit<Screen, 'addresses'> & {
+  } = removeNull(result) as Omit<Screen, 'addresses' | 'usbControllers'> & {
+    usbControllers?: string;
     flags?: number;
     brightnessFactor?: number | null;
   };
@@ -49,6 +62,7 @@ const toScreen = (result: NullableOptional): Omit<Screen, 'addresses'> => {
     outputTransparent: Boolean(flags & ScreenFlags.OutputTransparent),
     brightnessFactor,
     ...props,
+    ...(usbControllers !== undefined && { usbControllers: decodeUsbControllers(usbControllers) }),
   };
 };
 
@@ -367,6 +381,12 @@ export const updateScreen = promisifyRun(
 );
 
 export const deleteScreen = promisifyRun('DELETE FROM screen WHERE id = ?', (id: number) => id);
+
+// Keep this independent of full screen updates sent by older editors.
+export const setScreenUsbControllers = promisifyRun(
+  'UPDATE screen SET usbControllers = ? WHERE id = ?',
+  (id: number, paths: string[] | null) => [paths === null ? null : JSON.stringify(paths), id],
+);
 
 export const existsScreenName = promisifyGet(
   `SELECT 1

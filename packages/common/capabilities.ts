@@ -3,6 +3,7 @@ export type FeatureName =
   | 'charonManual'
   | 'charonFirmware'
   | 'novastarLocalUsb'
+  | 'novastarUsbBrightness'
   | 'novastarMasterPriority'
   | 'novastarMapping'
   | 'taurusMapping'
@@ -52,6 +53,7 @@ const minimumVersions: Record<FeatureName, string | null> = {
   charonManual: '5.8.1',
   charonFirmware: '5.8.0',
   novastarLocalUsb: '5.8.2',
+  novastarUsbBrightness: '5.9.0',
   novastarMasterPriority: '5.8.2',
   novastarMapping: '5.8.0',
   taurusMapping: '5.8.1',
@@ -130,6 +132,10 @@ export const supportsFeature = (
   const comparison = compareVersions(version, minimum);
   // A full configuration write and a kiosk-specific UI both require a known host version.
   if (comparison === undefined)
-    return feature !== 'novastarMasterPriority' && feature !== 'kioskMode';
+    return (
+      feature !== 'novastarMasterPriority' &&
+      feature !== 'kioskMode' &&
+      feature !== 'novastarUsbBrightness'
+    );
   return comparison >= 0;
 };
