@@ -6,7 +6,7 @@ import Store from 'electron-store';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Health, LocalConfig } from '/@common/helpers';
-import { decodeStoredHealth, encodeStoredHealth } from '../src/healthStorage';
+import { decodeStoredHealth, encodeStoredHealth, getBroadcastHealth } from '../src/healthStorage';
 import { localConfigSchema, type StoredLocalConfig } from '../src/localConfigSchema';
 
 const directories: string[] = [];
@@ -92,10 +92,10 @@ describe('stored screen temperatures', () => {
     const health: Health = {
       timestamp: 12345,
       screens: {
-        1: { aggregations: [90.5, 90, 90], maxBrightness: 75 },
-        2: { aggregations: [90, 85, 85.5], maxBrightness: 0 },
+        1: { aggregations: [90.5, 90, 90], maxBrightness: 75, timestamp: 12345 },
+        2: { aggregations: [90, 85, 85.5], maxBrightness: 0, timestamp: 12300 },
         3: { aggregations: [-3.2, -5, -5.1] },
-        4: { aggregations: [80, 77, 75] },
+        4: { aggregations: [80, 77, 75], timestamp: 12345 },
       },
     };
     const hosts = [{ address: '192.0.2.10', port: 9001 }];
@@ -121,6 +121,21 @@ describe('stored screen temperatures', () => {
     expect(decodeStoredHealth(reopened.get('health'))).toStrictEqual(health);
   });
 
+  it('only broadcasts current readings using the original single-timestamp format', () => {
+    const stored = encodeStoredHealth({
+      timestamp: 12345,
+      screens: {
+        1: { aggregations: [90.5, 91, 90.5], maxBrightness: 0, timestamp: 12345 },
+        2: { aggregations: [80, 77, 75], maxBrightness: 70, timestamp: 12300 },
+      },
+    });
+    expect(getBroadcastHealth(stored)).toStrictEqual({
+      timestamp: 12345,
+      screens: { 1: { aggregations: [90.5, 91, 90.5], maxBrightness: 0 } },
+    });
+    expect(stored.screens[2].timestamp).toBe(12300);
+  });
+
   it('reads legacy snapshots and drops stale precision when a reading changes', () => {
     const cwd = createDirectory();
     const health: Health = {
@@ -130,6 +145,7 @@ describe('stored screen temperatures', () => {
     openLegacy(cwd).set('health', health);
     const store = open(cwd);
     expect(decodeStoredHealth(store.get('health'))).toStrictEqual(health);
+    expect(getBroadcastHealth(store.get('health'))).toStrictEqual(health);
     const stored = store.get('health');
     stored.screens[1].preciseAggregations = [80.5, 74, 73];
     expect(decodeStoredHealth(stored)).toStrictEqual(health);

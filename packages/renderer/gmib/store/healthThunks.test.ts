@@ -137,9 +137,13 @@ describe('overheat protection', () => {
     await tick();
     expect(read).toHaveBeenCalledTimes(4);
     for (const id of [1, 2, 4, 5]) {
-      expect(saved().screens[id]).toEqual({ aggregations: [90, 60, 60], maxBrightness: 75 });
+      expect(saved().screens[id]).toEqual({
+        aggregations: [90, 60, 60],
+        maxBrightness: 75,
+        timestamp: Date.now(),
+      });
     }
-    expect(saved().screens[3]).toEqual({ aggregations: [40, 40, 40] });
+    expect(saved().screens[3]).toEqual({ aggregations: [40, 40, 40], timestamp: Date.now() });
   });
 
   it('counts each device once even when selected at multiple offsets', async () => {
@@ -190,6 +194,21 @@ describe('overheat protection', () => {
     expect(updateBrightness).toHaveBeenCalledTimes(1);
   });
 
+  it('retains the last measurement for a missing device until its screen is removed', async () => {
+    const { addMinihost, setScreens, store, tick, saved } = monitor;
+    addMinihost(second);
+    setScreens([first], [second]);
+    await tick();
+    const previous = structuredClone(saved().screens[2]);
+    store.dispatch(removeDevice(second));
+    await tick();
+    expect(saved().screens[2]).toEqual(previous);
+    expect(saved().screens[1].timestamp).toBe(Date.now());
+    setScreens([first]);
+    await tick();
+    expect(saved().screens[2]).toBeUndefined();
+  });
+
   it('retains the limit when only part of the screen reconnects after a missed poll', async () => {
     const { addMinihost, read, store, tick, saved } = monitor;
     addMinihost(second);
@@ -214,7 +233,11 @@ describe('overheat protection', () => {
     read.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(samples(40));
     await tick();
     expect(read).toHaveBeenLastCalledWith(second);
-    expect(saved().screens[1]).toEqual({ aggregations: [40, 40, 40], maxBrightness: 75 });
+    expect(saved().screens[1]).toEqual({
+      aggregations: [40, 40, 40],
+      maxBrightness: 75,
+      timestamp: Date.now(),
+    });
     expect(busy(first)).toBe(0);
     expect(busy(second)).toBe(0);
     read.mockRejectedValueOnce(new Error('offline'));

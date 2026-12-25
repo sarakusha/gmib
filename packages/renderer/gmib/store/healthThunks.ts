@@ -4,7 +4,13 @@ import groupBy from 'lodash/groupBy';
 import intersection from 'lodash/intersection';
 
 import type { Aggregations, Health, Modules, ScreenHealth } from '/@common/helpers';
-import { Minihost3Selector, minmax, MINUTE, notEmpty } from '/@common/helpers';
+import {
+  getFreshScreenHealth,
+  Minihost3Selector,
+  minmax,
+  MINUTE,
+  notEmpty,
+} from '/@common/helpers';
 import { isRemoteSession } from '/@common/remote';
 import type { OverheatProtection } from '/@common/config';
 
@@ -93,7 +99,7 @@ const groupDevicesByScreens = (state: RootState): GroupedByScreens[] => {
         missingDevice: matches.some(devices => !devices.length),
       };
     })
-    .filter(({ devices }) => devices.length > 0);
+    .filter(({ devices, missingDevice }) => devices.length > 0 || missingDevice);
   const groupedByScreens: GroupedByScreens[] = [];
   // Keep the merged group in the queue so indirect overlaps are merged too.
   while (series.length > 0) {
@@ -189,8 +195,6 @@ const checkTemperature =
       const health: Health = (await window.config.get('health')) ?? { screens: {} };
       health.screens ??= {};
       const now = Date.now();
-      const fresh =
-        health.timestamp && now - health.timestamp < 2 * overheatProtection.interval * MINUTE;
       for (const { screens, devices, missingDevice } of groups) {
         const temperatures = devices.flatMap(id => readings.get(id) ?? []);
         if (!temperatures.length) continue;
@@ -202,20 +206,26 @@ const checkTemperature =
         const { brightnessFactor = 1 } =
           (screensData && selectScreen(screensData, screens[0])) ?? {};
         for (const id of screens) {
-          const previous = health.screens[id];
+          const previous = getFreshScreenHealth(health, id, overheatProtection.interval, now);
           // A partial recovery cannot confirm cooling, even if the last full poll has expired.
-          health.screens[id] = calculateScreenHealth(
-            fresh ? previous : undefined,
-            [maximum, average, median],
-            minmax(100, desiredBrightness * brightnessFactor),
-            overheatProtection,
-            incomplete ? previous?.maxBrightness : undefined,
-          );
+          health.screens[id] = {
+            ...calculateScreenHealth(
+              previous,
+              [maximum, average, median],
+              minmax(100, desiredBrightness * brightnessFactor),
+              overheatProtection,
+              incomplete ? health.screens[id]?.maxBrightness : undefined,
+            ),
+            timestamp: now,
+          };
         }
       }
       const existingScreens = new Set(groups.flatMap(group => group.screens));
-      for (const id of Object.keys(health.screens)) {
-        if (!existingScreens.has(Number(id))) delete health.screens[id];
+      for (const [id, screen] of Object.entries(health.screens)) {
+        // Pin missed legacy readings to the old batch time before advancing it.
+        const timestamp = screen.timestamp ?? health.timestamp;
+        if (!existingScreens.has(Number(id)) || timestamp === undefined) delete health.screens[id];
+        else screen.timestamp = timestamp;
       }
       health.timestamp = now;
       await window.config.set('health', health);

@@ -51,6 +51,7 @@ export const localConfigSchema: Schema<StoredLocalConfig> = {
               minItems: 3,
             },
             maxBrightness: { type: 'integer' },
+            timestamp: { type: 'integer' },
           },
         },
         default: {},

@@ -292,11 +292,25 @@ export type Aggregations = [maximum: number, average: number, median: number];
 export type ScreenHealth = {
   aggregations: Aggregations;
   maxBrightness?: number;
+  /** Local time of this screen's last successful poll. Older snapshots only timestamp the batch. */
+  timestamp?: number;
 };
 export type Health = {
   screens: Record<string, ScreenHealth>;
   timestamp?: number;
 };
+
+export const getFreshScreenHealth = (
+  health: Health,
+  screenId: number,
+  interval: number | undefined,
+  now: number,
+): ScreenHealth | undefined => {
+  const screen = health.screens?.[screenId];
+  const timestamp = screen?.timestamp ?? health.timestamp;
+  return timestamp && interval && now - timestamp < 2 * interval * MINUTE ? screen : undefined;
+};
+
 export type LocalConfig = {
   hosts: CustomHost[];
   charonAddresses?: string[];

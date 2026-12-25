@@ -42,7 +42,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function createMonitor(factor = 1) {
+async function createMonitor(factor = 1, initial: StoredHealth = { screens: {} }) {
   vi.useFakeTimers();
   firstFactor = factor;
   const store = configureStore({
@@ -87,7 +87,7 @@ async function createMonitor(factor = 1) {
   });
   // IPC returns independent copies. Hold the first write until both limits are ready.
   const save = Promise.withResolvers<void>();
-  let stored: StoredHealth = { screens: {} };
+  let stored = initial;
   const set = vi.fn(async (_key: string, health: Health) => {
     const snapshot = encodeStoredHealth(structuredClone(health));
     await save.promise;
@@ -116,13 +116,75 @@ it.each([AggregationType.Maximum, AggregationType.Average, AggregationType.Media
     readings[second] = [40];
     save.resolve();
     await tick();
-    expect(saved().screens[1]).toEqual({ aggregations: [90, 90, 90], maxBrightness: 35 });
-    expect(saved().screens[2]).toEqual({ aggregations: [40, 40, 40] });
+    expect(saved().screens[1]).toEqual({
+      aggregations: [90, 90, 90],
+      maxBrightness: 35,
+      timestamp: Date.now(),
+    });
+    expect(saved().screens[2]).toEqual({ aggregations: [40, 40, 40], timestamp: Date.now() });
     expect(command).toHaveBeenCalledTimes(2);
     expect(command).toHaveBeenCalledWith(first, 'brightness', 35);
     expect(command).toHaveBeenCalledWith(second, 'brightness', 80);
   },
 );
+
+it('expires a silent screen at two intervals even when another screen keeps reporting', async () => {
+  const { readings, command, save, set, saved, tick } = await createMonitor();
+  save.resolve();
+  readings[second] = [40];
+  await tick();
+  const measuredAt = Date.now();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 75);
+
+  readings[first] = [];
+  readings[second] = [90];
+  command.mockClear();
+  await tick();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 75);
+  expect(command).toHaveBeenCalledWith(second, 'brightness', 75);
+  command.mockClear();
+  await tick();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 80);
+  expect(command).toHaveBeenCalledWith(second, 'brightness', 70);
+  expect(saved().screens[1].timestamp).toBe(measuredAt);
+  expect(saved().screens[2].timestamp).toBe(Date.now());
+  expect(saved().timestamp).toBe(Date.now());
+
+  // The recovered screen starts from desired brightness, not its expired limit.
+  command.mockClear();
+  readings[first] = [90.5];
+  await tick();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 75);
+  expect(saved().screens[1].timestamp).toBe(Date.now());
+  expect(set).toHaveBeenCalledTimes(4);
+});
+
+it('uses the original snapshot time for a legacy screen that misses the first poll', async () => {
+  const timestamp = Date.now();
+  const { readings, command, save, saved, tick } = await createMonitor(1, {
+    timestamp,
+    screens: { 1: { aggregations: [90, 90, 90], maxBrightness: 55 } },
+  });
+  readings[first] = [];
+  save.resolve();
+  await tick();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 55);
+  expect(saved().screens[1].timestamp).toBe(timestamp);
+  command.mockClear();
+  await tick();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 80);
+});
+
+it('does not activate an undated legacy limit when only another screen responds', async () => {
+  const { readings, command, save, tick } = await createMonitor(1, {
+    screens: { 1: { aggregations: [90, 90, 90], maxBrightness: 55 } },
+  });
+  readings[first] = [];
+  save.resolve();
+  await tick();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 80);
+  expect(command).toHaveBeenCalledWith(second, 'brightness', 75);
+});
 
 it('applies overheat limits to NiBUS commands only after saving the full poll', async () => {
   const { readings, command, save, set, tick } = await createMonitor();
@@ -131,8 +193,8 @@ it('applies overheat limits to NiBUS commands only after saving the full poll', 
   expect(set).toHaveBeenCalledExactlyOnceWith('health', {
     timestamp: Date.now(),
     screens: {
-      1: { aggregations: [90, 90, 90], maxBrightness: 75 },
-      2: { aggregations: [90, 90, 90], maxBrightness: 75 },
+      1: { aggregations: [90, 90, 90], maxBrightness: 75, timestamp: Date.now() },
+      2: { aggregations: [90, 90, 90], maxBrightness: 75, timestamp: Date.now() },
     },
   });
 

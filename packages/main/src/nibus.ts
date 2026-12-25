@@ -11,7 +11,7 @@ import tcpPortUsed from 'tcp-port-used';
 import config from './config';
 import bonjour from './bonjour';
 import getAllDisplays from './getAllDisplays';
-import { decodeStoredHealth } from './healthStorage';
+import { getBroadcastHealth } from './healthStorage';
 import { getBrightnessHistoryOn } from './history';
 import localConfig from './localConfig';
 import master from './MasterBrowser';
@@ -192,7 +192,7 @@ localConfig.onDidChange('health', health => {
   if (health && health.timestamp !== lastHealth) {
     lastHealth = health.timestamp;
     void service.server
-      .broadcast('health', decodeStoredHealth(health))
+      .broadcast('health', getBroadcastHealth(health))
       .catch(handleNibusMessageError);
   }
 });

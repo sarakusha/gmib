@@ -10,7 +10,7 @@ import type { Point } from '../util/MonotonicCubicSpline';
 import MonotonicCubicSpline from '../util/MonotonicCubicSpline';
 
 import { configForHost } from '/@common/config';
-import { asyncSerial, MINUTE, notEmpty } from '/@common/helpers';
+import { asyncSerial, getFreshScreenHealth, notEmpty } from '/@common/helpers';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import {
@@ -172,8 +172,8 @@ export const updateBrightness = createDebouncedAsyncThunk<
     const screens = ids
       ? (Array.isArray(ids) ? ids : [ids]).map(id => selectScreen(screensData, id))
       : selectScreens(screensData);
-    const { timestamp, screens: scr = {} } = await window.config.get('health');
-    const isValid = timestamp && interval && Date.now() - timestamp < 2 * interval * MINUTE;
+    const health = await window.config.get('health');
+    const now = Date.now();
     const hidBrightness =
       hid?.VID && hid.PID && hid.brightness != null
         ? Math.max(hid.brightness, hid.minBrightness ?? 0)
@@ -193,7 +193,8 @@ export const updateBrightness = createDebouncedAsyncThunk<
             if (brightnessFactor && brightnessFactor > 0)
               desired = Math.round(brightnessFactor * brightness);
             else if (useExternalKnob && hidBrightness != null) desired = hidBrightness;
-            const value = Math.min(desired, isValid ? (scr[screenId]?.maxBrightness ?? 100) : 100);
+            const limit = getFreshScreenHealth(health, screenId, interval, now)?.maxBrightness;
+            const value = Math.min(desired, limit ?? 100);
             return [
               ...serials.map(path => [path, value] as const),
               ...addresses

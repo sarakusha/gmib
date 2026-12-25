@@ -17,13 +17,15 @@ const encodeScreen = (screen: ScreenHealth): StoredScreenHealth => {
   ) {
     throw new TypeError('Invalid temperature aggregations');
   }
-  if (aggregations.every(Number.isInteger)) return { aggregations, maxBrightness };
+  const stored: StoredScreenHealth = { aggregations, maxBrightness };
+  if (screen.timestamp !== undefined) stored.timestamp = screen.timestamp;
+  if (aggregations.every(Number.isInteger)) return stored;
   // Older versions clear the entire local config if any aggregation is fractional.
   const [maximum, average, median] = aggregations;
   return {
+    ...stored,
     aggregations: [Math.round(maximum), Math.round(average), Math.round(median)],
     preciseAggregations: aggregations,
-    maxBrightness,
   };
 };
 
@@ -50,5 +52,20 @@ export const decodeStoredHealth = (health: StoredHealth): Health => ({
   ...health,
   screens: Object.fromEntries(
     Object.entries(health.screens ?? {}).map(([id, screen]) => [id, decodeScreen(screen)]),
+  ),
+});
+
+// NiBUS has one timestamp for the whole message. Never present an older reading as current.
+export const getBroadcastHealth = (health: StoredHealth): Health => ({
+  timestamp: health.timestamp,
+  screens: Object.fromEntries(
+    Object.entries(health.screens ?? {})
+      .filter(
+        ([, screen]) => screen.timestamp === undefined || screen.timestamp === health.timestamp,
+      )
+      .map(([id, stored]) => {
+        const { timestamp, ...screen } = decodeScreen(stored);
+        return [id, screen];
+      }),
   ),
 });
