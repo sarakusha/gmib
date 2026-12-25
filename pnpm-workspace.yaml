@@ -2,6 +2,8 @@ overrides:
   react: $react
   ws: $ws
   prettier: $prettier
+  # Native methods extend the codec's Session prototype. All transports must share it.
+  "@novastar/codec": "$@novastar/codec"
   # "@sarakusha/ebml": "link:../ebml"
   # '@nibus/core': file:.yalc/@nibus/core
   # "@nibus/detection": file:.yalc/@nibus/detection
@@ -38,8 +40,6 @@ allowBuilds:
   utf-8-validate: true
 
 patchedDependencies:
-  "@novastar/codec@3.0.0": patches/novastar-codec@3.0.0.patch
-  "@novastar/screen@3.4.0": patches/novastar-screen@3.4.0.patch
   bonjour-service@1.4.4: patches/bonjour-service@1.4.4.patch
 
 minimumReleaseAgeExclude:
@@ -47,8 +47,10 @@ minimumReleaseAgeExclude:
   - "@nibus/*"
   - "@sarakusha/ebml@0.0.8"
   - "@sarakusha/material-ui-chip-input"
+  - "@novastar/codec@3.5.0"
   - "@novastar/native"
+  - "@novastar/net@3.5.0"
   - "@novastar/screen"
-  - "@novastar/serial@3.2.0"
+  - "@novastar/serial@3.5.0"
   - "@novastar/taurus"
   - "@novastar/usb@0.1.0"

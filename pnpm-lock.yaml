@@ -8,10 +8,9 @@ overrides:
   react: ^19.3.1
   ws: ^8.22.0
   prettier: ^3.9.10
+  '@novastar/codec': 3.5.0
 
 patchedDependencies:
-  '@novastar/codec@3.0.0': c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c
-  '@novastar/screen@3.4.0': f7bf08c92b1308e7b22b7134c4fc463a272577df1ce8e1743b21e83cd38454e8
   bonjour-service@1.4.4: af014b2de2ddf7228b13ecb744ab6fe6c08d74f3fbdfd5171d76ffdd8789ecc8
 
 importers:
@@ -43,23 +42,23 @@ importers:
         specifier: ^3.1.0
         version: 3.1.0
       '@novastar/codec':
-        specifier: 3.0.0
-        version: 3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)
+        specifier: 3.5.0
+        version: 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/native':
         specifier: 3.4.0
         version: 3.4.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/net':
-        specifier: 3.0.0
-        version: 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
+        specifier: 3.5.0
+        version: 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/screen':
-        specifier: 3.4.0
-        version: 3.4.0(patch_hash=f7bf08c92b1308e7b22b7134c4fc463a272577df1ce8e1743b21e83cd38454e8)(debug@4.4.3)(iconv-lite@0.6.3)
+        specifier: 3.5.0
+        version: 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/serial':
-        specifier: 3.2.0
-        version: 3.2.0(debug@4.4.3)(iconv-lite@0.6.3)
+        specifier: 3.5.0
+        version: 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/taurus':
-        specifier: 0.4.2
-        version: 0.4.2(debug@4.4.3)(iconv-lite@0.6.3)
+        specifier: 0.4.3
+        version: 0.4.3(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/usb':
         specifier: 0.1.0
         version: 0.1.0(debug@4.4.3)(iconv-lite@0.6.3)
@@ -1406,8 +1405,8 @@ packages:
   '@nodable/entities@3.1.0':
     resolution: {integrity: sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ==}
 
-  '@novastar/codec@3.0.0':
-    resolution: {integrity: sha512-ppCmA7v40csWU81Y2b9bRzrfwHX1pzJcPRnEj61tvEH93v9n249BrA99ZBda6a3y9jv0FdzJHVikXe4fQlM+zg==}
+  '@novastar/codec@3.5.0':
+    resolution: {integrity: sha512-rXEZ+i87icthJP1IV8Mekx4hs1D3Vuv7Txe5nOZup0AsGgj2azYkFUjc5z88Spd4oJpFu2bO+NzCFq6OV4Zxiw==}
     engines: {node: '>=18'}
     peerDependencies:
       debug: ^4.3.3
@@ -1415,23 +1414,23 @@ packages:
   '@novastar/native@3.4.0':
     resolution: {integrity: sha512-nvEVSFEaY33Ge12P1RgHs+5CxFIt+U+GINWRhvxUlyvSBMfF1fW/4oumptvewlD1VLQ4erTOAiIMCQXpdmArCw==}
 
-  '@novastar/net@3.0.0':
-    resolution: {integrity: sha512-3li9Piqz7Ajv8wSuDttVwKbSjdLcAH28dTD6F76J4RWQO/fXLxkf9A5fOs/Pp4d5g89ZVKsDj2oU3Z+AaeSG9A==}
+  '@novastar/net@3.5.0':
+    resolution: {integrity: sha512-6spWaD1b+CEGs24Ojv3hO5CbX1VMNIQyMQM9qHu3sxm/4CfgrQmUzIE+P7HoD3N06W8dlpiEwnirCB46x53YTw==}
     peerDependencies:
       debug: ^4.3.3
 
-  '@novastar/screen@3.4.0':
-    resolution: {integrity: sha512-A3wlJc9M9Jefp1zBpFqQYCKOMIp0Lu5qGqRH0HHRn41u/4vFTYzD7mgD/k+UPd9VoRbij+lDay5qpcvrSwZgjg==}
+  '@novastar/screen@3.5.0':
+    resolution: {integrity: sha512-dHXfA+lUtgeOizRYVCz5wLHFQ/s4wMiFVDQ3KPtyAnXhxRaEHzexo6IW0WxvidOtbtiwMQaRxaDMeQtUYMDE0A==}
     peerDependencies:
       debug: ^4.3.3
 
-  '@novastar/serial@3.2.0':
-    resolution: {integrity: sha512-ZPAxj2udjHR4sVI3Vaft2QiFRKDvgFHpFjt5zi7KePRLUx+FVvbObwulIIBSACpOx5kUP2rzqIeVfCA5lB4xxw==}
+  '@novastar/serial@3.5.0':
+    resolution: {integrity: sha512-rcbOrtqhcW5nbXSIa+nzLNSeBEsKQiAVEqulRLJnCUWLund2iREbraZbOuaiAymdN3SnHe5fnE6tcdt1RCKrJw==}
     peerDependencies:
       debug: ^4.3.3
 
-  '@novastar/taurus@0.4.2':
-    resolution: {integrity: sha512-DHllv4JOrnr58X00XN62dYMTIXV+hN6w3kyOc1+ZqjJFnGmHi68OA63QXGNNlS2kDYH0aaioqY1Q4AvQSjrpKA==}
+  '@novastar/taurus@0.4.3':
+    resolution: {integrity: sha512-38MVXcTwvBDuN0m209ta1ARvVmScyYVSq7b4+FnVPRwVgKnj0T1l0A6I9mXMYtPvcFHibBf8eqLYSJ0MgA4Izw==}
 
   '@novastar/usb@0.1.0':
     resolution: {integrity: sha512-drhmhWEBTl/NF+gDwyU3lFzNJlj44e0V7cjAMYXJptniV/v4b90fHLzfCLyGc0nqSQrElUNLrZVs4OhJ/wjd5A==}
@@ -3368,18 +3367,11 @@ packages:
   fast-xml-builder@1.3.1:
     resolution: {integrity: sha512-pIM/1n3ntFXKYrUZwW7QCK0gAW7XY+wzj1YMIV3tLDvPj/V+zTGJK5e3/4WJfwj0qWw2ElNXiTixda/R+3YSug==}
 
-  fast-xml-builder@1.3.2:
-    resolution: {integrity: sha512-OX91VSlShLPDgRZV7tk/YQ4l8tT75QziF5Ixg8g4PFbCVPjuTWwN+yQfAxLJ0dufJpprdOd6HlM74Jhd39TcBQ==}
-
   fast-xml-builder@1.3.4:
     resolution: {integrity: sha512-BKUAe8H4sxOXpBILAojILqaAyQnqHvBRajhRAO+in9Qojq/4Moq4X3r8e29XcU+0rbyohDkflx7K4QZHtB9gpg==}
 
   fast-xml-parser@5.11.2:
     resolution: {integrity: sha512-R9iDuNrQYeQut46cn2r2wHKn4HYzVDvDm5J1wW+koZewykv0yuO2HChTYeZtrULyHIDM9cj9TUXloCsueCQUog==}
-    hasBin: true
-
-  fast-xml-parser@5.12.1:
-    resolution: {integrity: sha512-wR8dO/fx+z8C5exuem1e7BKOWvjsuzvjS/tvA/Xu3Z1zQqJGcXrPzXbcAiaMgp2KjreEROcTkmnnisrcmJ2hYQ==}
     hasBin: true
 
   fast-xml-parser@5.12.2:
@@ -3973,9 +3965,6 @@ packages:
 
   is-unsafe@2.0.2:
     resolution: {integrity: sha512-HgbIHPBH0KHHCcjLfGsCvhtPTVxjaAZlXjwdz7/GQC40SjSe4sfQsar8J5VFo8JOSbarkpV0OLG95bbaNd9aAQ==}
-
-  is-unsafe@2.0.3:
-    resolution: {integrity: sha512-ZBllczCCO267vgdFb6Tq3pv+LhHaCiGMdr+ZsuL+OopruAg7S+3ZDs1vD0RPC0uSrkjzbraxaGjtX1YBxjPeFQ==}
 
   is-unsafe@2.0.4:
     resolution: {integrity: sha512-H9vAIRrT2wGRwuNu3aj9L7RbsMfNT5tFa0UdnXs+hEedXa6Ai8WiXlqdeRsp6KMrH111S+NwyBlYEwDpSgXhlQ==}
@@ -7002,7 +6991,7 @@ snapshots:
 
   '@nodable/entities@3.1.0': {}
 
-  '@novastar/codec@3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/codec@3.5.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
       debug: 4.4.3
       pump: 3.0.4
@@ -7014,7 +7003,7 @@ snapshots:
 
   '@novastar/native@3.4.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
-      '@novastar/codec': 3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/codec': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       fp-ts: 2.16.11
       io-ts: 2.2.22(fp-ts@2.16.11)
       io-ts-types: 0.5.19(fp-ts@2.16.11)(io-ts@2.2.22(fp-ts@2.16.11))(monocle-ts@2.3.13(fp-ts@2.16.11))(newtype-ts@0.3.5(fp-ts@2.16.11)(monocle-ts@2.3.13(fp-ts@2.16.11)))
@@ -7026,26 +7015,26 @@ snapshots:
       - debug
       - iconv-lite
 
-  '@novastar/net@3.0.0(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/net@3.5.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
-      '@novastar/codec': 3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/codec': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       debug: 4.4.3
       tiny-typed-emitter: 2.1.0
     transitivePeerDependencies:
       - buffer
       - iconv-lite
 
-  '@novastar/screen@3.4.0(patch_hash=f7bf08c92b1308e7b22b7134c4fc463a272577df1ce8e1743b21e83cd38454e8)(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/screen@3.5.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
-      '@novastar/codec': 3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/codec': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/native': 3.4.0(debug@4.4.3)(iconv-lite@0.6.3)
-      '@novastar/net': 3.0.0(debug@4.4.3)(iconv-lite@0.6.3)
-      '@novastar/serial': 3.2.0(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/net': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/serial': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@sarakusha/lzma': 2.3.4
       '@zip.js/zip.js': 2.25.1
       adm-zip: 0.6.1
       debug: 4.4.3
-      fast-xml-parser: 5.12.1
+      fast-xml-parser: 5.12.2
       fp-ts: 2.16.11
       io-ts: 2.2.22(fp-ts@2.16.11)
       lodash: 4.18.1
@@ -7055,9 +7044,9 @@ snapshots:
       - iconv-lite
       - supports-color
 
-  '@novastar/serial@3.2.0(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/serial@3.5.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
-      '@novastar/codec': 3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/codec': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/native': 3.4.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@serialport/bindings-cpp': 13.0.1
       conf: 16.0.0
@@ -7069,9 +7058,9 @@ snapshots:
       - iconv-lite
       - supports-color
 
-  '@novastar/taurus@0.4.2(debug@4.4.3)(iconv-lite@0.6.3)':
+  '@novastar/taurus@0.4.3(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
-      '@novastar/codec': 3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/codec': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       typed-struct: 2.7.3(debug@4.4.3)(iconv-lite@0.6.3)
     transitivePeerDependencies:
       - buffer
@@ -7080,7 +7069,7 @@ snapshots:
 
   '@novastar/usb@0.1.0(debug@4.4.3)(iconv-lite@0.6.3)':
     dependencies:
-      '@novastar/codec': 3.0.0(patch_hash=c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c)(debug@4.4.3)(iconv-lite@0.6.3)
+      '@novastar/codec': 3.5.0(debug@4.4.3)(iconv-lite@0.6.3)
       '@novastar/native': 3.4.0(debug@4.4.3)(iconv-lite@0.6.3)
       usb: 2.17.0
     transitivePeerDependencies:
@@ -9150,11 +9139,6 @@ snapshots:
       path-expression-matcher: 1.6.2
       xml-naming: 0.3.0
 
-  fast-xml-builder@1.3.2:
-    dependencies:
-      path-expression-matcher: 1.6.2
-      xml-naming: 0.3.0
-
   fast-xml-builder@1.3.4:
     dependencies:
       path-expression-matcher: 1.6.2
@@ -9165,15 +9149,6 @@ snapshots:
       '@nodable/entities': 3.1.0
       fast-xml-builder: 1.3.1
       is-unsafe: 2.0.2
-      path-expression-matcher: 1.6.2
-      strnum: 2.5.1
-      xml-naming: 0.3.0
-
-  fast-xml-parser@5.12.1:
-    dependencies:
-      '@nodable/entities': 3.1.0
-      fast-xml-builder: 1.3.2
-      is-unsafe: 2.0.3
       path-expression-matcher: 1.6.2
       strnum: 2.5.1
       xml-naming: 0.3.0
@@ -9840,8 +9815,6 @@ snapshots:
   is-unicode-supported@2.1.0: {}
 
   is-unsafe@2.0.2: {}
-
-  is-unsafe@2.0.3: {}
 
   is-unsafe@2.0.4: {}
 

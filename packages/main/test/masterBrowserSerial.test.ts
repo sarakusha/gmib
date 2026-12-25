@@ -50,6 +50,11 @@ function mockSender(initialPower: boolean, path?: string) {
           reply.head = RESPONSE;
           reply.serno = request.serno;
           reply.destination = request.source;
+          reply.source = request.destination;
+          reply.deviceType = request.deviceType;
+          reply.port = request.port;
+          reply.rcvIndex = request.rcvIndex;
+          reply.io = request.io;
           reply.address = request.address;
           reply.length = request.length;
           reply.data.fill(0);
