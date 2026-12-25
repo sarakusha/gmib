@@ -17,7 +17,6 @@ import { ChipTypeEnum } from '@novastar/native/ChipType';
 import { DviSelectModeEnum } from '@novastar/native/DviSelectMode';
 import type { BrightnessRGBV } from '@novastar/screen';
 import { getScreenLocation } from '@novastar/screen/getScreenLocation';
-import debounce from 'lodash/debounce';
 import React, { useCallback, useEffect } from 'react';
 
 import {
@@ -86,6 +85,103 @@ const getTaurusLoginError = (error: unknown): string => {
   return 'Не удалось войти в Taurus';
 };
 
+function brightnessError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (error && typeof error === 'object') {
+    if ('data' in error && typeof error.data === 'string') {
+      const message = error.data.trim();
+      if (message && !message.startsWith('<')) return message;
+    }
+    if ('status' in error && error.status === 'FETCH_ERROR') return 'Нет связи с сервером GMIB';
+    if ('status' in error && error.status === 'TIMEOUT_ERROR')
+      return 'Сервер GMIB не ответил вовремя';
+  }
+  return 'Сервер GMIB не подтвердил запись';
+}
+
+const TaurusBrightnessRows: React.FC<{
+  path: string;
+  taurus: NonNullable<Novastar['taurus']>;
+}> = ({ path, taurus }) => {
+  const { authenticated, brightness } = taurus;
+  const [setBrightness] = useSetBrightnessMutation();
+  const [confirmed, setConfirmed] = React.useState(brightness);
+  const [draft, setDraft] = React.useState<number>();
+  const [error, setError] = React.useState<string>();
+
+  useEffect(() => {
+    if (brightness !== undefined) setConfirmed(brightness);
+  }, [brightness]);
+
+  useEffect(() => {
+    if (draft === undefined) return;
+    if (!authenticated) {
+      setDraft(undefined);
+      setError('Нет соединения с Taurus');
+      return;
+    }
+    // Each edit owns its timer and reply, even when a later edit repeats the same value.
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void setBrightness({ path, screen: -1, value: draft, persist: true })
+        .unwrap()
+        .then(
+          () => {
+            if (!active) return;
+            setConfirmed(draft);
+            setDraft(undefined);
+          },
+          reason => {
+            if (!active) return;
+            setError(brightnessError(reason));
+            setDraft(undefined);
+          },
+        );
+    }, TAURUS_BRIGHTNESS_DEBOUNCE_MS);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [authenticated, draft, path, setBrightness]);
+
+  return (
+    <>
+      <TableRow>
+        <NameCell>Яркость</NameCell>
+        {authenticated ? (
+          <EditCell
+            name="taurusBrightness"
+            type="number"
+            value={draft ?? confirmed ?? ''}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            align="right"
+            dirty={draft !== undefined}
+            onChangeProperty={(_name, value) => {
+              if (value === '') return;
+              setError(undefined);
+              setDraft(minmax(100, Number(value)));
+            }}
+          />
+        ) : (
+          <ValueCell align="right">{confirmed === undefined ? '—' : `${confirmed}%`}</ValueCell>
+        )}
+      </TableRow>
+      {error && (
+        <TableRow>
+          <ValueCell colSpan={2}>
+            <Box role="alert" sx={{ color: 'error.main', overflowWrap: 'anywhere' }}>
+              Не удалось изменить яркость. {error}
+            </Box>
+          </ValueCell>
+        </TableRow>
+      )}
+    </>
+  );
+};
+
 const NovastarDeviceTab: React.FC<{ device: Novastar | undefined; selected?: boolean }> = ({
   device,
   selected = false,
@@ -139,47 +235,7 @@ const NovastarDeviceTab: React.FC<{ device: Novastar | undefined; selected?: boo
   const [password, setPassword] = React.useState('');
   const [loginTaurus, { isLoading: isLoggingIn }] = useLoginTaurusMutation();
   const [loginError, setLoginError] = React.useState<string>();
-  const [taurusBrightness, setTaurusBrightness] = React.useState(100);
-  const [taurusBrightnessDirty, setTaurusBrightnessDirty] = React.useState(false);
-  const pendingTaurusBrightness = React.useRef<number | undefined>(undefined);
-  const [setBrightness] = useSetBrightnessMutation();
   const [setTaurusDisplayMode, displayModeState] = useSetTaurusDisplayModeMutation();
-  const setTaurusBrightnessDebounced = React.useMemo(
-    () =>
-      debounce((nextPath: string, value: number) => {
-        void setBrightness({ path: nextPath, screen: -1, value, persist: true })
-          .unwrap()
-          .then(() => {
-            if (pendingTaurusBrightness.current === value) {
-              setTaurusBrightnessDirty(false);
-            }
-          })
-          .catch(() => undefined);
-      }, TAURUS_BRIGHTNESS_DEBOUNCE_MS),
-    [setBrightness],
-  );
-  useEffect(
-    () => () => {
-      setTaurusBrightnessDebounced.cancel();
-    },
-    [setTaurusBrightnessDebounced],
-  );
-  useEffect(() => {
-    if (!taurusBrightnessDirty && device?.taurus?.brightness !== undefined) {
-      setTaurusBrightness(device.taurus.brightness);
-    }
-  }, [device?.taurus?.brightness, taurusBrightnessDirty]);
-  const taurusBrightnessChanged = useCallback(
-    (_name: string, value: unknown) => {
-      if (!path) return;
-      const brightness = minmax(100, Number(value));
-      pendingTaurusBrightness.current = brightness;
-      setTaurusBrightness(brightness);
-      setTaurusBrightnessDirty(true);
-      setTaurusBrightnessDebounced(path, brightness);
-    },
-    [path, setTaurusBrightnessDebounced],
-  );
 
   if (!device) return null;
   if (device.taurus) {
@@ -228,27 +284,7 @@ const NovastarDeviceTab: React.FC<{ device: Novastar | undefined; selected?: boo
                   {taurus.width}x{taurus.height}
                 </ValueCell>
               </TableRow>
-              <TableRow>
-                <NameCell>Яркость</NameCell>
-                {taurus.authenticated ? (
-                  <EditCell
-                    name="taurusBrightness"
-                    type="number"
-                    value={taurusBrightness}
-                    min={0}
-                    max={100}
-                    step={1}
-                    unit="%"
-                    align="right"
-                    dirty={taurusBrightnessDirty}
-                    onChangeProperty={taurusBrightnessChanged}
-                  />
-                ) : (
-                  <ValueCell align="right">
-                    {taurus.brightness === undefined ? '—' : `${taurus.brightness}%`}
-                  </ValueCell>
-                )}
-              </TableRow>
+              <TaurusBrightnessRows key={device.path} path={device.path} taurus={taurus} />
               <TableRow>
                 <NameCell>Режим показа</NameCell>
                 <ValueCell align="right">
