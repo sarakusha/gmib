@@ -43,10 +43,6 @@ const byLabel = (label: string) =>
   container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`);
 const button = (text: string) =>
   [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === text);
-const confirmation = (text: string) =>
-  [...container.querySelectorAll('label')]
-    .find(item => item.textContent?.includes(text))
-    ?.querySelector('input');
 const click = async (item?: HTMLElement | null) => {
   if (!item) throw new Error('Missing control');
   await act(() => {
@@ -89,11 +85,15 @@ it('keeps firmware separate and excludes unavailable cards from NCP writes', asy
   expect(byLabel('Выбрать все доступные карты')).toBeNull();
   expect(byLabel('Порт 1, карта 2')?.disabled).toBe(true);
   expect(byLabel('Порт 1, карта 1')?.checked).toBe(false);
-  await click(byLabel('Порт 1, карта 1'));
   expect(button('Применить NCP')?.disabled).toBe(true);
-  await click(confirmation('Модель кабинета'));
   expect(button('Прошить карты')?.disabled).toBe(true);
+  await click(byLabel('Порт 1, карта 1'));
+  expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+  expect(button('Применить NCP')?.disabled).toBe(false);
+  expect(button('Прошить карты')?.disabled).toBe(false);
   await click(button('Применить NCP'));
+  expect(window.confirm).toHaveBeenCalledOnce();
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('Порт 1, карта 1 — 0x0007'));
   expect(api.apply).toHaveBeenCalledWith({
     path,
     filename: 'test.ncp',
@@ -131,10 +131,9 @@ it('selects only available rows and disables firmware when model IDs differ', as
   expect(byLabel('Порт 1, карта 2')?.checked).toBe(false);
   expect(byLabel('Порт 2, карта 1')?.checked).toBe(true);
   expect(button('Прошить карты')).toBeUndefined();
-  await click(confirmation('Модель кабинета'));
   await click(byLabel('Порт 2, карта 1'));
-  expect(button('Применить NCP')?.disabled).toBe(true);
-  expect(button('Прошить карты')?.disabled).toBe(true);
+  expect(button('Применить NCP')?.disabled).toBe(false);
+  expect(button('Прошить карты')?.disabled).toBe(false);
 });
 
 it('identifies incompatible cards by port and model and limits the warning to three rows', async () => {
@@ -160,7 +159,7 @@ it('identifies incompatible cards by port and model and limits the warning to th
   expect(button('Прошить карты')).toBeUndefined();
 });
 
-it('drops stale selections and approvals after firmware updates', async () => {
+it('drops stale selections after firmware updates', async () => {
   const firmware = { ...cabinet.firmware, modelId: 0x4802, model: 'A10s Pro' };
   api.inspect
     .mockReturnValueOnce(
@@ -180,11 +179,11 @@ it('drops stale selections and approvals after firmware updates', async () => {
     );
   await click(byLabel('Выбрать NCP'));
   await click(byLabel('Порт 1, карта 1'));
-  await click(confirmation('Модель кабинета'));
   await click(container.querySelector('summary'));
-  await click(confirmation('Модель карт'));
   await click(button('Прошить карты'));
+  expect(window.confirm).toHaveBeenCalledOnce();
   expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('A10s Pro (0x4802)'));
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('Если питание прервётся'));
   expect(api.firmware).toHaveBeenCalledWith({
     path,
     filename: 'test.ncp',
@@ -196,7 +195,6 @@ it('drops stale selections and approvals after firmware updates', async () => {
   expect(byLabel('Порт 1, карта 1')?.checked).toBe(false);
   expect(button('Применить NCP')?.disabled).toBe(true);
   await click(byLabel('Порт 1, карта 2'));
-  await click(confirmation('Модель кабинета'));
   await click(button('Применить NCP'));
   expect(api.apply).toHaveBeenCalledWith(
     expect.objectContaining({ targets: [{ port: 0, receivingCard: 1 }] }),
@@ -228,26 +226,42 @@ it('keeps DATA edits visible even when the table is collapsed', async () => {
     dataGroupOrder: [1, 0],
   });
   expect(api.apply).not.toHaveBeenCalled();
+  await click(byLabel('Порт 1, карта 1'));
+  vi.mocked(window.confirm).mockReturnValue(false);
+  await click(button('Применить NCP'));
+  expect(window.confirm).toHaveBeenCalledWith(
+    expect.stringContaining('Изменится порядок DATA-групп'),
+  );
+  expect(api.apply).not.toHaveBeenCalled();
 });
 
-it('retains the selection but requires fresh approvals when returning to the same player', async () => {
+it('asks once per operation, preserves selection after cancel and confirms again after returning', async () => {
+  api.inspect.mockReturnValue(
+    reply({ ...preview, cabinets: [{ ...cabinet, cardModel: 'Custom' }] }),
+  );
   await click(byLabel('Выбрать NCP'));
   await click(byLabel('Порт 1, карта 1'));
-  await click(confirmation('Модель кабинета'));
   await click(container.querySelector('summary'));
-  await click(confirmation('Модель карт'));
   vi.mocked(window.confirm).mockReturnValue(false);
   await click(button('Применить NCP'));
   await click(button('Прошить карты'));
   expect(window.confirm).toHaveBeenCalledTimes(2);
+  expect(window.confirm).toHaveBeenNthCalledWith(
+    1,
+    expect.stringContaining('Модель карты в NCP: Custom'),
+  );
+  expect(window.confirm).toHaveBeenNthCalledWith(2, expect.stringContaining('Прошить test.bin'));
   expect(api.apply).not.toHaveBeenCalled();
   expect(api.firmware).not.toHaveBeenCalled();
 
   act(() => root.render(null));
   act(() => root.render(<TaurusNcpConfiguration path={path} />));
   expect(byLabel('Порт 1, карта 1')?.checked).toBe(true);
-  expect(button('Применить NCP')?.disabled).toBe(true);
-  expect(button('Прошить карты')?.disabled).toBe(true);
+  await click(button('Применить NCP'));
+  await click(button('Прошить карты'));
+  expect(window.confirm).toHaveBeenCalledTimes(4);
+  expect(api.apply).not.toHaveBeenCalled();
+  expect(api.firmware).not.toHaveBeenCalled();
 });
 
 it('preserves DATA on the same topology and requires inspection after an SCR change', async () => {
@@ -273,7 +287,6 @@ it('preserves DATA on the same topology and requires inspection after an SCR cha
   render('original');
   expect(byLabel('Порт 1, карта 1')?.checked).toBe(true);
   expect(button('Сохранить новый NCP')).toBeDefined();
-  await click(confirmation('Модель кабинета'));
   render('changed');
   expect(container.textContent).toContain('Топология изменилась');
   expect(button('Применить NCP')).toBeUndefined();
@@ -309,7 +322,6 @@ it('switches card formats, keeps the NCP on cancel and clears its saved preview'
   expect(container.textContent).toContain('test.ncp');
   expect(api.inspect).toHaveBeenCalledWith({ path, filename: '/test.ncp' });
   await click(byLabel('Порт 1, карта 1'));
-  await click(confirmation('Модель кабинета'));
   await pick();
   expect(onCardFile).toHaveBeenCalledTimes(1);
   expect(button('Применить NCP')?.disabled).toBe(false);

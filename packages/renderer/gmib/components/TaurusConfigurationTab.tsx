@@ -1,7 +1,7 @@
 import GridIcon from '@mui/icons-material/GridView';
 import RestoreIcon from '@mui/icons-material/Restore';
 import SaveAltIcon from '@mui/icons-material/SaveAlt';
-import { Alert, Button, Checkbox, FormControlLabel, Stack } from '@mui/material';
+import { Alert, Button, Stack } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 
@@ -55,7 +55,6 @@ const TaurusConfigurationTab: React.FC<{
   const { enqueueSnackbar } = useSnackbar();
   const [showLayout, setShowLayout] = useState(false);
   const [filename, setFilename] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
   const {
     data: state,
     error: stateError,
@@ -81,7 +80,6 @@ const TaurusConfigurationTab: React.FC<{
     previousPath.current = path;
     setShowLayout(false);
     setFilename('');
-    setConfirmed(false);
     resetInspection();
   }, [path, resetInspection]);
 
@@ -94,7 +92,6 @@ const TaurusConfigurationTab: React.FC<{
       }) ?? [];
     if (!selectedFile || !path) return;
     setFilename(selectedFile);
-    setConfirmed(false);
     void inspect({ path, filename: selectedFile })
       .unwrap()
       .catch(() => undefined);
@@ -102,7 +99,17 @@ const TaurusConfigurationTab: React.FC<{
 
   const applyConfiguration = useCallback(() => {
     if (!path || !filename || !inspection) return;
-    if (!window.confirm(`Заменить топологию Taurus на ${totalSize(inspection.target)}?`)) return;
+    const warnings = inspection.warnings.map(warning => {
+      const differences = warning.split('; ');
+      return differences.length > 3
+        ? `${differences.slice(0, 3).join('; ')}… Ещё отличий: ${differences.length - 3}.`
+        : warning;
+    });
+    const message = [
+      `Применить SCR и заменить топологию Taurus на ${totalSize(inspection.target)}?`,
+      ...warnings,
+    ].join('\n\n');
+    if (!window.confirm(message)) return;
     void apply({ path, filename })
       .unwrap()
       .then(() => {
@@ -111,7 +118,6 @@ const TaurusConfigurationTab: React.FC<{
         });
         resetInspection();
         setFilename('');
-        setConfirmed(false);
       })
       .catch(() => undefined);
   }, [apply, enqueueSnackbar, filename, inspection, path, resetInspection]);
@@ -125,7 +131,6 @@ const TaurusConfigurationTab: React.FC<{
       .then(() => {
         resetInspection();
         setFilename('');
-        setConfirmed(false);
         enqueueSnackbar('Предыдущая топология Taurus восстановлена', { variant: 'success' });
       })
       .catch(() => undefined);
@@ -145,7 +150,6 @@ const TaurusConfigurationTab: React.FC<{
     errorMessage(applyState.error) ??
     errorMessage(restoreState.error);
   const cardsDisabled = busy || !state || Boolean(stateError || device?.isBusy);
-  const warningsConfirmed = !inspection?.warnings.length || confirmed;
 
   return (
     <Stack spacing={2.5} sx={{ pb: 2, display: selected ? 'flex' : 'none' }}>
@@ -199,18 +203,6 @@ const TaurusConfigurationTab: React.FC<{
         {inspection?.warnings.map(warning => (
           <TopologyWarning key={warning} warning={warning} />
         ))}
-        {Boolean(inspection?.warnings.length) && (
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={confirmed}
-                disabled={busy}
-                onChange={event => setConfirmed(event.target.checked)}
-              />
-            }
-            label="Размеры, карты и порядок подключения проверены"
-          />
-        )}
         {(state?.backupAvailable || inspection) && (
           <Stack
             direction="row"
@@ -231,7 +223,7 @@ const TaurusConfigurationTab: React.FC<{
               <Button
                 variant="contained"
                 startIcon={<SaveAltIcon />}
-                disabled={busy || !warningsConfirmed || device?.isBusy}
+                disabled={busy || device?.isBusy}
                 onClick={applyConfiguration}
               >
                 Применить SCR

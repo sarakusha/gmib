@@ -9,7 +9,6 @@ import {
   Button,
   Checkbox,
   FormControl,
-  FormControlLabel,
   IconButton,
   InputLabel,
   MenuItem,
@@ -133,8 +132,6 @@ const TaurusNcpConfiguration: React.FC<{
   const [selectedTargets, setSelectedTargets] = useState<Set<string>>(
     new Set(savedSession?.selectedTargets),
   );
-  const [confirmed, setConfirmed] = useState(false);
-  const [firmwareConfirmed, setFirmwareConfirmed] = useState(false);
   const [dataGroupOrder, setDataGroupOrder] = useState<number[]>(
     savedSession?.dataGroupOrder ?? [],
   );
@@ -193,17 +190,10 @@ const TaurusNcpConfiguration: React.FC<{
       ),
     [availableTargets, selectedTargets],
   );
-  const changeSelection = (targets: Set<string>) => {
-    setSelectedTargets(targets);
-    setConfirmed(false);
-    setFirmwareConfirmed(false);
-  };
 
   const resetSelection = (selectedFile: string) => {
     setFilename(selectedFile);
     setCabinetIndex(0);
-    setConfirmed(false);
-    setFirmwareConfirmed(false);
     setPreview(undefined);
     setSelectedTargets(new Set());
     setDataGroupOrder([]);
@@ -246,10 +236,13 @@ const TaurusNcpConfiguration: React.FC<{
   };
 
   const applyConfiguration = useCallback(() => {
-    if (!inspection || !filename || !cabinet || !selected.length || !confirmed) return;
+    if (!inspection || !filename || !cabinet || !selected.length) return;
     if (
       !window.confirm(
-        `Применить «${cabinet.name}» к выбранным приёмным картам (${selected.length})?`,
+        `Применить NCP «${cabinet.name}»?\n` +
+          `Модель карты в NCP: ${cabinet.cardModel || 'не указана'}\n` +
+          (dataGroupsReordered ? 'Изменится порядок DATA-групп.\n' : '') +
+          `Выбрано карт: ${selected.length}\n${describeTargets(selected)}`,
       )
     ) {
       return;
@@ -271,7 +264,6 @@ const TaurusNcpConfiguration: React.FC<{
           `Конфигурация кабинета применена: ${result.completed}/${result.total || selected.length}`,
           { variant: 'success' },
         );
-        setConfirmed(false);
       })
       .catch(() => undefined);
   }, [
@@ -279,7 +271,6 @@ const TaurusNcpConfiguration: React.FC<{
     apply,
     cabinet,
     cabinetIndex,
-    confirmed,
     dataGroupOrder,
     dataGroupsReordered,
     enqueueSnackbar,
@@ -297,7 +288,6 @@ const TaurusNcpConfiguration: React.FC<{
       [next[index], next[target]] = [next[target], next[index]];
       return next;
     });
-    setConfirmed(false);
   }, []);
 
   const saveReorderedNcp = useCallback(() => {
@@ -338,27 +328,14 @@ const TaurusNcpConfiguration: React.FC<{
   const incompatibleFirmware = incompatibleTargets.length > 0;
 
   const applyFirmwareUpdate = useCallback(() => {
-    if (
-      !inspection ||
-      !filename ||
-      !firmware ||
-      !selected.length ||
-      incompatibleFirmware ||
-      !firmwareConfirmed
-    ) {
+    if (!inspection || !filename || !firmware || !selected.length || incompatibleFirmware) {
       return;
     }
-    const targets = selected
-      .map(
-        target =>
-          `порт ${target.port + 1}, карта ${target.receivingCard + 1} (${target.x}, ${target.y})`,
-      )
-      .join('\n');
     if (
       !window.confirm(
         `Прошить ${firmware.filename}\n` +
           `Модель: ${firmwareModel || 'не указана'}\n` +
-          `Выбранные карты:\n${targets}\n\nНе отключайте питание до завершения операции.`,
+          `Выбрано карт: ${selected.length}\n${describeTargets(selected)}\n\nЕсли питание прервётся, карты могут выйти из строя. Дождитесь окончания прошивки.`,
       )
     ) {
       return;
@@ -378,8 +355,6 @@ const TaurusNcpConfiguration: React.FC<{
         enqueueSnackbar(`Прошивка карт обновлена: ${result.completed}/${result.total}`, {
           variant: 'success',
         });
-        setFirmwareConfirmed(false);
-        setConfirmed(false);
         setSelectedTargets(new Set());
         setPreview(undefined);
         void inspect({ path, filename })
@@ -396,7 +371,6 @@ const TaurusNcpConfiguration: React.FC<{
     filename,
     firmware,
     firmwareModel,
-    firmwareConfirmed,
     incompatibleFirmware,
     inspect,
     inspection,
@@ -473,8 +447,6 @@ const TaurusNcpConfiguration: React.FC<{
                       block => block.index,
                     ) ?? [],
                   );
-                  setConfirmed(false);
-                  setFirmwareConfirmed(false);
                 }}
               >
                 {inspection.cabinets.map(item => (
@@ -580,7 +552,7 @@ const TaurusNcpConfiguration: React.FC<{
                             }
                             disabled={busy}
                             onChange={event =>
-                              changeSelection(
+                              setSelectedTargets(
                                 new Set(
                                   event.target.checked
                                     ? availableTargets.map(target =>
@@ -621,7 +593,7 @@ const TaurusNcpConfiguration: React.FC<{
                                 const next = new Set(selectedTargets);
                                 if (event.target.checked) next.add(key);
                                 else next.delete(key);
-                                changeSelection(next);
+                                setSelectedTargets(next);
                               }}
                             />
                           </TableCell>
@@ -667,21 +639,10 @@ const TaurusNcpConfiguration: React.FC<{
           )}
           {availableTargets.length > 0 && (
             <Stack direction="row" sx={actionSx}>
-              <FormControlLabel
-                sx={{ mx: 0 }}
-                control={
-                  <Checkbox
-                    checked={confirmed}
-                    disabled={busy || !selected.length}
-                    onChange={event => setConfirmed(event.target.checked)}
-                  />
-                }
-                label="Модель кабинета и выбор карт проверены"
-              />
               <Button
                 variant="contained"
                 startIcon={<MemoryIcon />}
-                disabled={busy || !selected.length || !confirmed}
+                disabled={busy || !selected.length}
                 onClick={applyConfiguration}
               >
                 Применить NCP
@@ -722,22 +683,11 @@ const TaurusNcpConfiguration: React.FC<{
                 ) : (
                   availableTargets.length > 0 && (
                     <Stack direction="row" sx={actionSx}>
-                      <FormControlLabel
-                        sx={{ mx: 0 }}
-                        control={
-                          <Checkbox
-                            checked={firmwareConfirmed}
-                            disabled={busy || !selected.length}
-                            onChange={event => setFirmwareConfirmed(event.target.checked)}
-                          />
-                        }
-                        label="Модель карт проверена, питание стабильно"
-                      />
                       <Button
                         variant="contained"
                         color="error"
                         startIcon={<SystemUpdateAltIcon />}
-                        disabled={busy || !selected.length || !firmwareConfirmed}
+                        disabled={busy || !selected.length}
                         onClick={applyFirmwareUpdate}
                       >
                         Прошить карты

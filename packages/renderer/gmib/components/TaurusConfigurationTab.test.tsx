@@ -59,10 +59,6 @@ const button = (text: string) =>
   [...container.querySelectorAll('button')].find(
     item => item.textContent?.trim() === text || item.getAttribute('aria-label') === text,
   );
-const checkbox = (text: string) =>
-  [...container.querySelectorAll('label')]
-    .find(item => item.textContent?.includes(text))
-    ?.querySelector('input');
 const click = async (item?: HTMLElement | null) => {
   if (!item) throw new Error('Missing control');
   await act(() => {
@@ -104,25 +100,35 @@ it('shows the current layout on demand and compares it with SCR before a confirm
   expect(byLabel('На контроллере')).toBeTruthy();
   expect(byLabel('Из SCR')).toBeTruthy();
   expect(container.textContent).toContain('Изменился порт');
-  expect(button('Применить SCR')?.disabled).toBe(true);
-  await click(checkbox('Размеры, карты'));
+  expect(button('Применить SCR')?.disabled).toBe(false);
+  await click(button('Применить SCR'));
+  expect(window.confirm).toHaveBeenCalledOnce();
+  expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('960×120'));
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('Изменился порт'));
+  expect(api.apply).not.toHaveBeenCalled();
+  await click(byLabel('Выбрать SCR'));
+  expect(button('Применить SCR')?.disabled).toBe(false);
+  vi.mocked(window.confirm).mockReturnValue(true);
+  await click(button('Применить SCR'));
+  expect(window.confirm).toHaveBeenCalledTimes(2);
+  expect(api.apply).toHaveBeenCalledWith({ path, filename: 'test.scr' });
+  expect(button('Применить SCR')).toBeUndefined();
+});
+
+it('keeps the final SCR confirmation when the topology has no warnings', async () => {
+  api.inspect.mockReturnValue({ target: topology([card(0, 0)]), warnings: [] });
+  render();
+  await click(byLabel('Выбрать SCR'));
   await click(button('Применить SCR'));
   expect(window.confirm).toHaveBeenCalledOnce();
   expect(api.apply).not.toHaveBeenCalled();
-  await click(byLabel('Выбрать SCR'));
-  expect(button('Применить SCR')?.disabled).toBe(true);
-  await click(checkbox('Размеры, карты'));
-  vi.mocked(window.confirm).mockReturnValue(true);
-  await click(button('Применить SCR'));
-  expect(api.apply).toHaveBeenCalledWith({ path, filename: 'test.scr' });
-  expect(button('Применить SCR')).toBeUndefined();
 });
 
 it('clears layout and SCR when switching players without offering the legacy flash command', async () => {
   render();
   await click(button('Схема'));
   await click(byLabel('Выбрать SCR'));
-  await click(checkbox('Размеры, карты'));
   expect(container.textContent).not.toContain('Коррекция с плат');
   render(undefined, 'taurus:456');
   expect(byLabel('Текущая схема')).toBeNull();
