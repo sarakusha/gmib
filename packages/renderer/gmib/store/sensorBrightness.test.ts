@@ -1,7 +1,13 @@
 import { configureStore } from '@reduxjs/toolkit';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import configSlice, { setAutobrightness, setSpline } from './configSlice';
+import configSlice, {
+  setAutobrightness,
+  setLocationProp,
+  setNightMode,
+  setSpline,
+  setSunSpline,
+} from './configSlice';
 import { BRIGHTNESS_INTERVAL } from './configThunks';
 import currentSlice from './currentSlice';
 import devicesSlice from './devicesSlice';
@@ -112,5 +118,36 @@ it('calculates brightness from the median of the most recently reporting sensor'
     expect(store.getState().config.brightness).toBe(50);
   } finally {
     store.dispatch(setAutobrightness(false));
+  }
+});
+
+it.each([
+  ['2026-03-08T22:00:00', 15],
+  ['2026-03-08T06:00:00', 60],
+  ['2026-11-01T21:59:00', 60],
+  ['2026-11-01T05:59:00', 15],
+] as const)('uses the local clock for night and solar brightness at %s', async (time, expected) => {
+  vi.stubEnv('TZ', 'America/New_York');
+  vi.stubGlobal('nibus', { sendConfig: vi.fn() });
+  const store = createSensorStore();
+  try {
+    vi.setSystemTime(new Date(time).getTime() - BRIGHTNESS_INTERVAL);
+    store.dispatch(setLocationProp(['latitude', 40]));
+    store.dispatch(setLocationProp(['longitude', -74]));
+    store.dispatch(setNightMode({ start: '22:00', end: '06:00', brightness: 15 }));
+    store.dispatch(setSpline([]));
+    store.dispatch(
+      setSunSpline([
+        ['time:06:00', 60],
+        ['time:12:00', 90],
+        ['time:21:59', 60],
+      ]),
+    );
+    store.dispatch(setAutobrightness(true));
+    await vi.advanceTimersByTimeAsync(BRIGHTNESS_INTERVAL);
+    expect(store.getState().config.brightness).toBe(expected);
+  } finally {
+    store.dispatch(setAutobrightness(false));
+    vi.unstubAllEnvs();
   }
 });

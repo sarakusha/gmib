@@ -64,12 +64,6 @@ const MINUTE_MS = 60 * 1000;
 const timePattern = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const timeReferencePattern = /^time:([01]\d|2[0-3]):([0-5]\d)$/;
 
-const getDayStart = (date: Date): Date =>
-  new Date(date.getFullYear(), date.getMonth(), date.getDate());
-
-const getTime = (date: Date, dayStart = getDayStart(date)): number =>
-  date.getTime() - dayStart.getTime();
-
 const getTimeOfDay = (date: Date): number =>
   (date.getHours() * 60 + date.getMinutes()) * MINUTE_MS +
   date.getSeconds() * 1000 +
@@ -88,7 +82,7 @@ const getNightModeBrightness = (
   const endTime = getTimeValue(end);
   if (startTime === undefined || endTime === undefined || brightness === undefined)
     return undefined;
-  const now = getTime(date);
+  const now = getTimeOfDay(date);
   const active =
     startTime <= endTime ? now >= startTime && now < endTime : now >= startTime || now < endTime;
   return active ? getValue(Math.round(brightness), 0, 100) : undefined;
@@ -139,7 +133,7 @@ const calculateSunBrightness = (
       return time === undefined ? undefined : [time, brightness];
     })
     .filter(notEmpty);
-  const result = interpolateCyclicSpline(points, getTime(date));
+  const result = interpolateCyclicSpline(points, getTimeOfDay(date));
   return result === undefined ? undefined : getValue(Math.round(result), 0, 100);
 };
 
@@ -270,21 +264,19 @@ const calculateBrightness = createAsyncThunk<void, void, AppThunkConfig>(
     }
     const { latitude, longitude } = selectLocation(state) ?? {};
     const isValidLocation = latitude !== undefined && longitude !== undefined;
-    if (spline) {
-      const safeData = sortBy(spline.filter(notEmpty), ([lux]) => lux);
-      const [min] = safeData;
-      const max = safeData[safeData.length - 1];
-      const [minLux, minBrightness] = min;
-      const [maxLux, maxBrightness] = max;
-      // debug(`min: ${minBrightness}, max: ${maxBrightness}`);
-      if (illuminance !== undefined) {
-        // На показаниях датчика
-        const illuminanceSpline = new MonotonicCubicSpline(
-          safeData.map<Point>(([lux, bright]) => [Math.log(1 + lux), bright]),
-        );
-        if (illuminance <= minLux) brightness = minBrightness;
-        else if (illuminance >= maxLux) brightness = maxBrightness;
-        else brightness = Math.round(illuminanceSpline.interpolate(Math.log(1 + illuminance)));
+    if (spline?.length && illuminance !== undefined) {
+      const points = sortBy(spline.filter(notEmpty), ([lux]) => lux);
+      const min = points[0];
+      const max = points[points.length - 1];
+      if (min && max) {
+        if (illuminance <= min[0]) brightness = min[1];
+        else if (illuminance >= max[0]) brightness = max[1];
+        else {
+          const curve = new MonotonicCubicSpline(
+            points.map<Point>(([lux, bright]) => [Math.log(1 + lux), bright]),
+          );
+          brightness = Math.round(curve.interpolate(Math.log(1 + illuminance)));
+        }
       }
     }
     if (illuminance === undefined && isValidLocation) {
