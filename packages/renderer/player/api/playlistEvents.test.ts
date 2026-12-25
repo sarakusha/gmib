@@ -256,21 +256,106 @@ it('drops an unsent rename if another editor deletes the playlist', async () => 
   expect(transport).toHaveBeenCalledTimes(1);
 });
 
-it('retains the current choice on an older host that sends no echo', async () => {
+it('shows the unique name from PUT on an older host without an echo or another GET', async () => {
   disconnect();
   connection.remote = true;
   connection.version = '5.7.7';
   disconnect = connectPlayerEvents(dispatch);
   socket.onopen?.(new Event('open'));
-  await open([list(1), list(2)]);
+  await open([list(1, 'Morning'), list(2)]);
   dispatch(setCurrentPlaylist(2));
-  const edited = list(2, 'updated');
-  transport.mockResolvedValueOnce({ data: edited });
-  dispatch(updatePlaylist(2, edited));
+  const saved = list(2, 'Morning-1');
+  transport.mockResolvedValueOnce({ data: saved });
+  dispatch(updatePlaylist(2, list(2, 'Morning')));
   await tick(1000);
   expect(transport).toHaveBeenCalledTimes(1);
-  expect(read()?.entities[2]).toEqual(edited);
+  expect(read()?.entities[2]).toEqual(saved);
+  expect(read()?.entities[1].name).toBe('Morning');
   expect(selected()).toBe(2);
+});
+
+it.each(['success', 'failure'])(
+  'ignores a late %s after the newer PUT completed',
+  async outcome => {
+    await open();
+    const first = Promise.withResolvers<unknown>();
+    const saved = list(1, 'second-1');
+    transport
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ data: saved })
+      .mockResolvedValueOnce({ data: [list(1, 'stale')] });
+    dispatch(updatePlaylist(1, list(1, 'first')));
+    await tick(200);
+    dispatch(updatePlaylist(1, list(1, 'second')));
+    await tick(200);
+    first.resolve(
+      outcome === 'success' ? { data: list(1, 'first-1') } : { error: { status: 500 } },
+    );
+    await tick();
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(read()?.entities[1]).toEqual(saved);
+  },
+);
+
+it('applies a reply while a different playlist is waiting to be saved', async () => {
+  await open([list(1), list(2)]);
+  const first = Promise.withResolvers<unknown>();
+  transport.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: list(2, 'B-1') });
+  dispatch(updatePlaylist(1, list(1, 'A')));
+  await tick(200);
+  dispatch(updatePlaylist(2, list(2, 'B')));
+  first.resolve({ data: list(1, 'A-1') });
+  await tick();
+  expect(read()?.entities[1].name).toBe('A-1');
+  expect(read()?.entities[2].name).toBe('B');
+  await tick(200);
+  expect(read()?.entities[2].name).toBe('B-1');
+});
+
+it('preserves a drag that began after a PUT was sent', async () => {
+  await open();
+  const put = Promise.withResolvers<unknown>();
+  transport.mockReturnValueOnce(put.promise);
+  dispatch(updatePlaylist(1, list(1, 'first')));
+  await tick(200);
+  dispatch(moveItem(1, 0, 1));
+  put.resolve({ data: list(1, 'first-1') });
+  await tick();
+  expect(read()?.entities[1].items.map(item => item.id)).toEqual(['b', 'a']);
+});
+
+it('keeps a later item removal when the earlier PUT finishes last', async () => {
+  await open();
+  const put = Promise.withResolvers<unknown>();
+  const changed = { ...list(1, 'first-1'), items: list(1).items.slice(1) };
+  transport.mockReturnValueOnce(put.promise).mockResolvedValueOnce({ data: changed });
+  dispatch(updatePlaylist(1, list(1, 'first')));
+  await tick(200);
+  await store.dispatch(playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' })).unwrap();
+  put.resolve({ data: list(1, 'first-1') });
+  await tick();
+  expect(read()?.entities[1]).toEqual(changed);
+});
+
+it('reads the saved playlist once if an overlapping item change fails', async () => {
+  await open();
+  const put = Promise.withResolvers<unknown>();
+  const saved = list(1, 'Morning-1');
+  transport
+    .mockReturnValueOnce(put.promise)
+    .mockResolvedValueOnce({ error: { status: 500 } })
+    .mockResolvedValueOnce({ data: [saved] });
+  dispatch(updatePlaylist(1, list(1, 'Morning')));
+  await tick(200);
+  await store.dispatch(playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' }));
+  put.resolve({ data: saved });
+  await tick();
+  expect(read()?.entities[1]).toEqual(saved);
+  expect(transport.mock.calls.map(([arg]) => arg.method ?? arg)).toEqual([
+    'PUT',
+    'PATCH',
+    'playlist',
+  ]);
 });
 
 it.each([undefined, '5.7.7', '5.8.5', '5.9.0'])(

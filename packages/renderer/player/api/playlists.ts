@@ -106,35 +106,27 @@ const playlistApi = createApi({
         method: 'PUT',
         body: playlist,
       }),
-      async onQueryStarted(playlist, { dispatch, queryFulfilled, requestId }) {
+      async onQueryStarted({ id }, { dispatch, getState, queryFulfilled, requestId }) {
         replaceOlderRead(dispatch);
-        const { id } = playlist;
         dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
             draft.editing[id] = { requestId };
           }),
         );
-        try {
-          const { data } = await queryFulfilled;
-
-          if (!debouncedUpdatePlaylist.pending) {
-            dispatch(
-              playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-                adapter.setOne(draft, data);
-              }),
-            );
-          }
-        } catch {
+        const result = await queryFulfilled.catch(() => undefined);
+        // A newer draft, drag or request owns the entry even if its debounce has expired.
+        const cache = selectPlaylistData(getState() as RootState).data;
+        const edit = cache?.editing[id];
+        if (typeof edit !== 'object' || edit.requestId !== requestId) return;
+        const saved = result?.data;
+        dispatch(
+          playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+            delete draft.editing[id];
+            if (saved?.id === id && draft.entities[id]) adapter.setOne(draft, saved);
+          }),
+        );
+        if (saved?.id !== id && cache?.entities[id])
           dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
-        } finally {
-          dispatch(
-            playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-              const edit = draft.editing[id];
-              if (typeof edit === 'object' && edit.requestId === requestId)
-                delete draft.editing[id];
-            }),
-          );
-        }
       },
     }),
     insertMedia: build.mutation<Playlist, InsertMedia>({
@@ -143,14 +135,8 @@ const playlistApi = createApi({
         method: 'PATCH',
         body: { insert },
       }),
-      async onQueryStarted(_, { dispatch, queryFulfilled }) {
-        replaceOlderRead(dispatch);
-        const { data } = await queryFulfilled;
-        dispatch(
-          playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-            adapter.setOne(draft, keepLocalEdit(draft, data));
-          }),
-        );
+      onQueryStarted({ id }, { dispatch, queryFulfilled }): Promise<void> {
+        return applyItemChange(dispatch, id, queryFulfilled);
       },
     }),
     removeMedia: build.mutation<Playlist, RemoveMedia>({
@@ -159,8 +145,7 @@ const playlistApi = createApi({
         method: 'PATCH',
         body: { remove: itemId },
       }),
-      onQueryStarted({ id, itemId }, { dispatch, queryFulfilled }) {
-        replaceOlderRead(dispatch);
+      onQueryStarted({ id, itemId }, { dispatch, queryFulfilled }): Promise<void> {
         const patchResult = dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
             const playlist = selectPlaylistById(draft, id);
@@ -170,15 +155,7 @@ const playlistApi = createApi({
             }
           }),
         );
-        queryFulfilled
-          .then(({ data }) => {
-            dispatch(
-              playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-                adapter.setOne(draft, keepLocalEdit(draft, data));
-              }),
-            );
-          })
-          .catch(patchResult.undo);
+        return applyItemChange(dispatch, id, queryFulfilled, patchResult.undo);
       },
     }),
     deletePlaylist: build.mutation<void, number>({
@@ -225,6 +202,34 @@ function replaceOlderRead(dispatch: AppDispatch) {
   if (!read) return;
   read.abort();
   dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
+}
+
+// PATCH also returns the complete playlist. An earlier PUT must not restore its old items.
+async function applyItemChange(
+  dispatch: AppDispatch,
+  id: number,
+  queryFulfilled: Promise<{ data: Playlist }>,
+  undo?: () => void,
+): Promise<void> {
+  replaceOlderRead(dispatch);
+  const { patches } = dispatch(
+    playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+      if (typeof draft.editing[id] === 'object') delete draft.editing[id];
+    }),
+  );
+  const result = await queryFulfilled.catch(() => undefined);
+  if (!result) {
+    undo?.();
+    // The superseded PUT may have succeeded. Check its result after both writes settle.
+    if (patches.length)
+      dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
+    return;
+  }
+  dispatch(
+    playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+      adapter.setOne(draft, keepLocalEdit(draft, result.data));
+    }),
+  );
 }
 
 export const {
