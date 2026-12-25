@@ -3,7 +3,7 @@ import debugFactory from 'debug';
 import type { RunnableEvents } from '/@common/Runnable';
 import Runnable from '/@common/Runnable';
 
-import type { DeviceId, INibusConnection, SarpDatagram } from '@nibus/core';
+import type { DeviceId, IDevice, INibusConnection, SarpDatagram } from '@nibus/core';
 import { Address, AddressType, createSarp, findDeviceById, SarpQueryType } from '@nibus/core';
 
 import type { DeviceInfo } from '/@renderer/store/sessionSlice';
@@ -16,7 +16,19 @@ interface FinderEvents extends RunnableEvents {
   found: (info: DeviceInfo) => void;
 }
 
-type Link = { owner: DeviceId; connection: INibusConnection };
+type Link = { device: IDevice; connection: INibusConnection };
+
+const isCurrent = ({ device, connection }: Link): boolean =>
+  !connection.isClosed && connection.owner === device && device.connection === connection;
+
+const readVersion = async (link: Link, address: Address) => {
+  try {
+    return await link.connection.getVersion(address);
+  } catch (error) {
+    debug('Version request for %s on %s failed: %O', address, link.connection.path, error);
+    return undefined;
+  }
+};
 
 const getConnection = (owner: DeviceId): Link | undefined => {
   const device = findDeviceById(owner);
@@ -33,7 +45,7 @@ const getConnection = (owner: DeviceId): Link | undefined => {
     debug(`Device ${ownerAddress} does not own the connection`);
     return undefined;
   }
-  return { owner, connection };
+  return { device, connection };
 };
 
 const isOwner = (connection: INibusConnection, address: Address): boolean => {
@@ -58,30 +70,33 @@ export default class Finder extends Runnable<FinderOptions, FinderEvents> {
       else await delay(1);
       if (this.isCanceled) return;
       const results = await Promise.all(
-        rest.map(async link => tuplify(await link.connection.getVersion(address), link)),
+        rest.map(async link => {
+          if (this.isCanceled || !isCurrent(link)) return undefined;
+          return tuplify(await readVersion(link, address), link);
+        }),
       );
-      if (this.isCanceled) return;
-      results.forEach(
-        ([response, { connection, owner }]) =>
-          response &&
-          !connection.isClosed &&
-          connection.owner?.id === owner &&
+      rest = [];
+      for (const result of results) {
+        if (this.isCanceled) return;
+        if (!result) continue;
+        const [response, link] = result;
+        if (!isCurrent(link)) continue;
+        if (!response) rest.push(link);
+        else
           this.emit('found', {
             address: address.toString(),
             version: response.version,
             type: response.type,
-            owner,
-          }),
-      );
-      rest = results
-        .filter(([response, { connection }]) => !response && !connection.isClosed)
-        .map(([, connection]) => connection);
+            owner: link.device.id,
+          });
+      }
     }
   }
 
   protected async runImpl({ owners, type, address }: FinderOptions): Promise<void> {
     const connections = owners.map(getConnection).filter(notEmpty);
-    if (!connections.length) return;
+    if (this.isCanceled) return;
+    if (!connections.length) throw new Error('Нет доступных подключений NiBUS.');
     const addr = new Address(address);
     let emptyRounds = 0;
     let createRequest: () => SarpDatagram;
@@ -106,11 +121,18 @@ export default class Finder extends Runnable<FinderOptions, FinderEvents> {
       }
     }
     const pending: Promise<void>[] = [];
-    const listeners = connections.map(({ connection, owner }) => {
+    const listeners = connections.map(link => {
+      const { connection, device } = link;
       // The same MAC can be reachable directly on USB and behind Charon.
-      const detected = new Set([connection.owner!.address.toString()]);
+      const detected = new Set([device.address.toString()]);
       const listener = (datagram: SarpDatagram): void => {
-        if (this.isCanceled || datagram.queryType !== queryType || !datagram.isResponse) return;
+        if (
+          this.isCanceled ||
+          !isCurrent(link) ||
+          datagram.queryType !== queryType ||
+          !datagram.isResponse
+        )
+          return;
         const { deviceType } = datagram;
         if (!deviceType || (queryType === SarpQueryType.ByType && deviceType !== type)) return;
         const mac = new Address(datagram.mac);
@@ -118,16 +140,15 @@ export default class Finder extends Runnable<FinderOptions, FinderEvents> {
         if (detected.has(key)) return;
         detected.add(key);
         emptyRounds = 0;
-        const read = connection
-          .getVersion(mac)
-          .catch(error => {
-            debug('Error reading version for %s: %s', key, error);
-            return undefined;
-          })
-          .then(info => {
-            if (this.isCanceled || connection.isClosed || connection.owner?.id !== owner) return;
-            this.emit('found', { owner, address: key, version: info?.version, type: deviceType });
+        const read = readVersion(link, mac).then(info => {
+          if (this.isCanceled || !isCurrent(link)) return;
+          this.emit('found', {
+            owner: device.id,
+            address: key,
+            version: info?.version,
+            type: deviceType,
           });
+        });
         pending.push(read);
       };
       connection.on('sarp', listener);
@@ -137,14 +158,18 @@ export default class Finder extends Runnable<FinderOptions, FinderEvents> {
       // Charon answers an empty-address version request itself. SARP goes to RS-485.
       if (queryType !== SarpQueryType.ByGroup) {
         await Promise.all(
-          connections.map(async ({ connection, owner }) => {
-            if (connection.description.category !== 'charon') return;
-            const info = await connection.getVersion(Address.empty);
-            if (!info || this.isCanceled || connection.isClosed || connection.owner?.id !== owner)
+          connections.map(async link => {
+            if (
+              this.isCanceled ||
+              !isCurrent(link) ||
+              link.connection.description.category !== 'charon'
+            )
               return;
+            const info = await readVersion(link, Address.empty);
+            if (!info || this.isCanceled || !isCurrent(link)) return;
             if (!type || info.type === type) {
               this.emit('found', {
-                owner,
+                owner: link.device.id,
                 address: info.source.toString(),
                 version: info.version,
                 type: info.type,
@@ -154,10 +179,26 @@ export default class Finder extends Runnable<FinderOptions, FinderEvents> {
         );
       }
       while (!this.isCanceled && emptyRounds < 3) {
-        const active = connections.filter(({ connection }) => !connection.isClosed);
-        if (!active.length) break;
         emptyRounds += 1;
-        await Promise.all(active.map(({ connection }) => connection.sendDatagram(createRequest())));
+        const sent = await Promise.all(
+          connections.map(async link => {
+            if (this.isCanceled || !isCurrent(link)) return undefined;
+            try {
+              await link.connection.sendDatagram(createRequest());
+              return true;
+            } catch (error) {
+              debug(
+                'SARP request on %s (%s) failed: %O',
+                link.connection.path,
+                link.device.id,
+                error,
+              );
+              return false;
+            }
+          }),
+        );
+        if (this.isCanceled || sent.every(result => result === undefined)) break;
+        if (!sent.includes(true)) throw new Error('Не удалось отправить запрос NiBUS.');
         await delay(3);
       }
     } finally {

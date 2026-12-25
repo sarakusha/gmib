@@ -126,6 +126,111 @@ describe('Finder on Charon', () => {
     expect(usb.connection.getVersion.mock.calls).toEqual(foundViaUsb ? [[minihost.address]] : []);
   });
 
+  it('keeps scanning a healthy route after another port fails and accepts a late reply', async () => {
+    const bridge = connectionFor('charon', charon);
+    const usb = connectionFor('minihost', usbOwner);
+    bridge.connection.getVersion.mockRejectedValueOnce(new Error('unavailable'));
+    bridge.connection.sendDatagram.mockRejectedValue(new Error('closed'));
+    const { finder, found } = collectFound();
+    const run = finder.run({ owners: [bridge.owner.id, usb.owner.id] });
+    await vi.advanceTimersByTimeAsync(8500);
+    expect(usb.connection.sendDatagram).toHaveBeenCalledTimes(3);
+    usb.connection.emit('sarp', sarpReply(SarpQueryType.All, minihost));
+    await vi.runAllTimersAsync();
+    await run;
+    expect(found).toHaveBeenCalledExactlyOnceWith(foundDevice(minihost, usb.owner.id));
+    expect(bridge.connection.listenerCount('sarp')).toBe(0);
+    expect(usb.connection.listenerCount('sarp')).toBe(0);
+  });
+
+  it('rejects a failed round only after every send settles and removes all listeners', async () => {
+    const bridge = connectionFor('charon', charon);
+    const usb = connectionFor('minihost', usbOwner);
+    const pending = Promise.withResolvers<void>();
+    bridge.connection.sendDatagram.mockImplementation(() => {
+      throw new Error('device path');
+    });
+    usb.connection.sendDatagram.mockReturnValue(pending.promise);
+    const { finder } = collectFound();
+    const finish = vi.fn();
+    finder.on('finish', finish);
+    const run = finder.run({ owners: [bridge.owner.id, usb.owner.id] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(finish).not.toHaveBeenCalled();
+    pending.reject(new Error('other device path'));
+    await expect(run).rejects.toThrow('Не удалось отправить запрос NiBUS.');
+    expect(finish).toHaveBeenCalledOnce();
+    expect(bridge.connection.listenerCount('sarp')).toBe(0);
+    expect(usb.connection.listenerCount('sarp')).toBe(0);
+  });
+
+  it('suppresses a failed send and late replies after cancellation', async () => {
+    const { connection, owner } = connectionFor('minihost', usbOwner);
+    const pending = Promise.withResolvers<void>();
+    connection.sendDatagram.mockReturnValueOnce(pending.promise);
+    const { finder, found } = collectFound();
+    const run = finder.run({ owners: [owner.id] });
+    await vi.advanceTimersByTimeAsync(0);
+    const canceled = finder.cancel();
+    connection.emit('sarp', sarpReply(SarpQueryType.All, minihost));
+    pending.reject(new Error('closed'));
+    await Promise.all([run, canceled]);
+    expect(found).not.toHaveBeenCalled();
+    expect(connection.getVersion).not.toHaveBeenCalled();
+    expect(connection.listenerCount('sarp')).toBe(0);
+  });
+
+  it('ignores a reassigned connection before the first SARP send and when handling replies', async () => {
+    const { connection, owner } = connectionFor('charon', charon);
+    const { finder, found } = collectFound();
+    connection.getVersion.mockImplementationOnce(() => {
+      Object.assign(connection, { owner: { id: owner.id } });
+      connection.emit('sarp', sarpReply(SarpQueryType.All, minihost));
+      return Promise.resolve(versionInfo(charon));
+    });
+    const run = finder.run({ owners: [owner.id] });
+    await vi.runAllTimersAsync();
+    await run;
+    expect(connection.sendDatagram).not.toHaveBeenCalled();
+    expect(connection.getVersion).toHaveBeenCalledOnce();
+    expect(found).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a MAC request if the owner changed during the retry delay', async () => {
+    const { connection, owner } = connectionFor('minihost', usbOwner);
+    const { finder, found } = collectFound();
+    connection.getVersion.mockRejectedValueOnce(new Error('timeout'));
+    const run = finder.run({ owners: [owner.id], address: minihost.address.toString() });
+    await vi.advanceTimersByTimeAsync(100);
+    Object.assign(connection, { owner: undefined });
+    await vi.runAllTimersAsync();
+    await run;
+    expect(connection.getVersion).toHaveBeenCalledOnce();
+    expect(found).not.toHaveBeenCalled();
+  });
+
+  it('suppresses a pending version reply and further sends on a reassigned route', async () => {
+    const { connection, owner } = connectionFor('minihost', usbOwner);
+    const { finder, found } = collectFound();
+    const run = finder.run({ owners: [owner.id] });
+    await vi.advanceTimersByTimeAsync(0);
+    connection.emit('sarp', sarpReply(SarpQueryType.All, minihost));
+    Object.assign(connection, { owner: undefined });
+    await vi.runAllTimersAsync();
+    await run;
+    expect(connection.getVersion).toHaveBeenCalledOnce();
+    expect(connection.sendDatagram).toHaveBeenCalledOnce();
+    expect(found).not.toHaveBeenCalled();
+  });
+
+  it('reports an unavailable connection when all selected ports are already closed', async () => {
+    const { connection, owner } = connectionFor('minihost', usbOwner);
+    connection.isClosed = true;
+    const { finder } = collectFound();
+    await expect(finder.run({ owners: [owner.id] })).rejects.toThrow('Нет доступных подключений');
+    expect(connection.sendDatagram).not.toHaveBeenCalled();
+  });
+
   it('filters both the Charon owner and SARP replies by the requested type', async () => {
     const { connection, owner } = connectionFor('charon', charon);
     connection.sendDatagram.mockImplementationOnce(request => {

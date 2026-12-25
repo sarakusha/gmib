@@ -57,7 +57,7 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
   const connectionRef = useRef<HTMLInputElement>(null);
   const mibTypeRef = useRef<HTMLInputElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
-  const [invalidAddress, setInvalidAddress] = useState(false);
+  const [error, setError] = useState<'address' | 'connection'>();
   const defaultValues = useRef({
     address: '',
     type: '0',
@@ -70,6 +70,11 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
     [],
   );
   const startStop = useCallback(() => {
+    if (isSearching) {
+      void window.nibus.cancelSearch();
+      return;
+    }
+    setError(undefined);
     const connection = connectionRef.current?.value;
     if (connection === undefined) return;
     const owners: DeviceId[] = (
@@ -81,22 +86,22 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
     switch (kind) {
       case 'byAddress':
         options.address = addressRef.current?.value;
+        try {
+          void new Address(options.address);
+        } catch {
+          setError('address');
+          return;
+        }
         break;
       case 'byType':
         options.type = Number(mibTypeRef.current?.value);
         break;
       default:
     }
-    if (isSearching) {
-      void window.nibus.cancelSearch();
-    } else {
-      window.nibus.findDevices(options).then(
-        () => setInvalidAddress(false),
-        () => setInvalidAddress(true),
-      );
-    }
-  }, [links, kind, isSearching /* , finder */]);
+    void window.nibus.findDevices(options).catch(() => setError('connection'));
+  }, [links, kind, isSearching]);
   useEffect(() => {
+    setError(undefined);
     void window.nibus.cancelSearch();
     if (!open) {
       addressRef.current && (defaultValues.current.address = addressRef.current.value);
@@ -155,7 +160,7 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
             variant="standard"
             id="address"
             sx={{ display: kind !== 'byAddress' ? 'none' : 'block', flex: 1 }}
-            error={invalidAddress}
+            error={error === 'address'}
             label="Адрес"
             inputRef={addressRef}
             defaultValue={defaultValues.current.address}
@@ -183,6 +188,11 @@ const SearchDialog: React.FC<Props> = ({ open, close }) => {
             </Select>
           </FormControl>
         </Box>
+        {error && (
+          <Box role="alert" sx={{ px: 2, color: 'error.main' }}>
+            {error === 'address' ? 'Проверьте адрес NiBUS.' : 'Проверьте подключение к шине NiBUS.'}
+          </Box>
+        )}
         <Box
           sx={{
             width: 1,
