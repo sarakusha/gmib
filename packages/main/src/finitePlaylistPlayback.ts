@@ -57,21 +57,26 @@ export const startFinitePlaylist = async (
     if (win.webContents.isLoadingMainFrame())
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
-          cleanup();
+          detach();
           reject(new Error('Плеер не готов'));
         }, 15000);
         const ready = () => {
-          cleanup();
+          detach();
           resolve();
         };
         const closed = () => {
-          cleanup();
+          detach();
           reject(new Error('Плеер закрыт'));
         };
-        const cleanup = () => {
+        const detach = () => {
+          cleanup = () => {};
           clearTimeout(timer);
           win.webContents.off('did-finish-load', ready);
           win.webContents.off('destroyed', closed);
+        };
+        cleanup = () => {
+          detach();
+          reject(new Error('Конечное воспроизведение отменено'));
         };
         win.webContents.once('did-finish-load', ready);
         win.webContents.once('destroyed', closed);

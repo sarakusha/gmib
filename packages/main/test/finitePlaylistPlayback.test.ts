@@ -113,6 +113,31 @@ describe('finite playlist main lifecycle', () => {
     expect(mock.update).not.toHaveBeenCalled();
     expect(sender.send).not.toHaveBeenCalled();
   });
+  it('immediately releases the load listeners and timer when a new run supersedes it', async () => {
+    vi.useFakeTimers();
+    try {
+      sender.isLoadingMainFrame = () => true;
+      const first = startFinitePlaylist(player, 2, 1, 'hide');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sender.listenerCount('did-finish-load')).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+      const next = startFinitePlaylist(player, 2, 1, 'stop');
+      expect(sender.listenerCount('did-finish-load')).toBe(0);
+      expect(sender.listenerCount('destroyed')).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(first).rejects.toThrow('отменено');
+      expect(isFinitePlaybackActive(1)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      sender.emit('did-finish-load');
+      await next;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      finish('complete');
+      expect(mock.visibility.mock.calls).toEqual([[true, 1]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('renderer crash consumes the run without hiding output', async () => {
     await startFinitePlaylist(player, 2, 1, 'hide');
     sender.emit('render-process-gone');
