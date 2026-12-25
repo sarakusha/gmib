@@ -26,6 +26,8 @@ import api from '../src/novastarApi';
 import { withTaurusController } from '../src/taurusController';
 
 vi.mock('../src/screen', () => ({}));
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('electron-log', () => ({ default: { warn } }));
 vi.mock('../src/localConfig', () => ({ default: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../src/licenseState', () => ({
   hasLicenseCapability: () => true,
@@ -40,6 +42,10 @@ const controller = {
   WriteDisplayMode: vi.fn(),
   WriteGamma: vi.fn(),
   WriteRGBVBrightness: vi.fn(),
+  GetScreenAllPort: vi.fn(),
+  ReadFirstDisplayMode: vi.fn(),
+  ReadFirstGamma: vi.fn(),
+  ReadFirstRGBVBrightness: vi.fn(),
   WriteBrightness: vi.fn(),
   setMapping: vi.fn(),
   mappingEnabled: null as boolean | null,
@@ -119,6 +125,10 @@ describe('NovaStar screen writes over HTTP', () => {
     controller.configurationId = 'connection-1';
     controller.session.connection.isConnected = true;
     vi.resetAllMocks();
+    controller.GetScreenAllPort.mockReturnValue([{ SenderIndex: 0, PortIndex: 0 }]);
+    controller.WriteDisplayMode.mockResolvedValue(true);
+    controller.WriteGamma.mockResolvedValue(true);
+    controller.WriteRGBVBrightness.mockResolvedValue(true);
   });
 
   const put = (operation: string, value: unknown, screen?: unknown) =>
@@ -961,6 +971,170 @@ describe('NovaStar screen writes over HTTP', () => {
     finish();
     await expect(first).rejects.toMatchObject({ status: 409 });
     expect(controller.mappingEnabled).toBe(false);
+  });
+
+  describe('acknowledged Classic writes', () => {
+    const changed = vi.fn();
+    const rgbv = { overall: 80, red: 80, green: 70, blue: 60, vRed: 0 };
+    beforeEach(() => {
+      controller.screens = [{}];
+      master.on('screen', changed);
+    });
+    afterEach(() => {
+      master.off('screen', changed);
+      devices.set(device, controller);
+    });
+
+    describe.each([
+      ['gamma', controller.WriteGamma, controller.ReadFirstGamma, 2.2, 1.8],
+      ['mode', controller.WriteDisplayMode, controller.ReadFirstDisplayMode, 2, 0],
+      [
+        'rgbv',
+        controller.WriteRGBVBrightness,
+        controller.ReadFirstRGBVBrightness,
+        rgbv,
+        { ...rgbv, red: 0 },
+      ],
+    ] as const)('%s', (route, write, read, value, actual) => {
+      it('publishes the requested value only after an acknowledgement', async () => {
+        expect((await put(route, value)).status).toBe(200);
+        expect(write).toHaveBeenCalledExactlyOnceWith(value, 0);
+        expect(changed).toHaveBeenCalledExactlyOnceWith({ path: device, screen: 0 }, route, value);
+        expect(read).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [false, 502],
+        [null, 504],
+      ] as const)('reports %s and only publishes the fresh reading', async (result, status) => {
+        write.mockResolvedValueOnce(result);
+        read.mockResolvedValueOnce(actual);
+        const response = await put(route, value);
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(
+          status === 502 ? 'Запись не подтверждена' : 'Нет ответа контроллера',
+        );
+        expect(read).toHaveBeenCalledExactlyOnceWith(0);
+        expect(changed).toHaveBeenCalledExactlyOnceWith({ path: device, screen: 0 }, route, actual);
+      });
+
+      it('does not send to an absent, disconnected or empty target', async () => {
+        devices.delete(device);
+        expect((await put(route, value)).status).toBe(404);
+        devices.set(device, controller);
+        controller.session.connection.isConnected = false;
+        expect((await put(route, value)).status).toBe(409);
+        controller.session.connection.isConnected = true;
+        controller.GetScreenAllPort.mockReturnValueOnce([]);
+        expect((await put(route, value)).status).toBe(409);
+        expect(write).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+        expect(changed).not.toHaveBeenCalled();
+      });
+
+      it('keeps transport details in the log and preserves the original error if reading fails', async () => {
+        const failure = new Error('device write failed');
+        write.mockRejectedValueOnce(failure);
+        read.mockRejectedValueOnce(new Error('read failed'));
+        const response = await put(route, value);
+        expect(response.status).toBe(500);
+        expect(await response.text()).toBe('Ошибка передачи');
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(device),
+          expect.objectContaining({ screen: 0, parameter: route, status: 500 }),
+          failure,
+        );
+        expect(changed).not.toHaveBeenCalled();
+      });
+
+      it('ignores a reply from the previous connection', async () => {
+        write.mockImplementationOnce(async () => {
+          controller.configurationId = 'reconnected';
+          return true;
+        });
+        expect((await put(route, value)).status).toBe(409);
+        expect(read).not.toHaveBeenCalled();
+        expect(changed).not.toHaveBeenCalled();
+      });
+
+      it('clears only the cache for explicit null', async () => {
+        expect((await put(route, null)).status).toBe(200);
+        expect(write).not.toHaveBeenCalled();
+        expect(changed).toHaveBeenCalledExactlyOnceWith({ path: device, screen: 0 }, route, null);
+      });
+    });
+
+    it('distinguishes a missing value from an explicit reset', async () => {
+      expect((await put('mode', undefined)).status).toBe(400);
+      expect(controller.WriteDisplayMode).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+    });
+
+    it('reports a partial write through the real screen writer and skips a missing readback', async () => {
+      const trySetGamma = vi
+        .fn()
+        .mockResolvedValueOnce(ErrorType.Succeeded)
+        .mockResolvedValueOnce(null);
+      const tryReadGamma = vi.fn().mockResolvedValue(null);
+      const ctrl = new ScreenConfigurator({
+        connection: { isConnected: true },
+        trySetGamma,
+        tryReadGamma,
+      } as unknown as SessionAPI);
+      const screens = [
+        {
+          Type: LEDDisplyTypeEnum.StandardType,
+          ScanBoardCols: 2,
+          ScanBoardRows: 1,
+          ScannerRegionList: [0, 1].map(PortIndex => ({
+            SenderIndex: 0,
+            PortIndex,
+            ConnectIndex: 0,
+            Width: 64,
+            Height: 64,
+          })),
+        },
+      ] as LEDDisplayInfo[];
+      vi.spyOn(ctrl, 'screens', 'get').mockReturnValue(screens);
+      devices.set(device, ctrl);
+      expect((await put('gamma', 2.2)).status).toBe(502);
+      expect(trySetGamma).toHaveBeenCalledTimes(2);
+      expect(tryReadGamma).toHaveBeenCalledTimes(2);
+      expect(changed).not.toHaveBeenCalled();
+    });
+
+    it('does not let a delayed recovery read overwrite the next successful command', async () => {
+      const late = Promise.withResolvers<number>();
+      controller.WriteGamma.mockResolvedValueOnce(false);
+      controller.ReadFirstGamma.mockReturnValueOnce(late.promise);
+      expect((await put('gamma', 2.1)).status).toBe(502);
+      expect((await put('gamma', 2.5)).status).toBe(200);
+      late.resolve(1.8);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(changed).toHaveBeenCalledExactlyOnceWith({ path: device, screen: 0 }, 'gamma', 2.5);
+    });
+
+    it('discards a delayed reading if a new controller has the same address', async () => {
+      const late = Promise.withResolvers<number>();
+      controller.WriteGamma.mockResolvedValueOnce(null);
+      controller.ReadFirstGamma.mockReturnValueOnce(late.promise);
+      expect((await put('gamma', 2.1)).status).toBe(504);
+      devices.set(device, { ...controller });
+      late.resolve(1.8);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(changed).not.toHaveBeenCalled();
+    });
+
+    it('checks the individual screens after an unconfirmed broadcast, even if one read fails', async () => {
+      controller.screens.push({});
+      controller.WriteDisplayMode.mockResolvedValueOnce(false);
+      controller.ReadFirstDisplayMode.mockRejectedValueOnce(
+        new Error('read failed'),
+      ).mockResolvedValueOnce(0);
+      expect((await put('mode', 2, -1)).status).toBe(502);
+      expect(controller.ReadFirstDisplayMode.mock.calls).toEqual([[0], [1]]);
+      expect(changed).toHaveBeenCalledExactlyOnceWith({ path: device, screen: 1 }, 'mode', 0);
+    });
   });
 
   it.each([

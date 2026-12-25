@@ -1,7 +1,6 @@
-// import debugFactory from 'debug';
+import log from 'electron-log';
 import express, { type Request, type Response } from 'express';
 
-import type { ScreenId } from '/@common/novastar';
 import type { TaurusDisplayMode } from '/@common/novastar';
 import type {
   TaurusCalibrationRequest,
@@ -9,7 +8,6 @@ import type {
   TaurusNcpApplyRequest,
   TaurusNcpSaveRequest,
 } from '/@common/taurusConfiguration';
-import type { FilterNames } from '/@common/helpers';
 
 import master, { ScreenWriteTargetError } from './MasterBrowser';
 import { saveTaurusNcpDataGroupOrder } from './taurusNcp';
@@ -293,31 +291,36 @@ api.post('/taurus/ncp/firmware/apply', async (req, res) => {
   }
 });
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Methods = FilterNames<typeof master, (arg: ScreenId, value: any) => Promise<void>>;
+const screenMethods = {
+  mode: 'setDisplayMode',
+  gamma: 'setGamma',
+  rgbv: 'setRGBVBrightness',
+} as const;
 
 const makeHandler =
-  <K extends Methods>(method: K, defaultScreen = 0) =>
-  async (req: Request, res: Response) => {
+  (parameter: keyof typeof screenMethods) => async (req: Request, res: Response) => {
+    const { path: address, screen = 0, value } = req.body ?? {};
+    if (typeof address !== 'string' || !address.trim()) {
+      res.status(400).type('text').send('Не задан адрес');
+      return;
+    }
+    const path = address.includes(':') || address.includes('/') ? address : `${address}:5200`;
     try {
-      const { screen = defaultScreen, value } = req.body;
-      // debug(`${method} ${path}[${screen}] = ${value}`);
-      let { path } = req.body as { path: string };
-      if (!path.includes(':') && !path.includes('/')) {
-        path = `${path}:5200`;
-      }
-      await master[method]({ path, screen }, value);
+      await master[screenMethods[parameter]]({ path, screen }, value);
       res.end();
-      // debug('Ok');
-    } catch (e) {
-      // debug(`error: ${e}`);
-      res.status(e instanceof ScreenWriteTargetError ? e.status : 500).send((e as Error).message);
+    } catch (error) {
+      const status = error instanceof ScreenWriteTargetError ? error.status : 500;
+      log.warn(`NovaStar write failed for ${path}`, { screen, parameter, status }, error);
+      res
+        .status(status)
+        .type('text')
+        .send(error instanceof ScreenWriteTargetError ? error.message : 'Ошибка передачи');
     }
   };
 
-api.put('/screens/mode', makeHandler('setDisplayMode'));
-api.put('/screens/gamma', makeHandler('setGamma'));
-api.put('/screens/rgbv', makeHandler('setRGBVBrightness'));
+api.put('/screens/mode', makeHandler('mode'));
+api.put('/screens/gamma', makeHandler('gamma'));
+api.put('/screens/rgbv', makeHandler('rgbv'));
 api.put('/screens/brightness', async (req, res) => {
   try {
     const { screen = -1, value, persist = false } = req.body;

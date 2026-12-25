@@ -127,7 +127,7 @@ type Network = Options & {
 
 export class ScreenWriteTargetError extends Error {
   constructor(
-    readonly status: 400 | 404 | 409,
+    readonly status: 400 | 404 | 409 | 502 | 504,
     message: string,
   ) {
     super(message);
@@ -150,6 +150,8 @@ function getScreenWriteTarget(controller: SafeScreenConfigurator, screen: number
   }
   return screen;
 }
+
+type ScreenParameter = 'mode' | 'gamma' | 'rgbv';
 
 type BrightnessReadback = {
   pending: Set<number>;
@@ -250,6 +252,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   private gmibAddressSources = new Map<string, Set<string>>();
 
   private novastarControls = new Map<string, SafeScreenConfigurator>();
+
+  // A later edit invalidates outstanding reads of the same parameter on that screen.
+  private readonly screenWrites = new WeakMap<
+    Screen['info'],
+    Partial<Record<ScreenParameter, symbol>>
+  >();
 
   // The USB bridge can stay connected while the sender has no power.
   private serialPorts = new Map<string, SerialPort>();
@@ -805,37 +813,103 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     }
   }
 
-  async setDisplayMode(screenId: ScreenId, value: Screen['mode']) {
-    const controller = this.novastarControls.get(screenId.path);
-    if (!controller) return;
-    if (
-      value == null ||
-      (await controller.WriteDisplayMode(value, getScreenWriteTarget(controller, screenId.screen)))
-    )
-      this.emit('screen', screenId, 'mode', value);
+  private async writeScreenParameter<K extends ScreenParameter>(
+    screenId: ScreenId,
+    key: K,
+    value: Screen[K],
+    write: (
+      controller: SafeScreenConfigurator,
+      value: NonNullable<Screen[K]>,
+      screen: number,
+    ) => Promise<boolean | null>,
+    read: (controller: SafeScreenConfigurator, screen: number) => Promise<Screen[K]>,
+  ) {
+    const { path, screen } = screenId;
+    const controller = this.novastarControls.get(path);
+    if (!controller) throw new ScreenWriteTargetError(404, 'Контроллер не найден');
+    if (value === undefined) throw new ScreenWriteTargetError(400, 'Не задано значение');
+    if (value !== null) {
+      getScreenWriteTarget(controller, screen);
+      if (!controller.session.connection.isConnected)
+        throw new ScreenWriteTargetError(409, 'Контроллер отключён');
+      if (screen !== -1 && !controller.GetScreenAllPort(screen).length)
+        throw new ScreenWriteTargetError(409, 'У экрана нет портов');
+    }
+
+    const { configurationId, screens } = controller;
+    const current = () =>
+      this.novastarControls.get(path) === controller &&
+      controller.configurationId === configurationId &&
+      controller.session.connection.isConnected &&
+      controller.screens === screens;
+    const targets = screen === -1 ? screens.map((_, index) => index) : [screen];
+    const request = Symbol(key);
+    for (const index of targets) {
+      const info = screens[index];
+      if (Number.isSafeInteger(index) && info)
+        this.screenWrites.set(info, { ...this.screenWrites.get(info), [key]: request });
+    }
+    if (value === null) {
+      this.emit('screen', screenId, key, value);
+      return;
+    }
+
+    const latest = (index: number) => this.screenWrites.get(screens[index])?.[key] === request;
+    try {
+      const result = await write(controller, value, screen);
+      if (!current()) throw new ScreenWriteTargetError(409, 'Соединение с контроллером изменилось');
+      if (result === null) throw new ScreenWriteTargetError(504, 'Нет ответа контроллера');
+      if (result !== true) throw new ScreenWriteTargetError(502, 'Запись не подтверждена');
+    } catch (error) {
+      // Some ports may already have applied the command. Do not retry the write.
+      void series(targets, async index => {
+        if (!current() || !latest(index) || controller.configurationBusy) return;
+        try {
+          const actual = await read(controller, index);
+          if (actual != null && current() && latest(index))
+            this.emit('screen', { path, screen: index }, key, actual);
+        } catch (readError) {
+          debug(`Cannot read ${key} for ${path} screen ${index}: ${readError}`);
+        }
+      });
+      throw error;
+    }
+    if (targets.every(latest)) {
+      this.emit('screen', screenId, key, value);
+    } else if (screen === -1) {
+      for (const index of targets.filter(latest))
+        this.emit('screen', { path, screen: index }, key, value);
+    }
   }
 
-  async setGamma(screenId: ScreenId, value: Screen['gamma']) {
-    const controller = this.novastarControls.get(screenId.path);
-    if (!controller) return;
-    if (
-      value == null ||
-      (await controller.WriteGamma(value, getScreenWriteTarget(controller, screenId.screen)))
-    )
-      this.emit('screen', screenId, 'gamma', value);
+  setDisplayMode(screenId: ScreenId, value: Screen['mode']) {
+    return this.writeScreenParameter(
+      screenId,
+      'mode',
+      value,
+      (controller, mode, screen) => controller.WriteDisplayMode(mode, screen),
+      (controller, screen) => controller.ReadFirstDisplayMode(screen),
+    );
   }
 
-  async setRGBVBrightness(screenId: ScreenId, value: Screen['rgbv']) {
-    const controller = this.novastarControls.get(screenId.path);
-    if (!controller) return;
-    if (
-      value == null ||
-      (await controller.WriteRGBVBrightness(
-        value,
-        getScreenWriteTarget(controller, screenId.screen),
-      ))
-    )
-      this.emit('screen', screenId, 'rgbv', value);
+  setGamma(screenId: ScreenId, value: Screen['gamma']) {
+    return this.writeScreenParameter(
+      screenId,
+      'gamma',
+      value,
+      (controller, gamma, screen) => controller.WriteGamma(gamma, screen),
+      (controller, screen) => controller.ReadFirstGamma(screen),
+    );
+  }
+
+  setRGBVBrightness(screenId: ScreenId, value: Screen['rgbv']) {
+    return this.writeScreenParameter(
+      screenId,
+      'rgbv',
+      value,
+      (controller, rgbv, screen) => controller.WriteRGBVBrightness(rgbv, screen),
+      (controller, screen) => controller.ReadFirstRGBVBrightness(screen),
+    );
   }
 
   async setBrightness(screenId: ScreenId, percent: number, persist = false) {
@@ -945,9 +1019,16 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           if (!current()) return;
           const info = controller.screens[screen];
           if (!info || pending(screen)) continue;
+          const rgbvWrite = this.screenWrites.get(info)?.rgbv;
           try {
             const value = await controller.ReadFirstRGBVBrightness(screen);
-            if (value && current() && controller.screens[screen] === info && !pending(screen))
+            if (
+              value &&
+              current() &&
+              controller.screens[screen] === info &&
+              !pending(screen) &&
+              this.screenWrites.get(info)?.rgbv === rgbvWrite
+            )
               this.emit('screen', { path, screen }, 'rgbv', value);
           } catch (error) {
             debug(`Brightness readback failed for ${path} screen ${screen}: ${error}`);
