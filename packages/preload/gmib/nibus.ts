@@ -31,6 +31,7 @@ import {
   deviceReady,
   removeDevice,
   setConnected,
+  setDeviceError,
   setParent,
   updateProperty,
   updateProps,
@@ -66,6 +67,7 @@ import { supportsFeature } from '/@common/capabilities';
 import { host, isRemoteSession, port, version as remoteVersion } from '/@common/remote';
 
 import { getSecret, initialized } from '../common/identify';
+import log from '../common/initlog';
 
 import { inspectCharonFirmware as inspectFirmware, updateCharon } from './charonFirmware';
 import { getMibKey, initializeExternalMibs } from './externalMibs';
@@ -231,10 +233,30 @@ export const reloadDevice = async (deviceId: DeviceId): Promise<void> => {
     return;
   }
   if (!device.connection) return;
+  const reportFailure = (reason: string): void => {
+    const message = 'Не удалось обновить свойства';
+    log.warn(`NiBUS ${device.address}: ${message}`, reason);
+    ipcDispatch(setDeviceError([deviceId, message]));
+  };
   ipcDispatch(deviceBusy(deviceId));
-  await device.read();
-  ipcDispatch(updateProps([deviceId, getProps(device)]));
-  ipcDispatch(deviceReady(deviceId));
+  try {
+    await device.read();
+    const props = getProps(device);
+    ipcDispatch(updateProps([deviceId, props]));
+    // NiBUS can resolve readAll with an error on every readable property.
+    const values = Object.values(props);
+    if (values.length && values.every(value => value.status === 'failed')) {
+      const reasons = new Set(values.map(value => value.error).filter(Boolean));
+      reportFailure([...reasons].join(', ') || 'Ошибка чтения всех свойств');
+    } else {
+      ipcDispatch(setDeviceError([deviceId]));
+    }
+  } catch (error) {
+    reportFailure(toErrorMessage(error));
+    throw error;
+  } finally {
+    ipcDispatch(deviceReady(deviceId));
+  }
 };
 
 export const releaseDevice = (deviceId: DeviceId): void => {
@@ -418,7 +440,7 @@ function startSession() {
       }
       ipcDispatch(addDevice(entity));
       await reloadDevice(deviceId);
-    })();
+    })().catch(error => debug('NiBUS device initialization failed: %s', toErrorMessage(error)));
   };
   const deleteDeviceHandler = (device: IDevice): void => {
     try {

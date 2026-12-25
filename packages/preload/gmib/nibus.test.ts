@@ -6,6 +6,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { type Config, configFromClient } from '/@common/config';
 import { Minihost3Selector, type Modules, type TelemetryOpts } from '/@common/helpers';
 import { validateConfig } from '/@common/schema';
+import devicesSlice, {
+  addDevice,
+  deviceBusy,
+  deviceReady,
+  removeDevice,
+  updateProps,
+} from '/@renderer/store/devicesSlice';
 import ipcDispatch from '../common/ipcDispatch';
 import Minihost3Loader from './Minihost3Loader';
 import type * as Nibus from './nibus';
@@ -40,12 +47,128 @@ vi.mock('../common/ipcDispatch', () => ({ default: vi.fn() }));
 
 let sendConfig: typeof Nibus.sendConfig;
 let telemetry: typeof Nibus.telemetry;
+let reloadDevice: typeof Nibus.reloadDevice;
 beforeAll(async () => {
   vi.stubGlobal('window', { addEventListener: vi.fn() });
   vi.stubGlobal('document', { readyState: 'loading' });
-  ({ sendConfig, telemetry } = await import('./nibus'));
+  ({ sendConfig, telemetry, reloadDevice } = await import('./nibus'));
 });
 afterAll(() => vi.unstubAllGlobals());
+
+describe('NiBUS property refresh', () => {
+  const address = '1.2.3';
+  const message = 'Не удалось обновить свойства';
+
+  function setup(publishError?: Error) {
+    const mib = 'minihost3';
+    const device = new Devices().create(address, mib);
+    const { id } = device;
+    const sendDatagram = vi.fn().mockRejectedValue(new Error('transport failed'));
+    Object.assign(device, { connection: { sendDatagram } });
+    findDeviceById.mockReturnValue(device);
+    let state = devicesSlice.reducer(
+      undefined,
+      addDevice({
+        id,
+        address,
+        mib,
+        isBusy: 0,
+        connected: true,
+        isEmptyAddress: false,
+        props: {},
+      }),
+    );
+    let failure = publishError;
+    vi.mocked(ipcDispatch).mockImplementation(action => {
+      if (failure && updateProps.match(action)) {
+        const error = failure;
+        failure = undefined;
+        throw error;
+      }
+      state = devicesSlice.reducer(state, action);
+      return action;
+    });
+    return { id, device, sendDatagram, current: () => state.entities[id] };
+  }
+
+  afterEach(() => {
+    vi.mocked(ipcDispatch).mockReset();
+    warn.mockClear();
+    vi.restoreAllMocks();
+  });
+
+  it.each(['read', 'conversion', 'publication'])(
+    'releases its own busy count and permits retry after a %s exception',
+    async stage => {
+      const error = new Error(`${stage} failed`);
+      const { id, device, current } = setup(stage === 'publication' ? error : undefined);
+      const read = vi.spyOn(device, 'read').mockResolvedValue({});
+      if (stage === 'read') read.mockRejectedValueOnce(error);
+      if (stage === 'conversion') {
+        vi.spyOn(device, 'getName').mockImplementationOnce(() => {
+          throw error;
+        });
+      }
+      ipcDispatch(deviceBusy(id));
+
+      await expect(reloadDevice(id)).rejects.toBe(error);
+      expect(current()).toMatchObject({ isBusy: 1, error: message, props: {} });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(address), error.message);
+
+      device.setRawValue('hres', 64, false);
+      await reloadDevice(id);
+      expect(current().isBusy).toBe(1);
+      expect(current().error).toBeUndefined();
+      expect(current().props.hres).toMatchObject({ status: 'succeeded', value: 64 });
+      ipcDispatch(deviceReady(id));
+      expect(current().isBusy).toBe(0);
+    },
+  );
+
+  it('balances overlapping refreshes when both callers share a failed read', async () => {
+    const { id, device, current } = setup();
+    const error = new Error('shared read failed');
+    vi.spyOn(device, 'read').mockReturnValue(Promise.reject(error));
+    const first = reloadDevice(id);
+    const second = reloadDevice(id);
+    expect(current().isBusy).toBe(2);
+    await Promise.all([expect(first).rejects.toBe(error), expect(second).rejects.toBe(error)]);
+    expect(current()).toMatchObject({ isBusy: 0, error: message });
+  });
+
+  it('shows a total transport failure and restores per-property results on partial recovery', async () => {
+    const { id, device, current, sendDatagram } = setup();
+    // Real readAll resolves even if every batch failed.
+    await reloadDevice(id);
+    expect(sendDatagram).toHaveBeenCalled();
+    expect(current()).toMatchObject({ isBusy: 0, error: message });
+    expect(current().props.vres).toMatchObject({ status: 'failed', error: 'transport failed' });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(address),
+      expect.stringContaining('transport failed'),
+    );
+
+    vi.spyOn(device, 'read').mockResolvedValue({});
+    device.setRawValue('hres', 64, false);
+    await reloadDevice(id);
+    expect(current().error).toBeUndefined();
+    expect(current().props.hres).toMatchObject({ status: 'succeeded', value: 64 });
+    expect(current().props.vres.status).toBe('failed');
+    expect(current().isBusy).toBe(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves disconnected and missing devices out of the busy cycle', async () => {
+    const { id, device, sendDatagram } = setup();
+    device.connection = undefined;
+    await reloadDevice(id);
+    expect(ipcDispatch).not.toHaveBeenCalled();
+    findDeviceById.mockReturnValue(undefined);
+    await reloadDevice(id);
+    expect(ipcDispatch).toHaveBeenCalledExactlyOnceWith(removeDevice(id));
+    expect(sendDatagram).not.toHaveBeenCalled();
+  });
+});
 
 describe('Minihost telemetry', () => {
   const id = '1.2.3' as Core.DeviceId;

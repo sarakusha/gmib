@@ -216,6 +216,7 @@ export const {
   changeAddress,
   deviceBusy,
   deviceReady,
+  setDeviceError,
   setParent,
   updateProperty,
   updateProps,

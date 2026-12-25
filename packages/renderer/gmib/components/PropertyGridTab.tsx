@@ -18,7 +18,7 @@ import type { MinihostTabProps } from './TabContainer';
 import TableCell from './TableCell';
 
 const PropertyGridTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
-  const { mib, mibKey, error, props } = useDevice(id) ?? {};
+  const { mib, mibKey, error, props, isBusy = 0 } = useDevice(id) ?? {};
   const meta = useSelector(state => selectMibByKey(state, mibKey ?? mib ?? ''));
   const tab = useSelector(selectCurrentTab);
   const active: boolean = selected && tab === 'devices';
@@ -52,6 +52,7 @@ const PropertyGridTab: React.FC<MinihostTabProps> = ({ id, selected = false }) =
   if (!meta || !categories || !props) return null;
 
   if (error) {
+    if (!active) return null;
     return (
       <Box
         sx={{
@@ -63,9 +64,7 @@ const PropertyGridTab: React.FC<MinihostTabProps> = ({ id, selected = false }) =
       >
         <ErrorCard
           error={error}
-          onAction={() => {
-            void dispatch(reloadDevice(id));
-          }}
+          onAction={isBusy > 0 ? undefined : () => void dispatch(reloadDevice(id))}
         />
       </Box>
     );
