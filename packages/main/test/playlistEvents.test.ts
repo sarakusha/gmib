@@ -58,9 +58,9 @@ vi.mock('../src/screenOutput', () => ({}));
 vi.mock('../src/updater', () => ({}));
 
 import api from '../src/api';
-import { closeDatabase, dbReady } from '../src/db';
+import { closeDatabase, dbReady, withStatementTransaction } from '../src/db';
 import { insertMedia } from '../src/media';
-import { getPlaylistItems, insertPlaylist } from '../src/playlist';
+import { getPlaylistItems, getPlaylists, insertPlaylist } from '../src/playlist';
 import { getPlayer, insertPlayer } from '../src/screen';
 import server, { app, broadcast, wss } from '../src/server';
 
@@ -161,6 +161,103 @@ it('notifies every open connection after inserting and removing media', async ()
   const [item] = await getPlaylistItems(id);
   expect((await write('PATCH', id, { remove: item.id })).status).toBe(200);
   expectDelivered('playlist', 'playlist');
+});
+
+const addMedia = (md5: string) => {
+  const original = { md5, filename: `${md5}.mp4` };
+  return insertMedia({
+    ...original,
+    original,
+    duration: 10,
+    size: 12,
+    streams: 1,
+    width: 64,
+    height: 64,
+  });
+};
+
+it('rolls back the header and first row if a later item is no longer available', async () => {
+  await addMedia('copy');
+  const before = await getPlaylists();
+  const body = { name: 'copy', flags: 0, items: [{ md5: 'copy' }, { md5: 'missing' }] };
+  const failed = await write('POST', undefined, body);
+  expect(failed.status).toBe(500);
+  expect(await failed.json()).toEqual({ message: 'Не удалось создать плейлист' });
+  expect(await getPlaylists()).toEqual(before);
+  expectDelivered();
+
+  const saved = await write('POST', undefined, {
+    ...body,
+    items: [{ md5: 'copy' }, { md5: 'copy' }],
+  });
+  expect(saved.status).toBe(200);
+  const playlist = await saved.json();
+  expect(playlist.name).toBe('copy');
+  expect(playlist.items).toHaveLength(2);
+  expect(playlist.items[0].id).not.toBe(playlist.items[1].id);
+  expectDelivered('playlist');
+});
+
+it('does not expose in-progress statements to readers outside the transaction', async () => {
+  const inserted = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const transaction = withStatementTransaction('IMMEDIATE', async () => {
+    await insertPlaylist({ name: 'uncommitted', flags: 0 });
+    inserted.resolve();
+    await resume.promise;
+    throw new Error('rollback');
+  });
+  await inserted.promise;
+  try {
+    expect((await getPlaylists()).some(row => row.name === 'uncommitted')).toBe(false);
+  } finally {
+    resume.resolve();
+    await expect(transaction).rejects.toThrow('rollback');
+  }
+  expect((await getPlaylists()).some(row => row.name === 'uncommitted')).toBe(false);
+});
+
+it('reserves distinct names within the write lock even during concurrent copies', async () => {
+  const responses = await Promise.all(
+    Array.from({ length: 6 }, () => write('POST', undefined, { name: 'parallel', flags: 0 })),
+  );
+  const names = await Promise.all(responses.map(async response => (await response.json()).name));
+  expect(names.sort()).toEqual([
+    'parallel',
+    'parallel-1',
+    'parallel-2',
+    'parallel-3',
+    'parallel-4',
+    'parallel-5',
+  ]);
+});
+
+it('does not block subsequent writes on an oversized numeric name suffix', async () => {
+  const name = 'list-9007199254740992';
+  await insertPlaylist({ name, flags: 0 });
+  const result = await write('POST', undefined, { name, flags: 0 });
+  expect(await result.json()).toMatchObject({ name: `${name}-1` });
+});
+
+it('rolls back failed PUT and PATCH and limits row deletion to its own playlist', async () => {
+  await addMedia('kept');
+  const { lastID: id } = await insertPlaylist({ name: 'target', flags: 0 });
+  const { lastID: other } = await insertPlaylist({ name: 'other', flags: 0 });
+  const saved = await (await write('PATCH', id, { insert: ['kept'] })).json();
+  const [item] = saved.items;
+  expect((await write('PATCH', id, { insert: ['kept', 'missing'] })).status).toBe(500);
+  expect(
+    (
+      await write('PUT', undefined, {
+        ...saved,
+        name: 'bad',
+        items: [item, { id: 'invalid', md5: 'missing' }],
+      })
+    ).status,
+  ).toBe(500);
+  expectDelivered('playlist');
+  expect((await write('PATCH', other, { remove: item.id })).status).toBe(200);
+  expect(await (await fetch(`${url}/${id}`)).json()).toEqual(saved);
 });
 
 it('only announces the playlist when no player was assigned', async () => {

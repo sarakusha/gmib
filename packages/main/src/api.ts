@@ -8,17 +8,18 @@ import path from 'path';
 
 import debugFactory from 'debug';
 import express from 'express';
+import log from 'electron-log';
 import { nanoid } from 'nanoid';
 
 import { asyncSerial, notEmpty } from '/@common/helpers';
-import type { CreatePlaylist, Playlist, PlaylistItem } from '/@common/playlist';
+import type { CreatePlaylist, Playlist } from '/@common/playlist';
 
 import auth from './auth';
 import { mountApiAuth } from './apiAuth';
 import { mountCharonApi } from './charonApi';
 import master from './MasterBrowser';
 import { testsDeferred } from './config';
-import { beginTransaction, commitTransaction, dbReady, rollback } from './db';
+import { dbReady, withStatementTransaction } from './db';
 import { createMediaUploadHandler } from './mediaUpload';
 import getAllDisplays from './getAllDisplays';
 import {
@@ -92,6 +93,7 @@ import {
   insertPlaylistItem,
   uniquePlaylistName,
   updatePlaylist,
+  writePlaylist,
 } from './playlist';
 import { mountAuthenticatedPluginApi, mountRemotePluginControlGateway } from './pluginApiMount';
 import { pluginManagementRouter } from './pluginManagementRouter';
@@ -301,148 +303,145 @@ api.delete('/media/:md5', async (req, res, next) => {
   }, next);
 });
 
-api.get('/playlist', (req, res, next) => {
-  getPlaylists()
-    .then(list =>
-      Promise.all(
-        list.map(playlist => getPlaylistItems(playlist.id).then(items => ({ ...playlist, items }))),
-      ),
-    )
-    .then(result => res.json(result))
-    .catch(next);
+const readPlaylist = async (id: number): Promise<Playlist | undefined> => {
+  const playlist = await getPlaylist(id);
+  return playlist && { ...playlist, items: await getPlaylistItems(id) };
+};
+
+api.get('/playlist', async (req, res, next) => {
+  try {
+    const playlists = await withStatementTransaction('DEFERRED', async () => {
+      const result: Playlist[] = [];
+      for (const playlist of await getPlaylists()) {
+        result.push({ ...playlist, items: await getPlaylistItems(playlist.id) });
+      }
+      return result;
+    });
+    res.json(playlists);
+  } catch (error) {
+    next(error);
+  }
 });
 
 api.get('/playlist/:id', async (req, res, next) => {
   try {
-    const id = +req.params.id;
-    const playlist = await getPlaylist(id);
-    if (!playlist) {
-      return res.sendStatus(404);
-    }
-    const items = (await getPlaylistItems(id)) ?? [];
-    return res.json({ ...playlist, items });
-  } catch (err: unknown) {
-    return next(err);
+    const playlist = await withStatementTransaction('DEFERRED', () => readPlaylist(+req.params.id));
+    if (!playlist) return res.sendStatus(404);
+    return res.json(playlist);
+  } catch (error) {
+    return next(error);
   }
 });
 
 // sourceId identifies a player, not a connection. Multiple editors can also share an IP.
-const notifyPlaylistChanged = () => broadcast({ event: 'playlist', all: true });
-
-api.delete('/playlist/:id', async (req, res) => {
-  let transaction = false;
+const notifyPlaylistChanged = () => {
   try {
-    transaction = await beginTransaction();
-    const id = +req.params.id;
-    const players = await getPlaylistPlayers(id);
-    await clearPlayersPlaylist(id);
-    await deleteAllPlaylistItems(id);
-    const { changes } = await deletePlaylist(id);
-    transaction = await commitTransaction();
-    res.sendStatus(changes ? 204 : 404);
-    if (changes) notifyPlaylistChanged();
-    if (players.length > 0) broadcast({ event: 'player', all: true });
-  } catch (e) {
-    if (transaction) await rollback();
-    const message = e instanceof Error ? e.message : String(e);
-    debug(`error while delete playlist ${req.params.id}: ${message}`);
-    res.status(500).json({ message });
+    broadcast({ event: 'playlist', all: true });
+  } catch (error) {
+    log.error('Error notifying playlist editors', error);
   }
-});
-
-api.post('/playlist', async (req, res, next) => {
-  try {
-    const { items: newItems, ...data } = await uniquePlaylistName(req.body as CreatePlaylist);
-    const { lastID } = await insertPlaylist(data);
-    const playlist = await getPlaylist(lastID);
-    let items: PlaylistItem[] = [];
-    if (newItems && newItems.length > 0) {
-      await asyncSerial(newItems, (item, index) =>
-        insertPlaylistItem(lastID, index, { ...item, id: nanoid() }),
-      );
-      items = await getPlaylistItems(lastID);
-    }
-    res.json({ ...playlist, items });
-    notifyPlaylistChanged();
-  } catch (e) {
-    next(e);
-  }
-});
-
-const revalidatePlaylist = async (playlist: Playlist): Promise<void> => {
-  const players = await getPlaylistPlayers(playlist.id);
-  players.forEach(player => {
-    const win = findPlayerWindow(player.id);
-    if (win) {
-      win.webContents.send('updatePlaylist', playlist);
-    }
-  });
 };
 
-api.put('/playlist', async (req, res, next) => {
-  let transaction = false;
+api.delete('/playlist/:id', async (req, res) => {
+  const id = +req.params.id;
   try {
-    transaction = await beginTransaction();
-    const { items, ...props } = await uniquePlaylistName(req.body as Playlist);
-    const { changes } = await updatePlaylist(props);
-    if (changes === 0) {
-      transaction = await commitTransaction();
-      res.sendStatus(404);
-      return;
-    }
-    const { id } = props;
-    await deleteAllPlaylistItems(id);
-    await asyncSerial(items, (item, index) => insertPlaylistItem(id, index, item));
-    transaction = await commitTransaction();
-    const playlist = await getPlaylist(id);
-    const playlistItems = await getPlaylistItems(id);
-    const fullPlaylist = { ...playlist, items: playlistItems };
-    res.json(fullPlaylist);
-    if (playlist) {
-      revalidatePlaylist(fullPlaylist as Playlist).catch(err =>
-        debug(`error while revalidate playlist ${id}: ${(err as Error).message}`),
-      );
-    }
-    notifyPlaylistChanged();
-  } catch (e) {
-    if (transaction) await rollback();
-    next(e);
+    const { changes, players } = await writePlaylist(async () => {
+      const assigned = await clearPlayersPlaylist(id);
+      await deleteAllPlaylistItems(id);
+      const deleted = await deletePlaylist(id);
+      return { changes: deleted.changes, players: assigned.changes };
+    });
+    res.sendStatus(changes ? 204 : 404);
+    if (changes) notifyPlaylistChanged();
+    if (players) broadcast({ event: 'player', all: true });
+  } catch (error) {
+    log.error(`DELETE playlist ${id}`, error);
+    if (!res.headersSent) res.status(500).json({ message: 'Не удалось удалить плейлист' });
   }
 });
 
-api.patch('/playlist/:id', async (req, res, next) => {
-  let transaction = false;
+api.post('/playlist', async (req, res) => {
   try {
-    const id = +req.params.id;
-    const playlist = await getPlaylist(id);
-    if (!playlist) {
+    const result = await writePlaylist(async () => {
+      const { items = [], ...data } = await uniquePlaylistName(req.body as CreatePlaylist);
+      const { lastID } = await insertPlaylist(data);
+      for (const [index, item] of items.entries()) {
+        await insertPlaylistItem(lastID, index, { ...item, id: nanoid() });
+      }
+      const playlist = await readPlaylist(lastID);
+      if (!playlist) throw new Error(`Created playlist ${lastID} not found`);
+      return playlist;
+    });
+    res.json(result);
+    notifyPlaylistChanged();
+  } catch (error) {
+    log.error('POST playlist', error);
+    res.status(500).json({ message: 'Не удалось создать плейлист' });
+  }
+});
+
+const publishPlaylist = async (playlist: Playlist): Promise<void> => {
+  notifyPlaylistChanged();
+  try {
+    const players = await getPlaylistPlayers(playlist.id);
+    for (const player of players) {
+      findPlayerWindow(player.id)?.webContents.send('updatePlaylist', playlist);
+    }
+  } catch (error) {
+    log.error(`Error notifying players for playlist ${playlist.id}`, error);
+  }
+};
+
+api.put('/playlist', async (req, res) => {
+  try {
+    const result = await writePlaylist(async () => {
+      const { items, ...props } = await uniquePlaylistName(req.body as Playlist);
+      const { changes } = await updatePlaylist(props);
+      if (!changes) return undefined;
+      await deleteAllPlaylistItems(props.id);
+      for (const [index, item] of items.entries()) {
+        await insertPlaylistItem(props.id, index, item);
+      }
+      return readPlaylist(props.id);
+    });
+    if (!result) {
       res.sendStatus(404);
       return;
     }
-    let removeId: string | undefined;
-    if ('insert' in req.body) {
-      const ids = (req.body as { insert: string[] }).insert;
-      transaction = await beginTransaction();
-      const offset = ((await getLastPlaylistItemPos(id)) ?? -1) + 1;
-      await Promise.all(
-        ids.map((md5, index) => insertPlaylistItem(id, offset + index, { md5, id: nanoid() })),
-      );
-      transaction = await commitTransaction();
-    } else if ('remove' in req.body) {
-      const body = req.body as { remove: string };
-      removeId = body.remove;
-      await deletePlaylistItemById(removeId);
+    res.json(result);
+    await publishPlaylist(result);
+  } catch (error) {
+    log.error(`PUT playlist ${(req.body as Playlist)?.id}`, error);
+    res.status(500).json({ message: 'Не удалось сохранить плейлист' });
+  }
+});
+
+api.patch('/playlist/:id', async (req, res) => {
+  const id = +req.params.id;
+  try {
+    const result = await writePlaylist(async () => {
+      const playlist = await getPlaylist(id);
+      if (!playlist) return undefined;
+      if ('insert' in req.body) {
+        const { insert } = req.body as { insert: string[] };
+        const offset = ((await getLastPlaylistItemPos(id)) ?? -1) + 1;
+        for (const [index, md5] of insert.entries()) {
+          await insertPlaylistItem(id, offset + index, { md5, id: nanoid() });
+        }
+      } else if ('remove' in req.body) {
+        await deletePlaylistItemById(id, (req.body as { remove: string }).remove);
+      }
+      return { ...playlist, items: await getPlaylistItems(id) };
+    });
+    if (!result) {
+      res.sendStatus(404);
+      return;
     }
-    const items = await getPlaylistItems(id);
-    const fullPlaylist = { ...playlist, items };
-    res.json(fullPlaylist);
-    revalidatePlaylist(fullPlaylist).catch(err =>
-      debug(`error while revalidate playlist ${id}: ${(err as Error).message}`),
-    );
-    notifyPlaylistChanged();
-  } catch (err) {
-    if (transaction) await rollback();
-    next(err);
+    res.json(result);
+    await publishPlaylist(result);
+  } catch (error) {
+    log.error(`PATCH playlist ${id}`, error);
+    res.status(500).json({ message: 'Не удалось изменить плейлист' });
   }
 });
 

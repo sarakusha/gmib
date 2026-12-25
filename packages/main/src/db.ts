@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { app, type Event } from 'electron';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'path';
 import { promisify } from 'util';
 
@@ -120,6 +121,18 @@ export const withIsolatedDatabaseTransaction = <T>(
   );
 };
 
+// Only prepared statements issued inside the callback use this connection.
+// Await all statements before returning, so COMMIT or ROLLBACK can safely close it.
+const statementConnection = new AsyncLocalStorage<Database>();
+
+export const withStatementTransaction = <T>(
+  mode: 'DEFERRED' | 'IMMEDIATE',
+  operation: () => Promise<T>,
+): Promise<T> =>
+  withIsolatedDatabaseTransaction(mode, connection =>
+    statementConnection.run(connection, operation),
+  );
+
 const useStatement = <T>(
   sql: string,
   operation: (statement: Statement) => Promise<T>,
@@ -129,7 +142,8 @@ const useStatement = <T>(
       // Startup producers may run before the database open callback creates the schema.
       await dbReady;
       const statement = await new Promise<Statement>((resolve, reject) => {
-        const prepared = db.prepare(sql, error => {
+        const connection = statementConnection.getStore() ?? db;
+        const prepared = connection.prepare(sql, error => {
           // A failed prepare never calls queued get/all/run callbacks. Reject here so
           // shutdown cannot wait forever for an operation that will never complete.
           if (error) reject(error);
@@ -586,7 +600,9 @@ export const uniqueField =
     let value: string = original;
 
     while (await exists(value, id)) {
-      value = incrementCounterString(value);
+      const next = incrementCounterString(value);
+      // A suffix beyond Number.MAX_SAFE_INTEGER can otherwise hold a write lock forever.
+      value = next === value ? `${value}-1` : next;
     }
     return { ...other, id, [prop]: value } as unknown as T;
   };

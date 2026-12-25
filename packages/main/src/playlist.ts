@@ -1,9 +1,26 @@
-// import { nanoid } from 'nanoid';
-
 import type { NullableOptional } from '/@common/helpers';
 import type { CreatePlaylist, Playlist, PlaylistItem } from '/@common/playlist';
 
-import { promisifyAll, promisifyGet, promisifyRun, removeNull, uniqueField } from './db';
+import {
+  promisifyAll,
+  promisifyGet,
+  promisifyRun,
+  removeNull,
+  uniqueField,
+  withStatementTransaction,
+} from './db';
+
+// Limit competing BEGIN IMMEDIATE calls. Waiting SQLite writers otherwise occupy
+// the worker threads needed to finish the first playlist's statements.
+let pendingWrite = Promise.resolve();
+export const writePlaylist = <T>(operation: () => Promise<T>): Promise<T> => {
+  const result = pendingWrite.then(() => withStatementTransaction('IMMEDIATE', operation));
+  pendingWrite = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+};
 
 const toPlaylist = (res: NullableOptional): Omit<Playlist, 'items'> => {
   const { id, name, flags, creation_time: creationTime, last_used: lastUsed } = removeNull(res);
@@ -85,8 +102,8 @@ export const insertPlaylistItem = promisifyRun(
 );
 
 export const deletePlaylistItemById = promisifyRun(
-  'DELETE FROM playlistToMedia WHERE id = ?',
-  (itemId: string) => itemId,
+  'DELETE FROM playlistToMedia WHERE playlist_id = ? AND id = ?',
+  (playlistId: number, itemId: string) => [playlistId, itemId],
 );
 
 export const deleteAllPlaylistItems = promisifyRun(
