@@ -11,7 +11,7 @@ import {
   type StoredHealth,
 } from '../../../main/src/healthStorage';
 import screenApi from '../api/screens';
-import configSlice, { setProtectionProp } from './configSlice';
+import configSlice, { setBrightness, setProtectionProp, updateConfig } from './configSlice';
 import currentSlice from './currentSlice';
 import devicesSlice, { addDevice } from './devicesSlice';
 import './healthThunks';
@@ -42,7 +42,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function createMonitor(factor = 1, initial: StoredHealth = { screens: {} }) {
+async function prepareMonitor(factor = 1, initial: StoredHealth = { screens: {} }) {
   vi.useFakeTimers();
   firstFactor = factor;
   const store = configureStore({
@@ -78,6 +78,7 @@ async function createMonitor(factor = 1, initial: StoredHealth = { screens: {} }
 
   const readings = { [first]: [90, 90], [second]: [90, 90] };
   const command = vi.fn();
+  vi.stubGlobal('setLogLevel', vi.fn());
   vi.stubGlobal('nibus', {
     sendConfig: vi.fn(),
     telemetry: (id: DeviceId) => ({
@@ -93,20 +94,119 @@ async function createMonitor(factor = 1, initial: StoredHealth = { screens: {} }
     await save.promise;
     stored = snapshot;
   });
-  vi.stubGlobal('config', { get: async () => decodeStoredHealth(structuredClone(stored)), set });
+  const get = vi.fn(async () => decodeStoredHealth(structuredClone(stored)));
+  vi.stubGlobal('config', { get, set });
 
-  store.dispatch(setProtectionProp(['interval', 1]));
-  store.dispatch(setProtectionProp(['enabled', true]));
   return {
     store,
     readings,
     command,
     save,
+    get,
     set,
     saved: () => decodeStoredHealth(stored),
     tick: () => vi.advanceTimersByTimeAsync(MINUTE),
   };
 }
+
+async function createMonitor(factor = 1, initial?: StoredHealth) {
+  const monitor = await prepareMonitor(factor, initial);
+  monitor.store.dispatch(setProtectionProp(['interval', 1]));
+  monitor.store.dispatch(setProtectionProp(['enabled', true]));
+  return monitor;
+}
+
+it('sends the first reduced brightness at the configured deadline without manual changes', async () => {
+  const { store, command, save, set } = await prepareMonitor();
+  const { config } = store.getState();
+  store.dispatch(
+    updateConfig({
+      ...config,
+      overheatProtection: { ...config.overheatProtection, enabled: true, interval: 15 },
+    }),
+  );
+  save.resolve();
+  await vi.advanceTimersByTimeAsync(15 * MINUTE - 1);
+  expect(set).not.toHaveBeenCalled();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 80);
+  command.mockClear();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(set).toHaveBeenCalledTimes(1);
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 75);
+  expect(command).toHaveBeenCalledWith(second, 'brightness', 75);
+});
+
+it.each(['switch', 'schedule', 'zero interval'])(
+  'restores desired brightness when stopped by %s and keeps the readings',
+  async reason => {
+    const { store, command, save, get, saved, tick } = await createMonitor();
+    save.resolve();
+    await tick();
+    expect(command).toHaveBeenCalledWith(first, 'brightness', 75);
+    const previous = saved();
+    await vi.advanceTimersByTimeAsync(1000);
+    command.mockClear();
+    get.mockClear();
+    if (reason === 'schedule') {
+      const { config } = store.getState();
+      store.dispatch(
+        updateConfig({
+          ...config,
+          overheatProtection: { ...config.overheatProtection, enabled: false },
+        }),
+      );
+    } else {
+      store.dispatch(setProtectionProp(reason === 'switch' ? ['enabled', false] : ['interval', 0]));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(command).toHaveBeenCalledWith(first, 'brightness', 80);
+    expect(command).toHaveBeenCalledWith(second, 'brightness', 80);
+    await tick();
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(get).not.toHaveBeenCalled();
+    expect(saved()).toEqual(previous);
+  },
+);
+
+it('ignores a write that finishes after protection was stopped and restarted', async () => {
+  const { store, tick, command, save, set, saved } = await createMonitor();
+  await tick();
+  expect(set).toHaveBeenCalledTimes(1);
+  store.dispatch(setProtectionProp(['enabled', false]));
+  store.dispatch(setProtectionProp(['enabled', true]));
+  await vi.advanceTimersByTimeAsync(1000);
+  command.mockClear();
+  save.resolve();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saved().screens[1].aggregations).toEqual([90, 90, 90]);
+  expect(command).not.toHaveBeenCalled();
+  store.dispatch(setBrightness(80));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 80);
+  command.mockClear();
+  await tick();
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 75);
+  expect(set).toHaveBeenCalledTimes(2);
+});
+
+it('drops an outstanding brightness lookup if protection is disabled', async () => {
+  const { store, tick, command, save, get, saved } = await createMonitor();
+  save.resolve();
+  await tick();
+  await vi.advanceTimersByTimeAsync(1000);
+  command.mockClear();
+  const lookup = Promise.withResolvers<Health>();
+  get.mockImplementationOnce(() => lookup.promise);
+  store.dispatch(setBrightness(85));
+  await vi.advanceTimersByTimeAsync(0);
+  store.dispatch(setProtectionProp(['enabled', false]));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 85);
+  command.mockClear();
+  lookup.resolve(saved());
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(command).not.toHaveBeenCalled();
+});
 
 it.each([AggregationType.Maximum, AggregationType.Average, AggregationType.Median])(
   'keeps independent screen limits separate with aggregation %i',

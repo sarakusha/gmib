@@ -33,6 +33,7 @@ import {
 import { setCurrentDevice } from './currentSlice';
 import { startAppListening } from './listenerMiddleware';
 import {
+  selectActiveOverheatReadings,
   selectAutobrightness,
   selectBrightness,
   selectConfig,
@@ -45,7 +46,7 @@ import {
   selectLocation,
   selectLogLevel,
   selectNightMode,
-  selectOverheatProtection,
+  selectOverheatInterval,
   selectSpline,
   selectSunSpline,
 } from './selectors';
@@ -163,7 +164,7 @@ export const updateBrightness = createDebouncedAsyncThunk<
     const disableNet = selectDisableNet(state);
     const hid = selectHID(state);
     const { data: novastarData } = selectNovastarData(state);
-    const { interval } = selectOverheatProtection(state) ?? {};
+    const interval = selectOverheatInterval(state);
     const serials =
       disableNet && novastarData ? selectSerials(novastarData).map(({ path }) => path) : [];
 
@@ -172,7 +173,16 @@ export const updateBrightness = createDebouncedAsyncThunk<
     const screens = ids
       ? (Array.isArray(ids) ? ids : [ids]).map(id => selectScreen(screensData, id))
       : selectScreens(screensData);
-    const health = await window.config.get('health');
+    const health =
+      interval === undefined
+        ? undefined
+        : selectActiveOverheatReadings(state, await window.config.get('health'));
+    // A delayed lookup must not override a more recent stop or restart.
+    const cancelled = () =>
+      interval !== undefined &&
+      (selectOverheatInterval(getState()) === undefined ||
+        getState().current.overheatStoppedAt !== state.current.overheatStoppedAt);
+    if (cancelled()) return;
     const now = Date.now();
     const hidBrightness =
       hid?.VID && hid.PID && hid.brightness != null
@@ -193,7 +203,8 @@ export const updateBrightness = createDebouncedAsyncThunk<
             if (brightnessFactor && brightnessFactor > 0)
               desired = Math.round(brightnessFactor * brightness);
             else if (useExternalKnob && hidBrightness != null) desired = hidBrightness;
-            const limit = getFreshScreenHealth(health, screenId, interval, now)?.maxBrightness;
+            const limit =
+              health && getFreshScreenHealth(health, screenId, interval, now)?.maxBrightness;
             const value = Math.min(desired, limit ?? 100);
             return [
               ...serials.map(path => [path, value] as const),
@@ -213,9 +224,9 @@ export const updateBrightness = createDebouncedAsyncThunk<
             dispatch(
               novastarApi.endpoints.setBrightness.initiate({ path: address, screen: -1, value }),
             )
-          : asyncSerial(selectDevicesByAddress(state, address), ({ id: deviceId }) =>
-              window.nibus.setDeviceValue(deviceId)('brightness', value),
-            ),
+          : asyncSerial(selectDevicesByAddress(state, address), async ({ id: deviceId }) => {
+              if (!cancelled()) await window.nibus.setDeviceValue(deviceId)('brightness', value);
+            }),
       ),
     );
   },

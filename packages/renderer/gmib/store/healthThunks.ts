@@ -19,11 +19,13 @@ import screenApi, { parseLocation, selectScreen, selectScreens } from '../api/sc
 
 import { setProtectionProp, updateConfig } from './configSlice';
 import { updateBrightness } from './configThunks';
+import { overheatStopped } from './currentSlice';
 import type { DeviceState } from './devicesSlice';
 import { deviceBusy, deviceReady } from './devicesSlice';
 import { startAppListening } from './listenerMiddleware';
 import {
   filterDevicesByAddress,
+  selectActiveOverheatReadings,
   selectAllDevices,
   selectBrightness,
   selectOverheatInterval,
@@ -34,8 +36,9 @@ import type { AppDispatch, AppThunk, RootState } from '.';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:health`);
 
+type OverheatMonitor = { interval: number; timer: number };
 let running = false;
-let monitor: { interval: number; timer: number } | undefined;
+let monitor: OverheatMonitor | undefined;
 
 const calcAverage = (values: Iterable<number>): number => {
   let count = 0;
@@ -139,6 +142,7 @@ const checkDevice = async ({ id }: DeviceState): Promise<number[]> => {
 };
 
 const readDeviceTemperatures = async (
+  source: OverheatMonitor,
   groups: GroupedByScreens[],
   state: RootState,
   dispatch: AppDispatch,
@@ -152,6 +156,7 @@ const readDeviceTemperatures = async (
   await Promise.all(
     groupDevicesByConnection(connected).map(async connection => {
       for (const device of connection) {
+        if (monitor !== source) return;
         dispatch(deviceBusy(device.id));
         try {
           const temperatures = await checkDevice(device);
@@ -168,9 +173,10 @@ const readDeviceTemperatures = async (
 };
 
 const checkTemperature =
-  (): AppThunk<Promise<void>> =>
+  (source: OverheatMonitor): AppThunk<Promise<void>> =>
   async (dispatch, getState): Promise<void> => {
     if (isRemoteSession) throw new Error('Only local session');
+    if (monitor !== source) return;
     const state = getState();
     const { data: screensData } = screenApi.endpoints.getScreens.select()(state);
     const overheatProtection = selectOverheatProtection(state);
@@ -190,11 +196,13 @@ const checkTemperature =
     try {
       debug('screens overheating check started...');
       const groups = groupDevicesByScreens(state);
-      const readings = await readDeviceTemperatures(groups, state, dispatch);
-      if (!readings.size) return;
+      const readings = await readDeviceTemperatures(source, groups, state, dispatch);
+      if (monitor !== source || !readings.size) return;
 
       const health: Health = (await window.config.get('health')) ?? { screens: {} };
+      if (monitor !== source) return;
       health.screens ??= {};
+      const activeHealth = selectActiveOverheatReadings(state, health);
       const now = Date.now();
       for (const { screens, devices, missingDevice } of groups) {
         const temperatures = devices.flatMap(id => readings.get(id) ?? []);
@@ -207,7 +215,7 @@ const checkTemperature =
         const { brightnessFactor = 1 } =
           (screensData && selectScreen(screensData, screens[0])) ?? {};
         for (const id of screens) {
-          const previous = getFreshScreenHealth(health, id, overheatProtection.interval, now);
+          const previous = getFreshScreenHealth(activeHealth, id, overheatProtection.interval, now);
           // A partial recovery cannot confirm cooling, even if the last full poll has expired.
           health.screens[id] = {
             ...calculateScreenHealth(
@@ -215,7 +223,7 @@ const checkTemperature =
               [maximum, average, median],
               minmax(100, desiredBrightness * brightnessFactor),
               overheatProtection,
-              incomplete ? health.screens[id]?.maxBrightness : undefined,
+              incomplete ? activeHealth.screens[id]?.maxBrightness : undefined,
             ),
             timestamp: now,
           };
@@ -230,6 +238,7 @@ const checkTemperature =
       }
       health.timestamp = now;
       await window.config.set('health', health);
+      if (monitor !== source) return;
       void dispatch(updateBrightness());
       debug('screens overheating check completed');
     } finally {
@@ -237,29 +246,40 @@ const checkTemperature =
     }
   };
 
-const updateOverheatProtection = (): AppThunk => (dispatch, getState) => {
-  const interval = selectOverheatInterval(getState());
-  if (monitor?.interval === interval) return;
-  if (monitor) {
-    window.clearInterval(monitor.timer);
-    monitor = undefined;
-  }
-  if (interval === undefined) {
-    debug('overheat protection disabled');
-    return;
-  }
-  const timer = window.setInterval(() => {
-    void dispatch(checkTemperature()).catch(error => debug('temperature check failed', error));
-  }, interval * MINUTE);
-  monitor = { interval, timer };
-  const next = new Date();
-  next.setMinutes(next.getMinutes() + interval);
-  debug(`the next overheating check is scheduled for ${next.toLocaleString()}`);
-};
+const updateOverheatProtection =
+  (manual: boolean): AppThunk =>
+  (dispatch, getState) => {
+    const interval = selectOverheatInterval(getState());
+    if (monitor?.interval === interval) return;
+    if (monitor) {
+      window.clearInterval(monitor.timer);
+      monitor = undefined;
+    }
+    if (interval === undefined) {
+      dispatch(overheatStopped(Date.now()));
+      // updateConfig already requests brightness in configThunks.
+      if (manual) void dispatch(updateBrightness());
+      debug('overheat protection disabled');
+      return;
+    }
+    // A restart at the same interval must invalidate the previous poll too.
+    const nextMonitor: OverheatMonitor = {
+      interval,
+      timer: window.setInterval(() => {
+        void dispatch(checkTemperature(nextMonitor)).catch(error =>
+          debug('temperature check failed', error),
+        );
+      }, interval * MINUTE),
+    };
+    monitor = nextMonitor;
+    const next = new Date();
+    next.setMinutes(next.getMinutes() + interval);
+    debug(`the next overheating check is scheduled for ${next.toLocaleString()}`);
+  };
 
 startAppListening({
   matcher: isAnyOf(setProtectionProp, updateConfig),
-  effect(_, { dispatch }) {
-    if (!isRemoteSession) dispatch(updateOverheatProtection());
+  effect(action, { dispatch }) {
+    if (!isRemoteSession) dispatch(updateOverheatProtection(setProtectionProp.match(action)));
   },
 });

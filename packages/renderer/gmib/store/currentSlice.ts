@@ -25,6 +25,7 @@ export interface CurrentState {
   device: string | undefined;
   screen: number | undefined;
   health: Health | undefined;
+  overheatStoppedAt?: number;
   isRemoteDialogOpen: boolean;
   authRequired?: Credentials;
   broadcastDetected?: string;
@@ -67,6 +68,9 @@ const currentSlice = createSlice({
     },
     setCurrentHealth(state, { payload: health }: PayloadAction<Health | undefined>) {
       state.health = health;
+    },
+    overheatStopped(state, { payload }: PayloadAction<number>) {
+      state.overheatStoppedAt = payload;
     },
     setRemoteDialogOpen(state, { payload: open }: PayloadAction<boolean>) {
       state.isRemoteDialogOpen = open;
@@ -157,6 +161,7 @@ export const {
   setCurrentTab,
   setCurrentScreen,
   setCurrentHealth,
+  overheatStopped,
   setRemoteDialogOpen,
   setActivateDialogOpen,
   // setCurrentPlaylist,

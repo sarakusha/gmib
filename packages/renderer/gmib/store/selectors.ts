@@ -53,6 +53,20 @@ export const selectOverheatInterval = (state: RootState): number | undefined => 
     ? protection.interval
     : undefined;
 };
+// Keep old readings for diagnostics, including a write already in flight at shutdown.
+// Only readings from the current run may constrain brightness.
+export const selectActiveOverheatReadings = (state: RootState, health: Health): Health => {
+  const { overheatStoppedAt } = state.current;
+  if (overheatStoppedAt === undefined) return health;
+  return {
+    ...health,
+    screens: Object.fromEntries(
+      Object.entries(health.screens ?? {}).filter(
+        ([, screen]) => (screen.timestamp ?? health.timestamp ?? 0) > overheatStoppedAt,
+      ),
+    ),
+  };
+};
 export const selectHID = (state: RootState): Config['hid'] => selectConfig(state).hid;
 export const selectCurrent = (state: RootState): CurrentState => state.current;
 export const selectCurrentTab = (state: RootState): TabValues | undefined =>

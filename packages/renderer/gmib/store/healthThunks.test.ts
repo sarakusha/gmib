@@ -8,6 +8,7 @@ import type * as screensApi from '../api/screens';
 
 import configSlice, { setBrightness, setProtectionProp, updateConfig } from './configSlice';
 import { updateBrightness } from './configThunks';
+import currentSlice from './currentSlice';
 import devicesSlice, { addDevice, deviceBusy, removeDevice, setConnected } from './devicesSlice';
 import './healthThunks';
 import listenerMiddleware from './listenerMiddleware';
@@ -35,7 +36,11 @@ const fourth = '1.2.6' as DeviceId;
 
 function createMonitor() {
   const store = configureStore({
-    reducer: { config: configSlice.reducer, devices: devicesSlice.reducer },
+    reducer: {
+      config: configSlice.reducer,
+      current: currentSlice.reducer,
+      devices: devicesSlice.reducer,
+    },
     middleware: getDefault => getDefault().prepend(listenerMiddleware.middleware),
   });
   const setScreens = (...groups: string[][]) => {
@@ -159,6 +164,41 @@ describe('overheat timer', () => {
     monitor.loadConfig(true);
     monitor.store.dispatch(setProtectionProp(['interval', 1]));
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('discards a late reply and skips queued devices after a quick restart', async () => {
+    const { addMinihost, loadConfig, read, set, tick, busy, saved } = monitor;
+    addMinihost(second);
+    const reply = Promise.withResolvers<Modules>();
+    read.mockImplementationOnce(() => reply.promise);
+    loadConfig(true, 1);
+    await tick();
+    expect(busy(first)).toBe(1);
+    loadConfig(false, 1);
+    loadConfig(true, 1);
+    reply.resolve(samples(90));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(busy(first)).toBe(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(set).not.toHaveBeenCalled();
+    expect(updateBrightness).not.toHaveBeenCalled();
+    await tick();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(saved().screens[1].maxBrightness).toBe(75);
+  });
+
+  it('does not save a cancelled poll after reading the previous snapshot', async () => {
+    const { loadConfig, get, set, tick } = monitor;
+    const pending = Promise.withResolvers<Health>();
+    get.mockImplementationOnce(() => pending.promise);
+    loadConfig(true, 1);
+    await tick();
+    expect(get).toHaveBeenCalledTimes(1);
+    loadConfig(false, 1);
+    pending.resolve({ screens: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(set).not.toHaveBeenCalled();
+    expect(updateBrightness).not.toHaveBeenCalled();
   });
 });
 
