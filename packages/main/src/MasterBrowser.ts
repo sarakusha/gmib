@@ -9,6 +9,7 @@ import {
   type TaurusDisplayMode,
   type TaurusVideoSourceName,
 } from '/@common/novastar';
+import { formatNcpCardModel, formatReceivingCardModel } from '/@common/receivingCardModel';
 import { asyncSerial, delay, notEmpty, reIPv4 } from '/@common/helpers';
 import type { CabinetInfo, NovastarTelemetry } from '/@common/helpers';
 import type { ClassicTopologyState } from '/@common/classicTopology';
@@ -1689,7 +1690,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         }
         if (target.modelId !== firmware.info.modelId) {
           throw new RangeError(
-            `${label} has model ID ${target.modelId}, firmware requires ${firmware.info.modelId}`,
+            `${label} has model ${formatReceivingCardModel(target.modelId)} (ID ${target.modelId}), firmware requires ${formatNcpCardModel(firmware.info.modelId, firmware.info.model)} (ID ${firmware.info.modelId})`,
           );
         }
       });

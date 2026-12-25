@@ -38,6 +38,7 @@ import type {
   ClassicCardTarget,
 } from '/@common/classicReceivingCard';
 import type { ClassicTopologyState } from '/@common/classicTopology';
+import { formatReceivingCardModel } from '/@common/receivingCardModel';
 import { invalidateScreenCheck } from './novastarScreenCheck';
 import type { TaurusLayout } from './taurusLayout';
 
@@ -288,7 +289,7 @@ async function checkNcpTarget(
   if (!actual || actual === 0xffff) throw new Error('Не удалось определить модель приёмной карты');
   if (expected !== undefined && actual !== expected)
     throw new Error(
-      `Модель карты 0x${actual.toString(16)} не соответствует модели 0x${expected.toString(16)} в NCP`,
+      `Модель карты ${formatReceivingCardModel(actual)} не соответствует модели ${formatReceivingCardModel(expected)} в NCP`,
     );
 }
 

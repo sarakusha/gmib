@@ -36,6 +36,7 @@ import { ConfigurationFile } from './ConfigurationSection';
 import { portStripe } from './novastarPort';
 import TaurusOperationDialog from './TaurusOperationDialog';
 
+import { formatNcpCardModel, formatReceivingCardModel } from '/@common/receivingCardModel';
 import type { ClassicConfigurationFile } from '/@common/classicConfiguration';
 import type {
   TaurusFirmwareProgress,
@@ -54,7 +55,9 @@ const errorMessage = (error: unknown): string | undefined => {
   return error instanceof Error ? error.message : 'Неизвестная ошибка';
 };
 
-const isAvailable = (target: TaurusNcpTarget) =>
+const isAvailable = (
+  target: TaurusNcpTarget,
+): target is TaurusNcpTarget & { version: { modelId: number } } =>
   target.version?.modelId !== undefined && target.version.error === undefined;
 
 const detailsSx = {
@@ -76,6 +79,18 @@ const tableSx = {
 } as const;
 
 const targetKey = (port: number, receivingCard: number): string => `${port}:${receivingCard}`;
+
+const describeTargets = (targets: TaurusNcpTarget[]) => {
+  const limit = 3;
+  const lines = targets
+    .slice(0, limit)
+    .map(
+      ({ port, receivingCard, version }) =>
+        `Порт ${port + 1}, карта ${receivingCard + 1} — ${formatNcpCardModel(version?.modelId)}`,
+    );
+  if (targets.length > limit) lines.push(`и ещё ${targets.length - limit}`);
+  return lines.join('\n');
+};
 
 type TaurusNcpSession = {
   filename: string;
@@ -315,9 +330,12 @@ const TaurusNcpConfiguration: React.FC<{
   ]);
 
   const firmware = cabinet?.firmware;
-  const incompatibleFirmware = Boolean(
-    firmware && selected.some(target => target.version?.modelId !== firmware.modelId),
+  const firmwareModel = formatNcpCardModel(firmware?.modelId, firmware?.model);
+  const incompatibleTargets = useMemo(
+    () => selected.filter(target => target.version.modelId !== firmware?.modelId),
+    [selected, firmware],
   );
+  const incompatibleFirmware = incompatibleTargets.length > 0;
 
   const applyFirmwareUpdate = useCallback(() => {
     if (
@@ -339,7 +357,7 @@ const TaurusNcpConfiguration: React.FC<{
     if (
       !window.confirm(
         `Прошить ${firmware.filename}\n` +
-          `Модель: ${firmware.model ?? 'не указана'}, ID ${firmware.modelId}\n` +
+          `Модель: ${firmwareModel || 'не указана'}\n` +
           `Выбранные карты:\n${targets}\n\nНе отключайте питание до завершения операции.`,
       )
     ) {
@@ -377,6 +395,7 @@ const TaurusNcpConfiguration: React.FC<{
     enqueueSnackbar,
     filename,
     firmware,
+    firmwareModel,
     firmwareConfirmed,
     incompatibleFirmware,
     inspect,
@@ -577,7 +596,7 @@ const TaurusNcpConfiguration: React.FC<{
                       <TableCell>Порт</TableCell>
                       <TableCell>Карта</TableCell>
                       <TableCell>Область</TableCell>
-                      <TableCell>ID модели</TableCell>
+                      <TableCell>Модель карты</TableCell>
                       <TableCell>FPGA</TableCell>
                       <TableCell>MCU</TableCell>
                     </TableRow>
@@ -623,7 +642,9 @@ const TaurusNcpConfiguration: React.FC<{
                           </TableCell>
                           {available ? (
                             <>
-                              <TableCell>{target.version?.modelId}</TableCell>
+                              <TableCell title={`ID модели ${target.version.modelId}`}>
+                                {formatReceivingCardModel(target.version.modelId)}
+                              </TableCell>
                               <TableCell>{target.version?.fpgaVersion ?? '—'}</TableCell>
                               <TableCell>{target.version?.mcuVersion ?? '—'}</TableCell>
                             </>
@@ -669,10 +690,14 @@ const TaurusNcpConfiguration: React.FC<{
           )}
           {firmware && (
             <Box component="details" key={firmware.filename} sx={detailsSx}>
-              <summary>Прошивка карт{firmware.model && ` · ${firmware.model}`}</summary>
+              <summary
+                title={firmware.modelId !== undefined ? `ID модели ${firmware.modelId}` : undefined}
+              >
+                Прошивка карт{firmwareModel && ` · ${firmwareModel}`}
+              </summary>
               <Stack spacing={1}>
                 <Typography variant="body2">
-                  {firmware.filename} · ID модели {firmware.modelId ?? 'не указан'}
+                  {firmware.filename}
                   {firmware.version && ` · версия манифеста ${firmware.version}`}
                 </Typography>
                 {firmware.files.length > 0 && (
@@ -687,7 +712,12 @@ const TaurusNcpConfiguration: React.FC<{
                 )}
                 {incompatibleFirmware ? (
                   <Alert severity="warning">
-                    Прошивка не подходит для выбранных карт. Проверьте ID модели.
+                    {firmware.modelId === undefined
+                      ? 'В прошивке нет ID модели. Проверить совместимость невозможно.'
+                      : `Прошивка для ${firmwareModel} не подходит для следующих карт:`}
+                    <Box sx={{ whiteSpace: 'pre-line' }}>
+                      {describeTargets(incompatibleTargets)}
+                    </Box>
                   </Alert>
                 ) : (
                   availableTargets.length > 0 && (

@@ -38,6 +38,7 @@ import { useSelector } from '../store';
 import { selectSessionVersion } from '../store/selectors';
 
 import { supportsFeature } from '/@common/capabilities';
+import { formatNcpCardModel } from '/@common/receivingCardModel';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import ReceivingCardSelection, {
@@ -752,14 +753,17 @@ const ClassicConfigurationTab: React.FC<{
                 setPersist(false);
               }}
             >
-              {card.inspection.cabinets.map(item => (
-                <MenuItem key={item.index} value={item.index}>
-                  {fromBackup
-                    ? `Профиль ${item.index + 1} · карт: ${item.targets?.length ?? 0}`
-                    : item.name || `Кабинет ${item.index + 1}`}
-                  {item.model ? ` (${item.model})` : ''}
-                </MenuItem>
-              ))}
+              {card.inspection.cabinets.map(item => {
+                const model = formatNcpCardModel(item.modelId, item.model);
+                return (
+                  <MenuItem key={item.index} value={item.index}>
+                    {fromBackup
+                      ? `Профиль ${item.index + 1} · карт: ${item.targets?.length ?? 0}`
+                      : item.name || `Кабинет ${item.index + 1}`}
+                    {model && ` · ${model}`}
+                  </MenuItem>
+                );
+              })}
             </TextField>
             {cabinet && (
               <Typography variant="body2">

@@ -103,6 +103,22 @@ it('keeps firmware separate and excludes unavailable cards from NCP writes', asy
   expect(api.firmware).not.toHaveBeenCalled();
 });
 
+it('lists all catalog candidates and keeps the decimal ID for a card without a hardware ID', async () => {
+  api.inspect.mockReturnValue(
+    reply({
+      ...preview,
+      targets: [{ ...target, version: { modelId: 0x4301 } }, missing],
+    }),
+  );
+  await click(byLabel('Выбрать NCP'));
+  expect(container.querySelector('[title="ID модели 17153"]')?.textContent).toBe(
+    'MRV330Q-X / MRV332-X / MRV336 (0x4301)',
+  );
+  expect(container.querySelector('summary')?.textContent).toBe('Прошивка карт · 0x0007');
+  expect(container.querySelector('summary')?.title).toBe('ID модели 7');
+  expect(container.querySelector('details')?.textContent).not.toContain('ID модели 7');
+});
+
 it('selects only available rows and disables firmware when model IDs differ', async () => {
   api.inspect.mockReturnValue(
     reply({
@@ -121,22 +137,54 @@ it('selects only available rows and disables firmware when model IDs differ', as
   expect(button('Прошить карты')?.disabled).toBe(true);
 });
 
-it('drops stale selections and approvals after firmware updates', async () => {
-  api.inspect.mockReturnValueOnce(reply(preview)).mockReturnValueOnce(
+it('identifies incompatible cards by port and model and limits the warning to three rows', async () => {
+  const targets = Array.from({ length: 7 }, (_, port) => ({
+    ...target,
+    port,
+    version: { modelId: port === 0 ? 0x4508 : 0x4802 },
+  }));
+  api.inspect.mockReturnValue(
     reply({
-      ...preview,
-      targets: [
-        { ...missing, receivingCard: 0 },
-        { ...target, receivingCard: 1 },
-      ],
+      cabinets: [{ ...cabinet, firmware: { ...cabinet.firmware, modelId: 0x4508 } }],
+      targets,
     }),
   );
+  await click(byLabel('Выбрать NCP'));
+  await click(byLabel('Выбрать все доступные карты'));
+  const warning = container.querySelector('details [role="alert"]')?.textContent;
+  expect(warning).toContain('Прошивка для A5S (0x4508)');
+  expect(warning).toContain('Порт 2, карта 1 — A10SPro (0x4802)');
+  expect(warning).not.toContain('Порт 1,');
+  expect(warning).not.toContain('Порт 5,');
+  expect(warning).toContain('и ещё 3');
+  expect(button('Прошить карты')).toBeUndefined();
+});
+
+it('drops stale selections and approvals after firmware updates', async () => {
+  const firmware = { ...cabinet.firmware, modelId: 0x4802, model: 'A10s Pro' };
+  api.inspect
+    .mockReturnValueOnce(
+      reply({
+        cabinets: [{ ...cabinet, firmware }],
+        targets: [{ ...target, version: { modelId: 0x4802 } }, missing],
+      }),
+    )
+    .mockReturnValueOnce(
+      reply({
+        ...preview,
+        targets: [
+          { ...missing, receivingCard: 0 },
+          { ...target, receivingCard: 1 },
+        ],
+      }),
+    );
   await click(byLabel('Выбрать NCP'));
   await click(byLabel('Порт 1, карта 1'));
   await click(confirmation('Модель кабинета'));
   await click(container.querySelector('summary'));
   await click(confirmation('Модель карт'));
   await click(button('Прошить карты'));
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('A10s Pro (0x4802)'));
   expect(api.firmware).toHaveBeenCalledWith({
     path,
     filename: 'test.ncp',

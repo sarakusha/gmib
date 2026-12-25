@@ -547,7 +547,9 @@ describe('classic receiving card configuration', () => {
       controller.session.connection.send
         .mockResolvedValueOnce({ data: Buffer.from([2, 72]) })
         .mockResolvedValueOnce({ data: Buffer.from([3, 72]) });
-      await expect(controller.apply('test.ncp')).rejects.toThrow(/2\/2\/3.*4803.*4802/);
+      await expect(controller.apply('test.ncp')).rejects.toThrow(
+        /2\/2\/3.*A8SPro \(0x4803\).*A10SPro \(0x4802\)/,
+      );
       expect(controller.sendClassicNcp).not.toHaveBeenCalled();
     },
   );

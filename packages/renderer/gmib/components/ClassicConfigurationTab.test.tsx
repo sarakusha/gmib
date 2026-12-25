@@ -819,6 +819,7 @@ describe('NovaStar Classic configuration', () => {
       await click('Конфигурация');
       await choose('.rcfgx,.ncp', 'panel.ncp');
       expect(container.textContent).toContain('Профиль NCP');
+      if (modelId === 18434) expect(container.textContent).toContain('A10SPro (0x4802)');
       expect(buttons('Применить к картам')).toHaveLength(supported ? 1 : 0);
       expect(container.textContent?.includes('обновите удалённый GMIB')).toBe(!supported);
       expect(
