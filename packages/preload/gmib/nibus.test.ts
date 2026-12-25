@@ -7,6 +7,7 @@ import { type Config, configFromClient } from '/@common/config';
 import { Minihost3Selector, type Modules, type TelemetryOpts } from '/@common/helpers';
 import { validateConfig } from '/@common/schema';
 import ipcDispatch from '../common/ipcDispatch';
+import Minihost3Loader from './Minihost3Loader';
 import type * as Nibus from './nibus';
 
 const findDeviceById = vi.hoisted(() => vi.fn());
@@ -287,6 +288,19 @@ describe('Minihost telemetry', () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(`selector=${selector}`));
     },
   );
+
+  it('forwards only finite module temperatures to local history, including zero', async () => {
+    const { poll } = device();
+    const values = [NaN, Infinity, -Infinity, undefined, 0, -0.5];
+    vi.spyOn(Minihost3Loader.prototype, 'getInfo').mockImplementation(x =>
+      Promise.resolve({ t: values[x] }),
+    );
+    await poll.start({ ...options, xMax: values.length - 1 });
+    expect(send.mock.calls.map(([, data]) => [data.x, data.temperature])).toEqual([
+      [4, 0],
+      [5, -0.5],
+    ]);
+  });
 
   it('reserves one timestamp per poll and address even in the same millisecond', async () => {
     const now = 1_800_000_000_000;

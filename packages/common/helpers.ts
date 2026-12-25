@@ -380,6 +380,11 @@ export type RemoteAuthCredentials = {
 
 export type Modules = IModuleInfo<Minihost2Info | Minihost3Info>[];
 
+export const getModuleTemperature = ({ info, error }: Modules[number]): number | undefined => {
+  const temperature = info?.t;
+  return error === undefined && Number.isFinite(temperature) ? temperature : undefined;
+};
+
 export type Telemetry<Options, Info> = {
   start(options: Options, cb?: React.Dispatch<React.SetStateAction<Info>>): Promise<Info>;
   cancel(): Promise<void>;

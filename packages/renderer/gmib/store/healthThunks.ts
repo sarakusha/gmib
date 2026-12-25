@@ -7,6 +7,7 @@ import intersection from 'lodash/intersection';
 import type { Aggregations, Health, Modules, ScreenHealth } from '/@common/helpers';
 import {
   getFreshScreenHealth,
+  getModuleTemperature,
   Minihost3Selector,
   minmax,
   MINUTE,
@@ -132,9 +133,6 @@ const groupDevicesByScreens = (state: RootState): GroupedByScreens[] => {
 const groupDevicesByConnection = (devices: DeviceState[]): DeviceState[][] =>
   Object.values(groupBy(devices, 'path'));
 
-const isNumber = (value: unknown): value is number =>
-  typeof value === 'number' && !Number.isNaN(value);
-
 type DeviceTemperatures = {
   temperatures: number[];
   complete: boolean;
@@ -144,13 +142,8 @@ const checkDevice = async ({ id }: DeviceState): Promise<DeviceTemperatures> => 
   const modules: Modules = await window.nibus
     .telemetry(id)
     .start({ selectors: [Minihost3Selector.Temperature] });
-  const temperatures: number[] = [];
-  let complete = true;
-  for (const { info, error } of modules) {
-    if (error !== undefined) complete = false;
-    else if (isNumber(info?.t)) temperatures.push(info.t);
-  }
-  return { temperatures, complete };
+  const temperatures = modules.map(getModuleTemperature).filter(notEmpty);
+  return { temperatures, complete: temperatures.length === modules.length };
 };
 
 const readDeviceTemperatures = async (

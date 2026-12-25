@@ -61,7 +61,7 @@ import type {
   ValueState,
   ValueType,
 } from '/@common/helpers';
-import { supportsMinihostTelemetry, toErrorMessage } from '/@common/helpers';
+import { getModuleTemperature, supportsMinihostTelemetry, toErrorMessage } from '/@common/helpers';
 import { supportsFeature } from '/@common/capabilities';
 import { host, isRemoteSession, port, version as remoteVersion } from '/@common/remote';
 
@@ -723,9 +723,9 @@ export const telemetry = memoize((id: DeviceId): NibusTelemetry => {
       const saver = isRemoteSession ? () => {} : startTelemetry(device.address.toString());
       const onColumn = (column: Modules): void => {
         cb?.(prev => [...prev, ...column]);
-        column.forEach(({ x, y, info }) => {
-          const t = info?.t;
-          if (typeof t !== 'undefined') saver(x, y, t);
+        column.forEach(module => {
+          const temperature = getModuleTemperature(module);
+          if (temperature !== undefined) saver(module.x, module.y, temperature);
         });
       };
       cb?.([]);

@@ -127,6 +127,10 @@ config.onDidChange('brightness', brightness => {
 });
 
 ipcMain.on('addTelemetry', (_, params: TelemetryOpts) => {
+  if (!Number.isFinite(params.temperature)) {
+    log.warn('Ignoring invalid Minihost temperature', params);
+    return;
+  }
   insertTelemetry(params).catch(error => {
     log.error('Failed to save Minihost telemetry', params, error);
   });

@@ -273,6 +273,28 @@ describe('overheat protection', () => {
     expect(saved().screens[1].maxBrightness).toBeUndefined();
   });
 
+  it.each([undefined, NaN, Infinity, -Infinity])(
+    'does not confirm cooling when a module returns %s without an error',
+    async t => {
+      const { read, tick, saved } = monitor;
+      read.mockResolvedValueOnce(samples(40, 90));
+      await tick();
+      expect(saved().screens[1].maxBrightness).toBe(75);
+
+      read.mockResolvedValueOnce([...samples(0), { x: 1, y: 0, info: { t } }]);
+      await tick();
+      expect(saved().screens[1]).toEqual({
+        aggregations: [0, 0, 0],
+        maxBrightness: 75,
+        timestamp: Date.now(),
+      });
+
+      read.mockResolvedValueOnce(samples(0, -0.5));
+      await tick();
+      expect(saved().screens[1].maxBrightness).toBeUndefined();
+    },
+  );
+
   it('keeps a module selection failure local to screens sharing the affected Minihost', async () => {
     const { addMinihost, setScreens, read, tick, saved } = monitor;
     addMinihost(second, 'COM1', 'minihost_v2.06b');
@@ -361,7 +383,7 @@ describe('overheat protection', () => {
     expect(saved().screens[3].maxBrightness).toBe(75);
   });
 
-  it('keeps previous readings and time after a failed, unavailable or canceled poll', async () => {
+  it('keeps previous readings and time when a poll yields no valid temperatures', async () => {
     const { tick, read, saved, set } = monitor;
     await tick();
     const previous = structuredClone(saved());
@@ -371,7 +393,9 @@ describe('overheat protection', () => {
     await tick();
     read.mockResolvedValueOnce([]);
     await tick();
-    expect(read).toHaveBeenCalledTimes(4);
+    read.mockResolvedValueOnce([...samples(NaN, Infinity, -Infinity), { x: 3, y: 0, info: {} }]);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(5);
     expect(saved()).toEqual(previous);
     expect(previous.timestamp).toBeDefined();
     expect(set).toHaveBeenCalledTimes(1);
