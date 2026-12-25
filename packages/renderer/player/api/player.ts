@@ -27,6 +27,7 @@ const playerApi = createApi({
   endpoints: build => ({
     getPlayers: build.query<EntityState<Player, number>, void>({
       query: () => 'player',
+      providesTags: ['player'],
       transformResponse: (response: Player[]) =>
         playerAdapter.addMany(playerAdapter.getInitialState(), response),
     }),

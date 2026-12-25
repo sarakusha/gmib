@@ -1,7 +1,9 @@
-import type { PropsWithChildren } from 'react';
+import { act, type PropsWithChildren } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PlaylistsTab from './PlaylistsTab';
+import { updatePlaylist } from '../api/playlists';
 
 const state = vi.hoisted(() => ({
   version: '5.7.7',
@@ -45,17 +47,39 @@ vi.mock('../playback/usePlaybackIssues', () => ({
   usePlaybackIssues: () => ({ issues: [] }),
   useRetryPlayback: () => vi.fn(),
 }));
-vi.mock('react-resize-detector', () => ({
-  useResizeDetector: () => ({ ref: { current: null }, width: 400 }),
-}));
+vi.mock('react-resize-detector', () => {
+  const ref = { current: null };
+  return { useResizeDetector: () => ({ ref, width: 400 }) };
+});
 vi.mock('../../common/FixedHeadLayout', () => ({
   default: ({ children }: PropsWithChildren) => <div>{children}</div>,
 }));
-vi.mock('../../common/SubmitListener', () => ({ default: () => null }));
 vi.mock('./Player', () => ({ default: () => null }));
 vi.mock('./CurrentPlaylist', () => ({ default: () => null }));
 vi.mock('./PlaylistsToolbar', () => ({ default: () => null }));
 vi.mock('./MediaItem', () => ({ default: () => null }));
+
+it('records a typed name immediately without copying stale items from the form', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<PlaylistsTab />));
+    const input = container.querySelector<HTMLInputElement>('input[name="name"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        input,
+        'Утро',
+      );
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(updatePlaylist).toHaveBeenCalledExactlyOnceWith(1, expect.any(Function));
+    const [, change] = vi.mocked(updatePlaylist).mock.calls[0];
+    const latest = { ...state.playlist, items: [] };
+    expect(typeof change === 'function' && change(latest)).toEqual({ ...latest, name: 'Утро' });
+  } finally {
+    act(() => root.unmount());
+  }
+});
 
 describe('playlist timing UI compatibility', () => {
   beforeEach(() => {

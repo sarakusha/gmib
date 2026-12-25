@@ -207,20 +207,12 @@ export const connectPlayerEvents = (dispatch: AppDispatch): (() => void) => {
             );
             break;
           case 'player':
-            void dispatch(
-              playerApi.endpoints.getPlayers.initiate(undefined, {
-                subscribe: false,
-                forceRefetch: true,
-              }),
-            );
+            dispatch(playerApi.util.invalidateTags(['player']));
             break;
           case 'playlist':
-            void dispatch(
-              playlistApi.endpoints.getPlaylists.initiate(undefined, {
-                subscribe: false,
-                forceRefetch: true,
-              }),
-            );
+            // Delayed invalidation combines events during a read or a write into one
+            // subsequent refresh. A forced query would reuse the earlier request.
+            dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
             break;
           case 'schedulerJobs':
             dispatch(schedulerApi.util.invalidateTags([{ type: 'scheduler', id: 'LIST' }]));

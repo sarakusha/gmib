@@ -3,11 +3,10 @@ import { createApi } from '@reduxjs/toolkit/query/react';
 import type { SetStateAction } from 'react';
 
 import type { CreatePlaylist, InsertMedia, Playlist, RemoveMedia } from '/@common/playlist';
-import type { Player } from '/@common/video';
 
 import baseQuery from '../../common/authBaseQuery';
 import createDebouncedAsyncThunk from '../../common/createDebouncedAsyncThunk';
-import type { AppThunk, AppThunkConfig, RootState } from '../store';
+import type { AppDispatch, AppThunk, AppThunkConfig, RootState } from '../store';
 import { setCurrentPlaylist } from '../store/currentSlice';
 import { selectCurrentPlaylist } from '../store/selectors';
 import { sourceId } from '../utils';
@@ -26,16 +25,43 @@ export const { selectAll: selectPlaylists, selectById: selectPlaylistById } =
 
 const selectPlayerData = playerApi.endpoints.getPlayers.select();
 
+// Kept outside Playlist so that editor state never becomes part of a PUT.
+type Edit = 'rename' | 'content' | 'drag' | { requestId: string };
+type PlaylistCache = EntityState<Playlist, number> & { editing: Partial<Record<number, Edit>> };
+
+// PUT replaces the entire playlist. A pending rename must not restore items that
+// another editor removed while the operator was typing.
+function keepLocalEdit(cache: PlaylistCache, incoming: Playlist): Playlist {
+  const edit = cache.editing[incoming.id];
+  const local = cache.entities[incoming.id];
+  if (!edit || !local) return incoming;
+  return edit === 'rename' ? { ...incoming, name: local.name } : local;
+}
+
 const playlistApi = createApi({
   refetchOnReconnect: true,
+  invalidationBehavior: 'delayed',
   baseQuery,
   reducerPath: 'playlistApi',
   tagTypes: ['playlist'],
   endpoints: build => ({
-    getPlaylists: build.query<EntityState<Playlist, number>, void>({
+    getPlaylists: build.query<PlaylistCache, void>({
       query: () => 'playlist',
       transformResponse: (response: Playlist[]) =>
-        adapter.addMany(adapter.getInitialState(), response),
+        adapter.addMany(adapter.getInitialState({ editing: {} }), response),
+      merge(draft, incoming) {
+        // A refresh can start before the debounce expires or while dragging.
+        // Accept changes to other lists without losing the unsaved draft.
+        const editing = Object.keys(draft.editing);
+        if (!editing.length) return incoming;
+        const entities = { ...incoming.entities };
+        for (const id of editing.map(Number)) {
+          if (entities[id]) entities[id] = keepLocalEdit(draft, entities[id]);
+          else delete draft.editing[id];
+        }
+        draft.ids = incoming.ids;
+        draft.entities = entities;
+      },
       providesTags: result =>
         result
           ? [
@@ -43,24 +69,19 @@ const playlistApi = createApi({
               ...result.ids.map(id => ({ type: 'playlist' as const, id })),
             ]
           : [{ type: 'playlist' as const, id: 'LIST' }],
-      async onQueryStarted(_, { queryFulfilled, getState, dispatch }) {
+      async onQueryStarted(_, { queryFulfilled, getState, getCacheEntry, dispatch }) {
         // An interrupted read leaves the current selection intact until reconnect.
         const result = await queryFulfilled.catch(() => undefined);
         if (!result) return;
-        const { data: playlistData } = result;
-        if (playlistData.ids.length > 0) {
-          const state = getState() as RootState;
-          const currentPlaylist = selectCurrentPlaylist(state);
-          const playerData = selectPlayerData(state).data;
-          let currentPlayer: Player | undefined;
-          if (playerData) {
-            currentPlayer = selectPlayer(playerData, sourceId);
-          }
-          if (currentPlaylist == null) {
-            const [first] = playlistData.ids;
-            dispatch(setCurrentPlaylist(currentPlayer?.playlistId ?? first));
-          }
-        }
+        const { data } = getCacheEntry();
+        if (!data) return;
+        const state = getState() as RootState;
+        const current = selectCurrentPlaylist(state);
+        if (current != null && data.entities[current]) return;
+        const players = selectPlayerData(state).data;
+        const assigned = players && selectPlayer(players, sourceId)?.playlistId;
+        const next = assigned != null && data.entities[assigned] ? assigned : (data.ids[0] ?? null);
+        if (next !== current) dispatch(setCurrentPlaylist(next));
       },
     }),
     createPlaylist: build.mutation<Playlist, CreatePlaylist>({
@@ -70,6 +91,7 @@ const playlistApi = createApi({
         body: create,
       }),
       async onQueryStarted(create, { dispatch, queryFulfilled }) {
+        replaceOlderRead(dispatch);
         const { data } = await queryFulfilled;
         dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
@@ -84,7 +106,14 @@ const playlistApi = createApi({
         method: 'PUT',
         body: playlist,
       }),
-      async onQueryStarted(playlist, { dispatch, queryFulfilled }) {
+      async onQueryStarted(playlist, { dispatch, queryFulfilled, requestId }) {
+        replaceOlderRead(dispatch);
+        const { id } = playlist;
+        dispatch(
+          playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+            draft.editing[id] = { requestId };
+          }),
+        );
         try {
           const { data } = await queryFulfilled;
 
@@ -96,10 +125,13 @@ const playlistApi = createApi({
             );
           }
         } catch {
-          void dispatch(
-            playlistApi.endpoints.getPlaylists.initiate(undefined, {
-              subscribe: false,
-              forceRefetch: true,
+          dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
+        } finally {
+          dispatch(
+            playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+              const edit = draft.editing[id];
+              if (typeof edit === 'object' && edit.requestId === requestId)
+                delete draft.editing[id];
             }),
           );
         }
@@ -112,10 +144,11 @@ const playlistApi = createApi({
         body: { insert },
       }),
       async onQueryStarted(_, { dispatch, queryFulfilled }) {
+        replaceOlderRead(dispatch);
         const { data } = await queryFulfilled;
         dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-            adapter.setOne(draft, data);
+            adapter.setOne(draft, keepLocalEdit(draft, data));
           }),
         );
       },
@@ -127,6 +160,7 @@ const playlistApi = createApi({
         body: { remove: itemId },
       }),
       onQueryStarted({ id, itemId }, { dispatch, queryFulfilled }) {
+        replaceOlderRead(dispatch);
         const patchResult = dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
             const playlist = selectPlaylistById(draft, id);
@@ -140,7 +174,7 @@ const playlistApi = createApi({
           .then(({ data }) => {
             dispatch(
               playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-                adapter.setOne(draft, data);
+                adapter.setOne(draft, keepLocalEdit(draft, data));
               }),
             );
           })
@@ -157,6 +191,7 @@ const playlistApi = createApi({
         { type: 'playlist' as const, id },
       ],
       onQueryStarted(id, { dispatch, queryFulfilled }) {
+        replaceOlderRead(dispatch);
         const playerResult = dispatch(
           playerApi.util.updateQueryData('getPlayers', undefined, draft => {
             selectPlayers(draft).forEach(player => {
@@ -182,6 +217,15 @@ const playlistApi = createApi({
     }),
   }),
 });
+
+// An already running GET can finish after this mutation and undo its result.
+// Invalidate while the mutation is pending so the replacement waits for it.
+function replaceOlderRead(dispatch: AppDispatch) {
+  const read = dispatch(playlistApi.util.getRunningQueryThunk('getPlaylists', undefined));
+  if (!read) return;
+  read.abort();
+  dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
+}
 
 export const {
   useGetPlaylistsQuery,
@@ -210,10 +254,18 @@ export const useGetPlaylistById = (id?: number | null) =>
     }),
   });
 
+const selectPlaylistData = playlistApi.endpoints.getPlaylists.select();
+
 const debouncedUpdatePlaylist = createDebouncedAsyncThunk<void, Playlist, AppThunkConfig>(
   'playlistApi/pendingUpdate',
-  (playlist, { dispatch }) => {
-    void dispatch(playlistApi.endpoints.updatePlaylist.initiate(playlist));
+  (playlist, { dispatch, getState }) => {
+    // A remote deletion can arrive while a change is waiting to be sent.
+    const data = selectPlaylistData(getState()).data;
+    const edit = data?.editing[playlist.id];
+    if (data && (!data.entities[playlist.id] || (edit !== 'rename' && edit !== 'content'))) return;
+    void dispatch(
+      playlistApi.endpoints.updatePlaylist.initiate(data?.entities[playlist.id] ?? playlist),
+    );
   },
   200,
   { maxWait: 1000, selectId: ({ id }) => id },
@@ -221,17 +273,25 @@ const debouncedUpdatePlaylist = createDebouncedAsyncThunk<void, Playlist, AppThu
 
 export const updatePlaylist =
   (id: number | null, update: SetStateAction<Playlist>): AppThunk =>
-  dispatch => {
+  (dispatch, getState) => {
     if (id == null) return;
+    const data = selectPlaylistData(getState()).data;
+    const prev = data && selectPlaylistById(data, id);
+    if (!prev) return;
+    const playlist = typeof update === 'function' ? update(prev) : update;
     dispatch(
       playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-        const prev = selectPlaylistById(draft, id);
-        if (!prev) throw new Error(`Unknown playlist: ${id}`);
-        const playlist = typeof update === 'function' ? update(prev) : update;
+        const edit = draft.editing[id];
+        const rename =
+          (!edit || edit === 'rename') &&
+          prev.name !== playlist.name &&
+          prev.items === playlist.items &&
+          prev.flags === playlist.flags;
+        draft.editing[id] = rename ? 'rename' : 'content';
         adapter.setOne(draft, playlist);
-        void dispatch(debouncedUpdatePlaylist(playlist));
       }),
     );
+    void dispatch(debouncedUpdatePlaylist(playlist));
   };
 
 export const moveItem =
@@ -241,12 +301,13 @@ export const moveItem =
     dispatch(
       playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
         const prev = selectPlaylistById(draft, id);
-        if (!prev) throw new Error(`Unknown playlist: ${id}`);
+        if (!prev) return;
         const { items, ...other } = prev;
         const newItems = [...items];
         const [item] = newItems.splice(from, 1);
         if (!item) return;
         newItems.splice(to, 0, item);
+        draft.editing[id] = 'drag';
         adapter.setOne(draft, { items: newItems, ...other });
       }),
     );

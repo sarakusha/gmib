@@ -13,7 +13,6 @@ import {
 } from '@mui/material';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
-import { Form, Formik } from 'formik';
 import { bindMenu, bindTrigger, usePopupState } from 'material-ui-popup-state/hooks';
 import React, { useCallback, useMemo } from 'react';
 import { useResizeDetector } from 'react-resize-detector';
@@ -23,7 +22,6 @@ import { supportsFeature } from '/@common/capabilities';
 import { isRemoteSession, version } from '/@common/remote';
 
 import FixedHeadLayout from '../../common/FixedHeadLayout';
-import SubmitListener from '../../common/SubmitListener';
 import { selectMediaById, useGetMediaQuery } from '../api/media';
 import { useGetPlaylistTimingStatisticsQuery } from '../api/playback';
 import { usePlayer } from '../api/player';
@@ -150,68 +148,62 @@ const PlaylistsTab: React.FC = () => {
         <div>
           <PlaylistsToolbar />
           {playlists.length > 0 && (
-            <Formik
-              initialValues={currentPlaylist ?? { id: 0, name: '', flags: 0, items: [] }}
-              enableReinitialize
-              onSubmit={(values, actions) => {
-                dispatch(updatePlaylist(current, values));
-                actions.setSubmitting(false);
-              }}
-            >
-              {formik => (
-                <Form>
-                  <Stack
-                    direction="row"
-                    sx={{ alignItems: 'baseline', justifyContent: 'space-between', gap: 1, mt: 1 }}
-                  >
-                    <FormLabel htmlFor="name" sx={{ fontSize: '0.75rem' }}>
-                      Название
-                    </FormLabel>
-                    <PlaylistDuration value={durations.get(formik.values.id)} />
-                  </Stack>
-                  <TextField
-                    ref={ref}
-                    variant="standard"
-                    fullWidth
-                    id="name"
-                    name="name"
-                    value={formik.values.name}
-                    onChange={formik.handleChange}
-                    slotProps={{
-                      input: {
-                        endAdornment: (
-                          <InputAdornment position="end">
-                            <PopupIndicator {...bindTrigger(popupState)} title="Выбрать плейлист">
-                              <ArrowDropDownIcon />
-                            </PopupIndicator>
-                          </InputAdornment>
-                        ),
-                      },
-                    }}
-                  />
-                  <SubmitListener />
-                  {playlists && (
-                    <Menu {...bindMenu(popupState)} sx={{ '& .MuiMenu-paper': { width } }}>
-                      {playlists.map(({ id, name }) => (
-                        <MenuItem
-                          key={id}
-                          sx={{ gap: 2, justifyContent: 'space-between' }}
-                          onClick={() => {
-                            dispatch(setCurrentPlaylist(id));
-                            popupState.close();
-                          }}
-                        >
-                          <Typography component="span" noWrap sx={{ minWidth: 0 }}>
-                            {name}
-                          </Typography>
-                          <PlaylistDuration value={durations.get(id)} />
-                        </MenuItem>
-                      ))}
-                    </Menu>
-                  )}
-                </Form>
+            <>
+              <Stack
+                direction="row"
+                sx={{ alignItems: 'baseline', justifyContent: 'space-between', gap: 1, mt: 1 }}
+              >
+                <FormLabel htmlFor="name" sx={{ fontSize: '0.75rem' }}>
+                  Название
+                </FormLabel>
+                <PlaylistDuration
+                  value={currentPlaylist ? durations.get(currentPlaylist.id) : undefined}
+                />
+              </Stack>
+              <TextField
+                ref={ref}
+                variant="standard"
+                fullWidth
+                id="name"
+                name="name"
+                value={currentPlaylist?.name ?? ''}
+                onChange={event => {
+                  if (!currentPlaylist) return;
+                  const name = event.target.value;
+                  dispatch(updatePlaylist(currentPlaylist.id, previous => ({ ...previous, name })));
+                }}
+                slotProps={{
+                  input: {
+                    endAdornment: (
+                      <InputAdornment position="end">
+                        <PopupIndicator {...bindTrigger(popupState)} title="Выбрать плейлист">
+                          <ArrowDropDownIcon />
+                        </PopupIndicator>
+                      </InputAdornment>
+                    ),
+                  },
+                }}
+              />
+              {playlists && (
+                <Menu {...bindMenu(popupState)} sx={{ '& .MuiMenu-paper': { width } }}>
+                  {playlists.map(({ id, name }) => (
+                    <MenuItem
+                      key={id}
+                      sx={{ gap: 2, justifyContent: 'space-between' }}
+                      onClick={() => {
+                        dispatch(setCurrentPlaylist(id));
+                        popupState.close();
+                      }}
+                    >
+                      <Typography component="span" noWrap sx={{ minWidth: 0 }}>
+                        {name}
+                      </Typography>
+                      <PlaylistDuration value={durations.get(id)} />
+                    </MenuItem>
+                  ))}
+                </Menu>
               )}
-            </Formik>
+            </>
           )}
         </div>
         {mediaData && currentPlaylist?.items && (
