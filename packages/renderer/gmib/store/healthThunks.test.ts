@@ -6,13 +6,14 @@ import type { Health, Modules } from '/@common/helpers';
 import { MINUTE } from '/@common/helpers';
 import type * as screensApi from '../api/screens';
 
-import configSlice, { setBrightness, setProtectionProp } from './configSlice';
+import configSlice, { setBrightness, setProtectionProp, updateConfig } from './configSlice';
 import { updateBrightness } from './configThunks';
 import devicesSlice, { addDevice, deviceBusy, removeDevice, setConnected } from './devicesSlice';
 import './healthThunks';
 import listenerMiddleware from './listenerMiddleware';
 
-vi.mock('/@common/remote', () => ({ isRemoteSession: false }));
+const session = vi.hoisted(() => ({ isRemoteSession: false }));
+vi.mock('/@common/remote', () => session);
 vi.mock('./configThunks', () => ({ updateBrightness: vi.fn(() => () => {}) }));
 vi.mock('../../common/authBaseQuery', () => ({ default: vi.fn() }));
 const screens = vi.hoisted(() => [] as { id: number; addresses: string[] }[]);
@@ -67,10 +68,18 @@ function createMonitor() {
   });
   vi.stubGlobal('config', { get, set });
   store.dispatch(setBrightness(80));
-  store.dispatch(setProtectionProp(['interval', 1]));
-  store.dispatch(setProtectionProp(['enabled', true]));
+  const loadConfig = (enabled: boolean, interval = 15) => {
+    const config = store.getState().config;
+    store.dispatch(
+      updateConfig({
+        ...config,
+        overheatProtection: { ...config.overheatProtection, enabled, interval },
+      }),
+    );
+  };
   return {
     store,
+    loadConfig,
     addMinihost,
     setScreens,
     read,
@@ -82,18 +91,81 @@ function createMonitor() {
   };
 }
 
-describe('overheat protection', () => {
-  let monitor: ReturnType<typeof createMonitor>;
-  beforeEach(() => {
-    vi.useFakeTimers();
-    monitor = createMonitor();
+let monitor: ReturnType<typeof createMonitor>;
+beforeEach(() => {
+  vi.useFakeTimers();
+  monitor = createMonitor();
+});
+
+afterEach(() => {
+  session.isRemoteSession = false;
+  monitor.store.dispatch(setProtectionProp(['enabled', false]));
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+describe('overheat timer', () => {
+  it('starts on initial config and keeps the original deadline on reconnect', async () => {
+    const { loadConfig, read, saved, tick } = monitor;
+    loadConfig(true);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(14 * MINUTE);
+    loadConfig(true);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(read).not.toHaveBeenCalled();
+    await tick();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(saved().screens[1].maxBrightness).toBe(75);
   });
 
-  afterEach(() => {
-    monitor.store.dispatch(setProtectionProp(['enabled', false]));
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    vi.clearAllMocks();
+  it('follows scheduled starts and stops and treats a zero interval as stopped', async () => {
+    const { loadConfig, read, tick } = monitor;
+    loadConfig(false, 1);
+    await tick();
+    expect(read).not.toHaveBeenCalled();
+    loadConfig(true, 1);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(1);
+    loadConfig(false, 1);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(1);
+    loadConfig(true, 1);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(2);
+    loadConfig(true, 0);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('replaces a manual interval on config changes and stops a manual timer', async () => {
+    const { store, loadConfig, read, tick } = monitor;
+    store.dispatch(setProtectionProp(['interval', 1]));
+    store.dispatch(setProtectionProp(['enabled', true]));
+    loadConfig(true, 2);
+    await tick();
+    expect(read).not.toHaveBeenCalled();
+    await tick();
+    expect(read).toHaveBeenCalledTimes(1);
+    loadConfig(false, 2);
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never creates a poll timer in a remote session', () => {
+    session.isRemoteSession = true;
+    monitor.loadConfig(true);
+    monitor.store.dispatch(setProtectionProp(['interval', 1]));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('overheat protection', () => {
+  beforeEach(() => {
+    monitor.store.dispatch(setProtectionProp(['interval', 1]));
+    monitor.store.dispatch(setProtectionProp(['enabled', true]));
   });
 
   it.each([

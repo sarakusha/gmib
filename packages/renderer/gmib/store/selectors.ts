@@ -47,6 +47,12 @@ export const selectSessionVersion = (state: RootState): string | undefined =>
   selectConfig(state).version;
 export const selectOverheatProtection = (state: RootState): OverheatProtection | undefined =>
   selectConfig(state).overheatProtection;
+export const selectOverheatInterval = (state: RootState): number | undefined => {
+  const protection = selectOverheatProtection(state);
+  return protection?.enabled && Number.isFinite(protection.interval) && protection.interval > 0
+    ? protection.interval
+    : undefined;
+};
 export const selectHID = (state: RootState): Config['hid'] => selectConfig(state).hid;
 export const selectCurrent = (state: RootState): CurrentState => state.current;
 export const selectCurrentTab = (state: RootState): TabValues | undefined =>

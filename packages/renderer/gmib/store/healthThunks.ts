@@ -1,4 +1,5 @@
 import type { DeviceId } from '@nibus/core';
+import { isAnyOf } from '@reduxjs/toolkit';
 import debugFactory from 'debug';
 import groupBy from 'lodash/groupBy';
 import intersection from 'lodash/intersection';
@@ -16,7 +17,7 @@ import type { OverheatProtection } from '/@common/config';
 
 import screenApi, { parseLocation, selectScreen, selectScreens } from '../api/screens';
 
-import { setProtectionProp } from './configSlice';
+import { setProtectionProp, updateConfig } from './configSlice';
 import { updateBrightness } from './configThunks';
 import type { DeviceState } from './devicesSlice';
 import { deviceBusy, deviceReady } from './devicesSlice';
@@ -25,6 +26,7 @@ import {
   filterDevicesByAddress,
   selectAllDevices,
   selectBrightness,
+  selectOverheatInterval,
   selectOverheatProtection,
 } from './selectors';
 
@@ -33,8 +35,7 @@ import type { AppDispatch, AppThunk, RootState } from '.';
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:health`);
 
 let running = false;
-let currentInterval: number | undefined;
-let monitorTimeout: number | undefined;
+let monitor: { interval: number; timer: number } | undefined;
 
 const calcAverage = (values: Iterable<number>): number => {
   let count = 0;
@@ -173,7 +174,7 @@ const checkTemperature =
     const state = getState();
     const { data: screensData } = screenApi.endpoints.getScreens.select()(state);
     const overheatProtection = selectOverheatProtection(state);
-    if (!overheatProtection) return;
+    if (!overheatProtection || !selectOverheatInterval(state)) return;
     const desiredBrightness = selectBrightness(state);
     setImmediate(() => {
       const next = new Date();
@@ -237,28 +238,28 @@ const checkTemperature =
   };
 
 const updateOverheatProtection = (): AppThunk => (dispatch, getState) => {
-  const { enabled = false, interval = 0 } = selectOverheatProtection(getState()) ?? {};
-  if (!interval || !enabled) {
-    window.clearInterval(monitorTimeout);
-    debug('overheat protection disabled');
-  } else if (currentInterval !== interval) {
-    clearInterval(monitorTimeout);
-    monitorTimeout = window.setInterval(() => {
-      void dispatch(checkTemperature()).catch(error => debug('temperature check failed', error));
-    }, interval * MINUTE);
-    // dispatch(checkTemperature());
-    const next = new Date();
-    next.setMinutes(next.getMinutes() + interval);
-    debug(`the next overheating check is scheduled for ${next.toLocaleString()}`);
+  const interval = selectOverheatInterval(getState());
+  if (monitor?.interval === interval) return;
+  if (monitor) {
+    window.clearInterval(monitor.timer);
+    monitor = undefined;
   }
-  currentInterval = enabled ? interval : undefined;
+  if (interval === undefined) {
+    debug('overheat protection disabled');
+    return;
+  }
+  const timer = window.setInterval(() => {
+    void dispatch(checkTemperature()).catch(error => debug('temperature check failed', error));
+  }, interval * MINUTE);
+  monitor = { interval, timer };
+  const next = new Date();
+  next.setMinutes(next.getMinutes() + interval);
+  debug(`the next overheating check is scheduled for ${next.toLocaleString()}`);
 };
 
 startAppListening({
-  actionCreator: setProtectionProp,
-  effect({ payload: [name] }, { dispatch }) {
-    if (!isRemoteSession && (name === 'enabled' || name === 'interval')) {
-      dispatch(updateOverheatProtection());
-    }
+  matcher: isAnyOf(setProtectionProp, updateConfig),
+  effect(_, { dispatch }) {
+    if (!isRemoteSession) dispatch(updateOverheatProtection());
   },
 });
