@@ -846,20 +846,40 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
               ([, control]) =>
                 !control.rndis && control.info.address === screenId.path.split(':', 1)[0],
             );
-    if (screenId.screen === -1 && (isTaurusPath(screenId.path) || taurusEntries.length > 0)) {
+    if (isTaurusPath(screenId.path) || taurusEntries.length > 0) {
       requireLicenseCapability('taurus');
+      if (screenId.screen !== -1) {
+        throw new ScreenWriteTargetError(400, 'Для Taurus допустим только индекс экрана -1');
+      }
+      if (!taurusEntries.length) throw new ScreenWriteTargetError(404, 'Taurus не найден');
       if (screenId.path !== TAURUS_ALL_PATH && taurusEntries.length > 1) {
-        throw new Error(
+        throw new ScreenWriteTargetError(
+          409,
           `Неоднозначный серийный номер Taurus ${screenId.path}: ${taurusEntries
             .map(([, control]) => control.info.sn)
             .join(', ')}`,
         );
       }
+      // Resolve suffixes against all known players before selecting connected clients.
+      const targets = taurusEntries.flatMap(([path, control]) =>
+        control.client ? [{ path, control, client: control.client }] : [],
+      );
+      if (!targets.length) {
+        if (screenId.path === TAURUS_ALL_PATH)
+          throw new ScreenWriteTargetError(409, 'Нет подключённых Taurus');
+        const [, control] = taurusEntries[0];
+        if (control.connecting || control.pendingClient)
+          throw new ScreenWriteTargetError(409, 'Идёт подключение к Taurus');
+        if (this.getTaurusState(control).passwordRequired)
+          throw new ScreenWriteTargetError(409, 'Требуется вход в Taurus');
+        throw new ScreenWriteTargetError(409, 'Нет соединения с Taurus');
+      }
       await Promise.all(
-        taurusEntries.map(async ([path]) => {
+        targets.map(async ({ path, control: original, client }) => {
+          await client.setBrightness(percent, persist);
           const control = this.taurusControls.get(path);
-          if (!control?.client) return;
-          await control.client.setBrightness(percent, persist);
+          if (control !== original || control.client !== client)
+            throw new ScreenWriteTargetError(409, 'Соединение с Taurus изменилось');
           control.brightness = percent;
           this.emit('change', path, { taurus: this.getTaurusState(control) });
         }),
@@ -873,7 +893,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
         debug(`Unknown path: ${screenId.path}`);
         this.#unknownPath.add(screenId.path);
       }
-      return;
+      throw new ScreenWriteTargetError(404, 'Контроллер не найден');
     }
     this.#unknownPath.delete(screenId.path);
     if (

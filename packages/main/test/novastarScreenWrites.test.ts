@@ -140,6 +140,113 @@ describe('NovaStar screen writes over HTTP', () => {
       body: JSON.stringify({ path: device, connectionId: 'connection-1', ...fields }),
     });
 
+  describe('brightness targets', () => {
+    const controls: Map<string, unknown> = master['taurusControls'];
+    const path = 'taurus:AX1234';
+    const info = { sn: 'AX1234', address: '192.0.2.2' };
+    const client = { setBrightness: vi.fn() };
+    const change = vi.fn();
+    const brightness = (target: string, fields: object = {}) =>
+      fetch(`${url}/brightness`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: target, value: 41, ...fields }),
+      });
+
+    beforeEach(() => {
+      master.on('change', change);
+    });
+    afterEach(() => {
+      master.off('change', change);
+      controls.delete(path);
+      controls.delete('taurus:BX1234');
+    });
+
+    it.each(['192.0.2.99', path, 'taurus:*'])('returns 404 for absent target %s', async target => {
+      expect((await brightness(target)).status).toBe(404);
+      expect(change).not.toHaveBeenCalled();
+    });
+
+    it.each([path, 'taurus:1234', info.address, 'taurus:*'])(
+      'rejects %s while the Taurus session is unavailable',
+      async target => {
+        vi.mocked(localConfig.get).mockReturnValue({ AX1234: 'saved' });
+        const player = { info, brightness: 80 };
+        controls.set(path, player);
+        const response = await brightness(target, { screen: -1 });
+        expect(response.status).toBe(409);
+        expect(await response.text()).toBe(
+          target === 'taurus:*' ? 'Нет подключённых Taurus' : 'Нет соединения с Taurus',
+        );
+        expect(player.brightness).toBe(80);
+        expect(change).not.toHaveBeenCalled();
+      },
+    );
+
+    it('reports pending and rejected logins without using the pending client', async () => {
+      controls.set(path, { info, pendingClient: client });
+      const pending = await brightness(path);
+      expect(pending.status).toBe(409);
+      expect(await pending.text()).toBe('Идёт подключение к Taurus');
+      controls.set(path, { info, loginFailed: true });
+      const rejected = await brightness(path);
+      expect(rejected.status).toBe(409);
+      expect(await rejected.text()).toBe('Требуется вход в Taurus');
+      expect(client.setBrightness).not.toHaveBeenCalled();
+    });
+
+    it('rejects a screen index for Taurus, including a legacy IP binding', async () => {
+      controls.set(path, { info, client });
+      for (const target of [path, info.address, 'taurus:*']) {
+        expect((await brightness(target, { screen: 0 })).status).toBe(400);
+      }
+      expect(client.setBrightness).not.toHaveBeenCalled();
+    });
+
+    it('resolves a unique suffix and forwards the persistence flag', async () => {
+      const player = { info, client, brightness: 80 };
+      controls.set(path, player);
+      expect((await brightness('taurus:1234', { persist: true })).status).toBe(200);
+      expect(client.setBrightness).toHaveBeenCalledExactlyOnceWith(41, true);
+      expect(player.brightness).toBe(41);
+      expect(change).toHaveBeenCalledExactlyOnceWith(path, {
+        taurus: expect.objectContaining({ brightness: 41 }),
+      });
+    });
+
+    it('checks ambiguity before filtering disconnected players for broadcast', async () => {
+      controls.set(path, { info, client });
+      controls.set('taurus:BX1234', { info: { sn: 'BX1234' } });
+      expect((await brightness('taurus:1234')).status).toBe(409);
+      expect(client.setBrightness).not.toHaveBeenCalled();
+      expect((await brightness('taurus:*')).status).toBe(200);
+      expect(client.setBrightness).toHaveBeenCalledExactlyOnceWith(41, false);
+      expect(change).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a transport failure even if another broadcast target succeeds', async () => {
+      const failed = { setBrightness: vi.fn().mockRejectedValue(new Error('transport failed')) };
+      controls.set(path, { info, client });
+      controls.set('taurus:BX1234', { info: { sn: 'BX1234' }, client: failed });
+      expect((await brightness('taurus:*')).status).toBe(500);
+      expect(client.setBrightness).toHaveBeenCalledExactlyOnceWith(41, false);
+      expect(failed.setBrightness).toHaveBeenCalledExactlyOnceWith(41, false);
+      expect(change).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['client', 'control'])('ignores a reply from a replaced %s', async replaced => {
+      const player = { info, client, brightness: 80 };
+      controls.set(path, player);
+      client.setBrightness.mockImplementationOnce(async () => {
+        if (replaced === 'client') player.client = { setBrightness: vi.fn() };
+        else controls.set(path, { ...player });
+      });
+      expect((await brightness(path)).status).toBe(409);
+      expect(player.brightness).toBe(80);
+      expect(change).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Taurus Ethernet diagnostics', () => {
     const path = 'taurus:ABCD1234';
     const address = '192.0.2.2';
