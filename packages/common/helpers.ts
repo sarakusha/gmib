@@ -401,6 +401,8 @@ export type NibusTelemetry = Telemetry<LoaderOptions, Modules>;
 export type Status = ReturnType<HWStatus['toJSON']>;
 export type CabinetInfo = CabinetPosition & {
   screen: number;
+  modelId?: number;
+  hardwareId?: number;
   status?: Status | null;
   mcuVersion?: string | null;
   fpgaVersion?: string | null;
@@ -417,6 +419,7 @@ export enum NovastarSelector {
   Voltage,
   MCU_Version,
   FPGA_Version,
+  Model,
 }
 
 export type NovastarOptions = {

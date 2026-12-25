@@ -27,6 +27,7 @@ import {
 } from '@novastar/screen';
 
 import localConfig from './localConfig';
+import { invalidateCardModels } from './diagnosticCardModels';
 import { MAX_CLASSIC_FILE_BYTES } from '/@common/classicConfiguration';
 
 import type {
@@ -396,6 +397,7 @@ async function writeAndVerify(
 ) {
   const expected = describeTopology(config.screens);
   assertCurrent?.();
+  invalidateCardModels(controller);
   await controller.restoreOscfg(archive(config), restoreOptions);
   const { config: current, warning, storedOnly } = await readTopology(controller);
   assertCurrent?.();

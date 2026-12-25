@@ -5,6 +5,8 @@ import type { RunnableEvents } from '/@common/Runnable';
 import Runnable from '/@common/Runnable';
 import type { CabinetInfo, NovastarOptions } from '/@common/helpers';
 import { NovastarSelector } from '/@common/helpers';
+import { classicCardKey } from '/@common/classicReceivingCard';
+import { diagnosticCardModels, rememberCardModel } from './diagnosticCardModels';
 
 export interface NovastarLoaderEvents extends RunnableEvents {
   cabinet: (info: CabinetInfo) => void;
@@ -15,17 +17,26 @@ export default class NovastarLoader extends Runnable<
   NovastarLoaderEvents,
   CabinetInfo[]
 > {
-  constructor(readonly controller: ScreenConfigurator) {
+  constructor(readonly controller: ScreenConfigurator & { configurationId?: string }) {
     super();
   }
 
   protected async runImpl({ selectors }: NovastarOptions): Promise<CabinetInfo[]> {
     const result: CabinetInfo[] = [];
+    const showModels = selectors.has(NovastarSelector.Model);
+    const models = diagnosticCardModels(
+      this.controller,
+      JSON.stringify(
+        this.controller.screens.map((_, index) => this.controller.getScreenCabinets(index)),
+      ),
+      this.controller.configurationId,
+    );
     const needStatus =
       selectors.has(NovastarSelector.Voltage) || selectors.has(NovastarSelector.Temperature);
     for (const [screenIndex, screen] of this.controller.screens.entries()) {
       if (this.isCanceled) break;
-      const status = needStatus ? this.controller.ReadHWStatus(screenIndex) : undefined;
+      const status =
+        needStatus && !showModels ? this.controller.ReadHWStatus(screenIndex) : undefined;
       const fpga = selectors.has(NovastarSelector.FPGA_Version)
         ? this.controller.ReadReceivingCardFPGARemarks(screenIndex)
         : undefined;
@@ -41,6 +52,16 @@ export default class NovastarLoader extends Runnable<
         if (!position) throw new Error('Unknown position');
         const info: CabinetInfo = { ...position, screen: screenIndex };
         // A request already on the wire can finish after the operator stops the poll.
+        if (showModels) {
+          const target = { sender: SenderIndex, port: PortIndex, receivingCard: ScanIndex };
+          const key = classicCardKey(target);
+          const cached = models.get(key);
+          const reading = await this.controller.diagnoseReceivingCard(target, { model: !cached });
+          if (this.isCanceled) return result;
+          info.status = reading.status.outcome === 'ok' ? reading.status.value : null;
+          if (info.status)
+            Object.assign(info, cached ?? rememberCardModel(models, key, reading.model));
+        }
         if (status) info.status = (await status.next()).value;
         if (this.isCanceled) return result;
         if (fpga) info.fpgaVersion = (await fpga.next()).value;

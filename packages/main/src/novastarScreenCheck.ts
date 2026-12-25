@@ -16,6 +16,8 @@ import type {
   ScreenCheckSummary,
 } from '/@common/novastarScreenCheck';
 
+import { diagnosticCardModels, rememberCardModel } from './diagnosticCardModels';
+
 // Narrow the local @novastar/screen preview at runtime. The published 3.1 API lacks
 // cabinet tests and per-port summaries. Remove this boundary after the dependency bump.
 type TestOptions = { signal: AbortSignal; durationMs: number };
@@ -29,7 +31,10 @@ type PatternOptions = TestOptions & {
 };
 interface CheckController extends Pick<
   ScreenConfigurator,
-  'GetScreenAllPort' | 'ReadReceivingCardFPGARemarks' | 'ReadReceivingCardMCURemarks'
+  | 'GetScreenAllPort'
+  | 'ReadReceivingCardFPGARemarks'
+  | 'ReadReceivingCardMCURemarks'
+  | 'diagnoseReceivingCard'
 > {
   configurationId: string;
   screens: readonly unknown[];
@@ -106,9 +111,13 @@ export async function scanScreen(
   const previous = scans.get(controller);
   scans.delete(controller);
   const { screens, targets, layout } = screenLayout(controller);
+  const models = diagnosticCardModels(controller, layout, controller.configurationId);
+  const showModels = selectors.includes(NovastarSelector.Model);
+  const probeAllModels = showModels && !models.size;
   if (!targets.size) throw new RangeError('В схеме экрана нет приёмных карт.');
   const report = await controller.diagnoseScreen({
     receivingCards: [...targets.values()],
+    ...(probeAllModels && { model: true }),
     bitErrors: true,
     summary: true,
     previous:
@@ -118,20 +127,32 @@ export async function scanScreen(
   });
   assertCurrent();
   if (!report.summary) throw new Error('Библиотека NovaStar не вернула сводку проверки.');
-  const statuses = new Map(
-    report.senders.flatMap(sender =>
-      sender.receivingCards.map(
-        ({ target, status }) =>
-          [classicCardKey(target), status.outcome === 'ok' ? status.value : null] as const,
-      ),
-    ),
-  );
+  const readings = new Map<string, Pick<CabinetInfo, 'status' | 'modelId' | 'hardwareId'>>();
+  for (const sender of report.senders) {
+    for (const { target, status, model } of sender.receivingCards) {
+      const key = classicCardKey(target);
+      const reading = { status: status.outcome === 'ok' ? status.value : null };
+      readings.set(key, reading);
+      if (!showModels || status.outcome !== 'ok') continue;
+      let identity = models.get(key);
+      if (!identity) {
+        // The bulk API enables the probe for the whole screen. On a partial hit, retry only
+        // missing addresses, keeping the original status and Ethernet counter baseline.
+        const probe = probeAllModels
+          ? model
+          : (await controller.diagnoseReceivingCard(target, { model: true })).model;
+        assertCurrent();
+        identity = rememberCardModel(models, key, probe);
+      }
+      Object.assign(reading, identity);
+    }
+  }
   const telemetry: CabinetInfo[][] = screens.map((items, screen) =>
     items.map(c => ({
       ...c,
       screen,
       card: c.receivingCard,
-      status: statuses.get(classicCardKey(c)),
+      ...readings.get(classicCardKey(c)),
     })),
   );
   // The library iterates firmware remarks in physical chain order, not grid order.

@@ -10,6 +10,7 @@ import type {
 } from '@novastar/taurus';
 
 import type { TaurusScreenSize, TaurusScrInspection } from '/@common/taurusConfiguration';
+import { invalidateCardModels } from './diagnosticCardModels';
 
 type ScrRegion = {
   SenderIndex?: number;
@@ -311,6 +312,7 @@ export const writeAndVerifyTaurusConfiguration = async (
 ): Promise<TaurusLedScreenConfiguration> => {
   let writeTimeout: Error | undefined;
   try {
+    invalidateCardModels(client);
     await client.setLedScreenConfiguration(expected);
   } catch (error) {
     if (!isRequestTimeout(error)) throw error;

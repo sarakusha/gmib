@@ -45,7 +45,8 @@ const makeController = () => ({
   screens: [{}],
   readStoredTopology: vi.fn(async () => {}),
   getScreenCabinets: vi.fn(() => [position, { ...position, ...absent, top: 0, row: 0 }]),
-  diagnoseScreen: vi.fn(async () => report),
+  diagnoseScreen: vi.fn(async (_options: { model?: boolean }) => report),
+  diagnoseReceivingCard: vi.fn(),
   GetScreenAllPort: vi.fn(() => [
     { SenderIndex: 0, PortIndex: 0, ScanIndex: 1 },
     { SenderIndex: 0, PortIndex: 0, ScanIndex: 0 },
@@ -103,6 +104,81 @@ async function scan() {
   return res.json();
 }
 const test = { card: '0/0/0', operationId: 'op1', pattern: 'rgb' };
+
+it('reads models on demand and keeps them through a counter reset, but not a layout change or reconnect', async () => {
+  const selectors = [NovastarSelector.Model];
+  const probe = {
+    outcome: 'ok',
+    value: { modelId: 0x4106, hardwareId: { outcome: 'ok', value: 0 } },
+  };
+  const sample = {
+    ...report,
+    senders: [
+      {
+        sender: 0,
+        receivingCards: [
+          { ...report.senders[0].receivingCards[0], model: probe },
+          report.senders[0].receivingCards[1],
+        ],
+      },
+    ],
+  };
+  controller.diagnoseScreen.mockImplementation(async () => sample);
+  const read = async () => {
+    const result = await post('scan', { selectors, connectionId: controller.configurationId });
+    expect(result.status).toBe(200);
+    return (await result.json()).screens[0][0];
+  };
+  expect((await scan()).screens[0][0]).not.toHaveProperty('modelId');
+  expect(controller.diagnoseScreen.mock.lastCall?.[0]).not.toHaveProperty('model');
+  expect(await read()).toMatchObject({ modelId: 0x4106, hardwareId: 0 });
+  expect(controller.diagnoseScreen.mock.lastCall?.[0]).toHaveProperty('model', true);
+  controller.diagnoseScreen.mockResolvedValue(report);
+  invalidateScreenCheck(controller);
+  expect(await read()).toMatchObject({ modelId: 0x4106, hardwareId: 0 });
+  expect(controller.diagnoseScreen.mock.lastCall?.[0]).not.toHaveProperty('model');
+  expect(controller.diagnoseReceivingCard).not.toHaveBeenCalled();
+  expect((await scan()).screens[0][0]).not.toHaveProperty('modelId');
+  controller.getScreenCabinets.mockReturnValue([{ ...position, left: 112 }]);
+  controller.diagnoseScreen.mockResolvedValue(sample);
+  await read();
+  expect(controller.diagnoseScreen.mock.lastCall?.[0]).toHaveProperty('model', true);
+  controller.configurationId = 'new-connection';
+  await read();
+  expect(controller.diagnoseScreen.mock.lastCall?.[0]).toHaveProperty('model', true);
+});
+
+it('retries only missing models on responding cards without losing the initial readings', async () => {
+  const ok = { outcome: 'ok', value: { temperature: 30 } };
+  const sample = {
+    ...report,
+    senders: [
+      {
+        sender: 0,
+        receivingCards: [
+          { target: absent, status: ok, model: { outcome: 'timeout' } },
+          { target, status: ok, model: { outcome: 'ok', value: { modelId: 0x4508 } } },
+        ],
+      },
+    ],
+  };
+  controller.diagnoseScreen.mockImplementation(async () => sample);
+  controller.diagnoseReceivingCard.mockResolvedValueOnce({
+    model: { outcome: 'ok', value: { modelId: 0x4802 } },
+  });
+  const read = async () =>
+    (await (await post('scan', { selectors: [NovastarSelector.Model] })).json()).screens[0];
+  const first = await read();
+  expect(first[0].modelId).toBe(0x4508);
+  expect(first[1]).not.toHaveProperty('modelId');
+  expect(controller.diagnoseReceivingCard).not.toHaveBeenCalled();
+  const second = await read();
+  expect(second[1]).toMatchObject({ modelId: 0x4802, status: ok.value });
+  expect((await read())[1].modelId).toBe(0x4802);
+  expect(controller.diagnoseReceivingCard).toHaveBeenCalledExactlyOnceWith(absent, { model: true });
+  controller.diagnoseScreen.mockResolvedValue(report);
+  expect((await read())[1]).not.toHaveProperty('modelId');
+});
 
 it('rejects remote requests, forwarded ports, stale sessions and old libraries', async () => {
   expect((await post('scan', {}, 'remote')).status).toBe(403);

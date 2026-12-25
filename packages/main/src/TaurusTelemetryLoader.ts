@@ -4,6 +4,7 @@ import type { RunnableEvents } from '/@common/Runnable';
 import Runnable from '/@common/Runnable';
 import type { CabinetInfo, NovastarOptions } from '/@common/helpers';
 import { NovastarSelector } from '/@common/helpers';
+import { diagnosticCardModels, validModelId } from './diagnosticCardModels';
 
 type TaurusRegion = {
   X?: unknown;
@@ -45,6 +46,26 @@ const validReading = (value: unknown): number | null => {
 const text = (value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 ? value : null;
 
+// Same addressed read as @novastar/taurus TaurusClient.getReceivingCardVersions.
+// The batch method also repeats the topology and monitor reads and cannot stop between cards.
+const readCardVersion = { what: 0x2e, type: 7, action: 5 };
+type CardVersion = { portIndex: number; connectedIndex: number; modelId?: number };
+
+async function readModelId(client: TaurusClient, port: number, card: number) {
+  try {
+    const result = await client.connection.requestJson<{ receiveCardList?: CardVersion[] }>(
+      readCardVersion,
+      { receiveCardList: [{ portIndex: port, connectedIndex: card }] },
+    );
+    return result.receiveCardList?.find(
+      entry => entry.portIndex === port && entry.connectedIndex === card,
+    )?.modelId;
+  } catch {
+    // Model support is optional. Retain the monitor values and retry on the next poll.
+    return undefined;
+  }
+}
+
 export const readTaurusReceivingCards = async (
   client: TaurusClient,
   selectors: Set<NovastarSelector>,
@@ -61,6 +82,7 @@ export const readTaurusReceivingCards = async (
     { what: 33, type: 8, action: 5 },
     topology,
   );
+  if (isCanceled()) return [];
   const monitorByAddress = new Map(
     (telemetry.screenMonitorData ?? []).map(({ receiveCardMonitorInfo = {} }) => [
       `${number(receiveCardMonitorInfo.portIndex)}:${number(receiveCardMonitorInfo.connectIndex)}`,
@@ -68,7 +90,9 @@ export const readTaurusReceivingCards = async (
     ]),
   );
 
-  return (topology.receiveCardRegionInfo ?? []).map(region => {
+  const regions = topology.receiveCardRegionInfo ?? [];
+  const models = diagnosticCardModels(client, JSON.stringify(regions));
+  const cards: CabinetInfo[] = regions.map(region => {
     const port = number(region.portIndex);
     const card = number(region.connectIndex);
     const monitor = monitorByAddress.get(`${port}:${card}`);
@@ -97,6 +121,21 @@ export const readTaurusReceivingCards = async (
       remarksVersion: text(monitor?.remarksVersionInfo),
     };
   });
+  if (selectors.has(NovastarSelector.Model)) {
+    const attempted = new Set<string>();
+    for (const info of cards) {
+      if (!info.working) continue;
+      const key = `${info.port}:${info.card}`;
+      if (!models.has(key) && !attempted.has(key)) {
+        attempted.add(key);
+        const modelId = await readModelId(client, info.port, info.card);
+        if (isCanceled()) return [];
+        if (validModelId(modelId)) models.set(key, { modelId });
+      }
+      Object.assign(info, models.get(key));
+    }
+  }
+  return cards;
 };
 
 interface TaurusTelemetryLoaderEvents extends RunnableEvents {
