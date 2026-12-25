@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Health, Modules } from '/@common/helpers';
 import { MINUTE } from '/@common/helpers';
+import type * as screensApi from '../api/screens';
 
 import configSlice, { setBrightness, setProtectionProp } from './configSlice';
 import { updateBrightness } from './configThunks';
@@ -13,24 +14,35 @@ import listenerMiddleware from './listenerMiddleware';
 
 vi.mock('/@common/remote', () => ({ isRemoteSession: false }));
 vi.mock('./configThunks', () => ({ updateBrightness: vi.fn(() => () => {}) }));
-const screen = vi.hoisted(() => ({ id: 1, addresses: [] as string[] }));
-vi.mock('../api/screens', () => ({
-  default: { endpoints: { getScreens: { select: () => () => ({ data: [screen] }) } } },
-  selectScreens: (screens: unknown[]) => screens,
-  selectScreen: () => screen,
-}));
+vi.mock('../../common/authBaseQuery', () => ({ default: vi.fn() }));
+const screens = vi.hoisted(() => [] as { id: number; addresses: string[] }[]);
+vi.mock('../api/screens', async importOriginal => {
+  const { parseLocation } = await importOriginal<typeof screensApi>();
+  return {
+    default: { endpoints: { getScreens: { select: () => () => ({ data: screens }) } } },
+    parseLocation,
+    selectScreens: (data: typeof screens) => data,
+    selectScreen: (data: typeof screens, id: number) => data.find(screen => screen.id === id),
+  };
+});
 
 const samples = (...values: number[]): Modules => values.map((t, x) => ({ x, y: 0, info: { t } }));
 const first = '1.2.3' as DeviceId;
 const second = '1.2.4' as DeviceId;
+const third = '1.2.5' as DeviceId;
+const fourth = '1.2.6' as DeviceId;
 
 function createMonitor() {
   const store = configureStore({
     reducer: { config: configSlice.reducer, devices: devicesSlice.reducer },
     middleware: getDefault => getDefault().prepend(listenerMiddleware.middleware),
   });
+  const setScreens = (...groups: string[][]) => {
+    screens.length = 0;
+    groups.forEach((addresses, i) => screens.push({ id: i + 1, addresses }));
+  };
   const addMinihost = (id: DeviceId, path = 'COM1') => {
-    screen.addresses.push(id);
+    screens[0].addresses.push(id);
     store.dispatch(
       addDevice({
         id,
@@ -44,7 +56,7 @@ function createMonitor() {
       }),
     );
   };
-  screen.addresses = [];
+  setScreens([]);
   addMinihost(first);
   const read = vi.fn(async (_id: DeviceId) => samples(90));
   vi.stubGlobal('nibus', { telemetry: (id: DeviceId) => ({ start: () => read(id) }) });
@@ -60,6 +72,7 @@ function createMonitor() {
   return {
     store,
     addMinihost,
+    setScreens,
     read,
     get,
     set,
@@ -106,6 +119,60 @@ describe('overheat protection', () => {
     expect(read).toHaveBeenCalledTimes(2);
     expect(busy(first)).toBe(1);
     expect(saved().screens[1].maxBrightness).toBe(75);
+  });
+
+  it('combines a chain of shared devices but leaves an independent screen alone', async () => {
+    const { addMinihost, setScreens, read, tick, saved } = monitor;
+    addMinihost(second);
+    addMinihost(third);
+    addMinihost(fourth);
+    setScreens([first], [third], [fourth], [first, second], [second, third]);
+    const values = new Map([
+      [first, 90],
+      [second, 60],
+      [third, 30],
+      [fourth, 40],
+    ]);
+    read.mockImplementation(async id => samples(values.get(id)!));
+    await tick();
+    expect(read).toHaveBeenCalledTimes(4);
+    for (const id of [1, 2, 4, 5]) {
+      expect(saved().screens[id]).toEqual({ aggregations: [90, 60, 60], maxBrightness: 75 });
+    }
+    expect(saved().screens[3]).toEqual({ aggregations: [40, 40, 40] });
+  });
+
+  it('counts each device once even when selected at multiple offsets', async () => {
+    const { addMinihost, setScreens, read, tick, saved } = monitor;
+    addMinihost(second);
+    setScreens([first, first, `${first}+16,0:64x32`, `${second}+80,0:64x32`]);
+    read.mockImplementation(async id => samples(id === first ? 90 : 40));
+    await tick();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(saved().screens[1].aggregations).toEqual([90, 65, 65]);
+  });
+
+  it('serializes independent screens on one connection and polls other connections in parallel', async () => {
+    const { addMinihost, setScreens, read, tick, saved, set } = monitor;
+    addMinihost(second);
+    addMinihost(third, 'COM2');
+    setScreens([first], [second], [third]);
+    const slow = Promise.withResolvers<Modules>();
+    read.mockImplementation(async id =>
+      id === first ? slow.promise : samples(id === second ? 40 : 90),
+    );
+    await tick();
+    const started = read.mock.calls.map(([id]) => id);
+    const writes = set.mock.calls.length;
+    slow.reject(new Error('offline'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started.sort()).toEqual([first, third]);
+    expect(writes).toBe(0);
+    expect(read).toHaveBeenLastCalledWith(second);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(saved().screens[1]).toBeUndefined();
+    expect(saved().screens[2].maxBrightness).toBeUndefined();
+    expect(saved().screens[3].maxBrightness).toBe(75);
   });
 
   it('keeps the previous readings and timestamp while all devices are unavailable', async () => {

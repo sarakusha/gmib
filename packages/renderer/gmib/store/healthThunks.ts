@@ -1,17 +1,14 @@
 import type { DeviceId } from '@nibus/core';
-import Address from '@nibus/core/Address';
-// import { series as pMap } from '@novastar/codec';
 import debugFactory from 'debug';
-import flatten from 'lodash/flatten';
 import groupBy from 'lodash/groupBy';
 import intersection from 'lodash/intersection';
 
 import type { Aggregations, Health, Modules, ScreenHealth } from '/@common/helpers';
 import { Minihost3Selector, minmax, MINUTE, notEmpty } from '/@common/helpers';
 import { isRemoteSession } from '/@common/remote';
-import { type OverheatProtection, reAddress } from '/@common/config';
+import type { OverheatProtection } from '/@common/config';
 
-import screenApi, { selectScreen, selectScreens } from '../api/screens';
+import screenApi, { parseLocation, selectScreen, selectScreens } from '../api/screens';
 
 import { setProtectionProp } from './configSlice';
 import { updateBrightness } from './configThunks';
@@ -22,27 +19,12 @@ import {
   filterDevicesByAddress,
   selectAllDevices,
   selectBrightness,
-  selectDeviceById,
   selectOverheatProtection,
 } from './selectors';
 
 import type { AppDispatch, AppThunk, RootState } from '.';
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:health`);
-
-function pMap<T, R>(
-  array: ReadonlyArray<T>,
-  action: (item: T, index: number, arr: ReadonlyArray<T>, results: ReadonlyArray<R>) => Promise<R>,
-): Promise<R[]> {
-  return array.reduce<Promise<R[]>>(
-    (acc, item, index) =>
-      acc.then(async items => {
-        const result = await action(item, index, array, items);
-        return [...items, result];
-      }),
-    Promise.resolve<R[]>([]),
-  );
-}
 
 let running = false;
 let currentInterval: number | undefined;
@@ -98,31 +80,26 @@ type GroupedByScreens = {
 const groupDevicesByScreens = (state: RootState): GroupedByScreens[] => {
   const { data: screensData } = screenApi.endpoints.getScreens.select()(state);
   const screens = screensData ? selectScreens(screensData) : [];
-  // const screens = selectScreens(state);
   const allDevices = selectAllDevices(state);
   const series = screens
     .map(({ id, addresses = [] }) => {
       const matches = addresses
-        .filter(address => reAddress.test(address))
-        .map(address => filterDevicesByAddress(allDevices, new Address(address)));
+        .map(parseLocation)
+        .filter(notEmpty)
+        .map(({ address }) => filterDevicesByAddress(allDevices, address));
       return {
         screens: [id],
-        devices: flatten(matches).map(device => device.id),
+        devices: [...new Set(matches.flat().map(device => device.id))],
         missingDevice: matches.some(devices => !devices.length),
       };
     })
     .filter(({ devices }) => devices.length > 0);
   const groupedByScreens: GroupedByScreens[] = [];
-  /*
-  If there is an overlap of devices, we combine the groups
-   */
+  // Keep the merged group in the queue so indirect overlaps are merged too.
   while (series.length > 0) {
     const item = series.shift();
     if (item === undefined) break;
-    // const [item] = series.splice(0, 1);
-    const container = series.find(
-      ({ devices }) => intersection([item.devices, devices]).length > 0,
-    );
+    const container = series.find(({ devices }) => intersection(item.devices, devices).length > 0);
     if (!container) {
       groupedByScreens.push(item);
     } else {
@@ -154,39 +131,33 @@ const checkDevice = async ({ id }: DeviceState): Promise<number[]> => {
   return res.map((module: Modules[number]) => module.info?.t).filter(isNumber);
 };
 
-const readGroupTemperatures = async (
-  { screens, devices, missingDevice }: GroupedByScreens,
+const readDeviceTemperatures = async (
+  groups: GroupedByScreens[],
   state: RootState,
   dispatch: AppDispatch,
 ) => {
-  const connected = devices
-    .map(id => selectDeviceById(state, id))
-    .filter(notEmpty)
-    .filter(device => device.connected);
-  const results = await Promise.all(
-    groupDevicesByConnection(connected).map(connection =>
-      pMap(connection, async device => {
+  const ids = new Set(groups.flatMap(group => group.devices));
+  const connected = selectAllDevices(state).filter(
+    device => device.connected && ids.has(device.id),
+  );
+  const readings = new Map<DeviceId, number[]>();
+  // Independent screens can still share a connection. Serialize all reads on that path.
+  await Promise.all(
+    groupDevicesByConnection(connected).map(async connection => {
+      for (const device of connection) {
         dispatch(deviceBusy(device.id));
         try {
-          return await checkDevice(device);
+          const temperatures = await checkDevice(device);
+          if (temperatures.length) readings.set(device.id, temperatures);
         } catch (error) {
           debug('temperature read failed for %s', device.id, error);
-          return [];
         } finally {
           dispatch(deviceReady(device.id));
         }
-      }),
-    ),
+      }
+    }),
   );
-  const readings = results.flat();
-  return {
-    screens,
-    temperatures: readings.flat(),
-    incomplete:
-      missingDevice ||
-      connected.length !== devices.length ||
-      readings.some(values => !values.length),
-  };
+  return readings;
 };
 
 const checkTemperature =
@@ -212,18 +183,18 @@ const checkTemperature =
     try {
       debug('screens overheating check started...');
       const groups = groupDevicesByScreens(state);
-      const readings = await Promise.all(
-        groups.map(group => readGroupTemperatures(group, state, dispatch)),
-      );
-      if (!readings.some(group => group.temperatures.length)) return;
+      const readings = await readDeviceTemperatures(groups, state, dispatch);
+      if (!readings.size) return;
 
       const health: Health = (await window.config.get('health')) ?? { screens: {} };
       health.screens ??= {};
       const now = Date.now();
       const fresh =
         health.timestamp && now - health.timestamp < 2 * overheatProtection.interval * MINUTE;
-      for (const { screens, temperatures, incomplete } of readings) {
+      for (const { screens, devices, missingDevice } of groups) {
+        const temperatures = devices.flatMap(id => readings.get(id) ?? []);
         if (!temperatures.length) continue;
+        const incomplete = missingDevice || devices.some(id => !readings.has(id));
         const sorted = temperatures.sort((a, b) => a - b);
         const maximum = sorted[sorted.length - 1];
         const average = calcAverage(sorted);
