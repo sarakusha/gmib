@@ -75,7 +75,7 @@ describe('Minihost firmware', () => {
   });
 
   it.each(['download', 'status', 'execute', 'reset'])(
-    'reports %s failures, releases flashing and permits a retry against the patched flasher',
+    'reports %s failures, releases flashing and permits a retry with the NiBUS flasher',
     async stage => {
       const device = getDefaultSession().devices.create('1.2.3', 'minihost3');
       try {

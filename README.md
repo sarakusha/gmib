@@ -2101,13 +2101,14 @@ _Прозрачность_ показаны включёнными и недос
 # Разработка
 
 Основная сборка и Mac Intel используют Electron 45. Для них требуется macOS 13 или новее на Mac.
-USB-транспорт `@nibus/service` использует совместимую ветку `usb@~2.17.0`;
-принудительно подменять её на `usb@3` нельзя без проверки и обновления самого транспорта.
+GMIB и `@nibus/service` используют общую копию `usb@2.17.0`. Для Windows 7 сборка
+заменяет её нативный модуль. При обновлении зависимостей проверяйте, что служба
+загружает ту же копию `usb`, что и GMIB.
 
-Для `@nibus/service@6.1.1` pnpm применяет `patches/niservice-prepare-charon.patch`.
-Он даёт GMIB возможность проверить начало потока Charon перед публикацией порта NiBUS.
-При обновлении зависимости проверьте поддержку `prepareCharon` в ESM и CommonJS,
-а также обработку `BUSY` в тестах `charonGreeting` и `charonMaster`.
+Начиная с NiBUS 6.2.0, проверка прошивки Minihost и обработчик `prepareCharon`
+входят в пакеты `@nibus/core` и `@nibus/service`. Через `prepareCharon` GMIB проверяет
+начало потока перед публикацией порта. Обработку ответа `BUSY` проверяют тесты
+`charonGreeting` и `charonMaster`.
 
 Для работы с NovaStar Classic используются `@novastar/screen` и `@novastar/native` 3.4.0.
 До выпуска исправлений в npm pnpm применяет два патча из `patches/`.

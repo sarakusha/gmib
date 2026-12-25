@@ -10,8 +10,6 @@ overrides:
   prettier: ^3.9.10
 
 patchedDependencies:
-  '@nibus/core@6.1.1': 65b609bd757b32089e49be82adade563cd9ddef62194f0a057d0f868b55bb785
-  '@nibus/service@6.1.1': 7acb146e52b45b6e7a2e75b47511b972408ebcad0a1db89ec68de8ec61d5f795
   '@novastar/codec@3.0.0': c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c
   '@novastar/screen@3.4.0': f7bf08c92b1308e7b22b7134c4fc463a272577df1ce8e1743b21e83cd38454e8
   bonjour-service@1.4.4: af014b2de2ddf7228b13ecb744ab6fe6c08d74f3fbdfd5171d76ffdd8789ecc8
@@ -30,17 +28,17 @@ importers:
         specifier: ^4.0.1
         version: 4.0.1
       '@nibus/core':
-        specifier: ^6.1.1
-        version: 6.1.1(patch_hash=65b609bd757b32089e49be82adade563cd9ddef62194f0a057d0f868b55bb785)(@nibus/mibs@6.1.1)(debug@4.4.3)
+        specifier: ^6.2.0
+        version: 6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)
       '@nibus/detection':
-        specifier: ^6.1.1
-        version: 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
+        specifier: ^6.2.0
+        version: 6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)
       '@nibus/mibs':
-        specifier: ^6.1.1
-        version: 6.1.1
+        specifier: ^6.2.0
+        version: 6.2.0
       '@nibus/service':
-        specifier: ^6.1.1
-        version: 6.1.1(patch_hash=7acb146e52b45b6e7a2e75b47511b972408ebcad0a1db89ec68de8ec61d5f795)(@nibus/mibs@6.1.1)(debug@4.4.3)
+        specifier: ^6.2.0
+        version: 6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)
       '@nodable/entities':
         specifier: ^3.1.0
         version: 3.1.0
@@ -1172,6 +1170,11 @@ packages:
     resolution: {integrity: sha512-84/0u0kqKy4qcKupIDaTtbkmk+3qFDuMzxTC0NPfVlHcUT+jHGdP+QCqwEw94/GJxRezDeBLwxaclkBZgCdeUg==}
     hasBin: true
 
+  '@homebridge/ciao@1.4.2':
+    resolution: {integrity: sha512-8MNFOk6P7QIg7HypbQSv3t7gQk0AOEcNO06UV3sbbI3Xpy2G7GfsJ5F00xU5oQWyWn51HZ4YyZTh4EqJ7DciqQ==}
+    engines: {node: ^22.12.0 || ^24 || ^26}
+    hasBin: true
+
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
     engines: {node: '>=18.18.0'}
@@ -1379,20 +1382,20 @@ packages:
       '@emotion/styled':
         optional: true
 
-  '@nibus/core@6.1.1':
-    resolution: {integrity: sha512-XUq4zrIBHaK6g1OBS9UeaEZR+pL4V88eIv/kCYgl/7u/3KtdErV97Nb/ZcLht62tMrtaDnE2AxkOr51LB/eNZA==}
+  '@nibus/core@6.2.0':
+    resolution: {integrity: sha512-0R1ovws8FQs3N0bvzQf8LfAtXurp1AAYeGuoyRhhgRHZHe7PunNUoqqgEbrKInQq8ij1mgVUY4Vbgh5yb8Zovg==}
     peerDependencies:
-      '@nibus/mibs': ^6.1.1
+      '@nibus/mibs': ^6.2.0
       debug: ^4.3.0
 
-  '@nibus/detection@6.1.1':
-    resolution: {integrity: sha512-/JJeQalbXFuRkvMxR9UGjMAxgEYHfdCdSJFsHfVRSNyCwxOxcjk07tevRZP0Qy9XVQL8Ke9CUcUnLn2quulMuA==}
+  '@nibus/detection@6.2.0':
+    resolution: {integrity: sha512-tPXCVybn91ChIXM8/KpeUq7c/dcAeIT6ZmK/JJwkHYKZilyXvrxH/Xd3gLorGinFk2KSrV1yDNDWSk4Uyps10g==}
 
-  '@nibus/mibs@6.1.1':
-    resolution: {integrity: sha512-axZL7bSHqNGtBHUN9D29jzPK8o2qDNViWqEFosxx1xhNIK6RLOKW8EOzogsaq/fXX/noB8o+aqlrqAQXvltnLA==}
+  '@nibus/mibs@6.2.0':
+    resolution: {integrity: sha512-PM48fw6f+QDigVN8fXPgkBGCiq/WzfIbVDZsbf7MsV/imJBGG8F7zMEhYYLIO7ya6dQ505LktSL8nyUA1Ro2dQ==}
 
-  '@nibus/service@6.1.1':
-    resolution: {integrity: sha512-Sw1TR05nSPcV4WNiZ6TuCqXNo2TxRRxdOXE2ir9eBOuV0nPFlNr3TcfNStCN15TzjT8jdS5FgVJcEBOm27iRAw==}
+  '@nibus/service@6.2.0':
+    resolution: {integrity: sha512-JS6kWLW+CLtCRCIV/R0UKbbkrb/Dk17kmCYAGiYnbRvXiB+5hoJOkmdmeK7nt9pBxjH8WyGMNpEV1t8Zy/gY6Q==}
     peerDependencies:
       debug: ^4.3.0
 
@@ -1962,9 +1965,6 @@ packages:
 
   '@types/http-errors@2.0.5':
     resolution: {integrity: sha512-r8Tayk8HJnX0FztbZN7oVqGccWgw98T/0neJphO91KkmOzug1KkofZURD4UaD5uH8AqcFLfdPErnBod0u71/qg==}
-
-  '@types/js-yaml@4.0.9':
-    resolution: {integrity: sha512-k4MGaQl5TGo/iipqb2UDG2UwjXziSWkh0uysQelTlJpX1qGlpUZYm8PnO4DxG1qBomtJUdYJ6qR6xdIah10JLg==}
 
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
@@ -3371,12 +3371,19 @@ packages:
   fast-xml-builder@1.3.2:
     resolution: {integrity: sha512-OX91VSlShLPDgRZV7tk/YQ4l8tT75QziF5Ixg8g4PFbCVPjuTWwN+yQfAxLJ0dufJpprdOd6HlM74Jhd39TcBQ==}
 
+  fast-xml-builder@1.3.4:
+    resolution: {integrity: sha512-BKUAe8H4sxOXpBILAojILqaAyQnqHvBRajhRAO+in9Qojq/4Moq4X3r8e29XcU+0rbyohDkflx7K4QZHtB9gpg==}
+
   fast-xml-parser@5.11.2:
     resolution: {integrity: sha512-R9iDuNrQYeQut46cn2r2wHKn4HYzVDvDm5J1wW+koZewykv0yuO2HChTYeZtrULyHIDM9cj9TUXloCsueCQUog==}
     hasBin: true
 
   fast-xml-parser@5.12.1:
     resolution: {integrity: sha512-wR8dO/fx+z8C5exuem1e7BKOWvjsuzvjS/tvA/Xu3Z1zQqJGcXrPzXbcAiaMgp2KjreEROcTkmnnisrcmJ2hYQ==}
+    hasBin: true
+
+  fast-xml-parser@5.12.2:
+    resolution: {integrity: sha512-41m7UgssYJpDLS/25I6IS+4ESRp3Qc4MJUKhTKM/nRw9mBvSvu+/VkwAFW7rSrpMNF9ZrEZC3zcZMf7wsgd65Q==}
     hasBin: true
 
   fd-package-json@2.0.0:
@@ -3778,9 +3785,6 @@ packages:
   inline-style-parser@0.2.7:
     resolution: {integrity: sha512-Nb2ctOyNR8DqQoR0OwRG95uNWIC0C1lCgf5Naz5H6Ji72KZ8OcFZLz2P5sNgwlyoJ8Yif11oMuYs5pBQa86csA==}
 
-  intel-hex@0.2.0:
-    resolution: {integrity: sha512-PJNkAm4N32VjcP7D14q1M+y/en/VlhqFyeaGiEhW/L9gPa7Lv+7vAcVlVBamKMfk6cZCcA9dTvHVXahcOxKzlw==}
-
   internal-slot@1.1.0:
     resolution: {integrity: sha512-4gd7VpWNQNB4UKKCFFVcp1AVv+FMOgs9NKzjHKusc8jTMhd5eL1NqQqOpE0KzMds804/yHlglp3uxgluOqAPLw==}
     engines: {node: '>= 0.4'}
@@ -3972,6 +3976,9 @@ packages:
 
   is-unsafe@2.0.3:
     resolution: {integrity: sha512-ZBllczCCO267vgdFb6Tq3pv+LhHaCiGMdr+ZsuL+OopruAg7S+3ZDs1vD0RPC0uSrkjzbraxaGjtX1YBxjPeFQ==}
+
+  is-unsafe@2.0.4:
+    resolution: {integrity: sha512-H9vAIRrT2wGRwuNu3aj9L7RbsMfNT5tFa0UdnXs+hEedXa6Ai8WiXlqdeRsp6KMrH111S+NwyBlYEwDpSgXhlQ==}
 
   is-url@1.2.4:
     resolution: {integrity: sha512-ITvGim8FhRiYe4IQ5uHSkj7pVaPDrCTkNd3yq3cV7iZAcJdHTUMPMEHcqSOy9xZ9qFenQCvi+2wjH9a1nXqHww==}
@@ -5176,6 +5183,10 @@ packages:
     resolution: {integrity: sha512-42tBVwLWnaQvW5zc4HbZrTuWccECCZfBi92FDuwtqxasH+JbPB3/FOKb1m222K42R4WxuxzzMsTswfzgtSu64Q==}
     engines: {node: '>=11.0.0'}
 
+  sax@1.8.1:
+    resolution: {integrity: sha512-eeTfYeNqx5qwVmnVcjreqzKR0tI7o/eTIKSEUjD3Wwje1jnjM0tJSvt4uCgn3HuXbBe7gC58sGhMklF6uCSOpQ==}
+    engines: {node: '>=11.0.0'}
+
   scheduler@0.28.0:
     resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
 
@@ -5971,6 +5982,10 @@ packages:
     resolution: {integrity: sha512-ghig2TBE/H11aOVgmahA3MhimvkBr6JIYknH/Dhdk10nXwdbIqBJsbfMxpvFPG8bAw77gN29aQWvKpmVoPlvPQ==}
     engines: {node: '>=16.0.0'}
 
+  xml-naming@0.3.1:
+    resolution: {integrity: sha512-EJ9yNAfjrIz2z7chbVlj4CD3HkPxXNPD6U6LzhKEfIFlRmEHtl7CN6C0qdPGL4hplTuj2wePPgIZN8aklE/2Og==}
+    engines: {node: '>=16.0.0'}
+
   xmlbuilder@15.1.1:
     resolution: {integrity: sha512-yMqGBqtXyeN1e3TGYvgNgDVZ3j84W4cwkOXQswghol6APgZWaff9lnbvN7MHYJOiXsvGPXtjTYJEiC9J2wv9Eg==}
     engines: {node: '>=8.0'}
@@ -6679,6 +6694,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@homebridge/ciao@1.4.2':
+    dependencies:
+      debug: 4.4.3
+      fast-deep-equal: 3.1.3
+      source-map-support: 0.5.21
+      tslib: 2.9.1
+    transitivePeerDependencies:
+      - supports-color
+
   '@humanfs/core@0.19.2':
     dependencies:
       '@humanfs/types': 0.15.0
@@ -6916,16 +6940,15 @@ snapshots:
     transitivePeerDependencies:
       - '@types/react'
 
-  '@nibus/core@6.1.1(patch_hash=65b609bd757b32089e49be82adade563cd9ddef62194f0a057d0f868b55bb785)(@nibus/mibs@6.1.1)(debug@4.4.3)':
+  '@nibus/core@6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)':
     dependencies:
-      '@nibus/mibs': 6.1.1
+      '@nibus/mibs': 6.2.0
       conf: 15.1.0
       crc: 4.3.2
       debug: 4.4.3
-      fast-xml-parser: 5.12.1
+      fast-xml-parser: 5.12.2
       fp-ts: 2.16.11
       iconv-lite: 0.7.3
-      intel-hex: 0.2.0
       io-ts: 2.2.22(fp-ts@2.16.11)
       io-ts-types: 0.5.19(fp-ts@2.16.11)(io-ts@2.2.22(fp-ts@2.16.11))(monocle-ts@2.3.13(fp-ts@2.16.11))(newtype-ts@0.3.5(fp-ts@2.16.11)(monocle-ts@2.3.13(fp-ts@2.16.11)))
       lodash: 4.18.1
@@ -6934,24 +6957,22 @@ snapshots:
       printf: 0.6.1
       pump: 3.0.4
       reflect-metadata: 0.2.2
-      sax: 1.6.1
+      sax: 1.8.1
       tiny-typed-emitter: 2.1.0
     transitivePeerDependencies:
       - buffer
 
-  '@nibus/detection@6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)':
+  '@nibus/detection@6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)':
     dependencies:
-      '@nibus/core': 6.1.1(patch_hash=65b609bd757b32089e49be82adade563cd9ddef62194f0a057d0f868b55bb785)(@nibus/mibs@6.1.1)(debug@4.4.3)
-      '@types/js-yaml': 4.0.9
+      '@nibus/core': 6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)
       fp-ts: 2.16.11
       io-ts: 2.2.22(fp-ts@2.16.11)
-      js-yaml: 4.3.2
     transitivePeerDependencies:
       - '@nibus/mibs'
       - buffer
       - debug
 
-  '@nibus/mibs@6.1.1':
+  '@nibus/mibs@6.2.0':
     dependencies:
       debug: 4.4.3
       fp-ts: 2.16.11
@@ -6959,11 +6980,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@nibus/service@6.1.1(patch_hash=7acb146e52b45b6e7a2e75b47511b972408ebcad0a1db89ec68de8ec61d5f795)(@nibus/mibs@6.1.1)(debug@4.4.3)':
+  '@nibus/service@6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)':
     dependencies:
-      '@homebridge/ciao': 1.3.12
-      '@nibus/core': 6.1.1(patch_hash=65b609bd757b32089e49be82adade563cd9ddef62194f0a057d0f868b55bb785)(@nibus/mibs@6.1.1)(debug@4.4.3)
-      '@nibus/detection': 6.1.1(@nibus/mibs@6.1.1)(debug@4.4.3)
+      '@homebridge/ciao': 1.4.2
+      '@nibus/core': 6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)
+      '@nibus/detection': 6.2.0(@nibus/mibs@6.2.0)(debug@4.4.3)
       '@serialport/bindings-cpp': 13.0.1
       debug: 4.4.3
       fp-ts: 2.16.11
@@ -7486,8 +7507,6 @@ snapshots:
   '@types/http-cache-semantics@4.2.0': {}
 
   '@types/http-errors@2.0.5': {}
-
-  '@types/js-yaml@4.0.9': {}
 
   '@types/json-schema@7.0.15': {}
 
@@ -9136,6 +9155,11 @@ snapshots:
       path-expression-matcher: 1.6.2
       xml-naming: 0.3.0
 
+  fast-xml-builder@1.3.4:
+    dependencies:
+      path-expression-matcher: 1.6.2
+      xml-naming: 0.3.0
+
   fast-xml-parser@5.11.2:
     dependencies:
       '@nodable/entities': 3.1.0
@@ -9153,6 +9177,15 @@ snapshots:
       path-expression-matcher: 1.6.2
       strnum: 2.5.1
       xml-naming: 0.3.0
+
+  fast-xml-parser@5.12.2:
+    dependencies:
+      '@nodable/entities': 3.1.0
+      fast-xml-builder: 1.3.4
+      is-unsafe: 2.0.4
+      path-expression-matcher: 1.6.2
+      strnum: 2.5.1
+      xml-naming: 0.3.1
 
   fd-package-json@2.0.0:
     dependencies:
@@ -9636,8 +9669,6 @@ snapshots:
 
   inline-style-parser@0.2.7: {}
 
-  intel-hex@0.2.0: {}
-
   internal-slot@1.1.0:
     dependencies:
       es-errors: 1.3.0
@@ -9811,6 +9842,8 @@ snapshots:
   is-unsafe@2.0.2: {}
 
   is-unsafe@2.0.3: {}
+
+  is-unsafe@2.0.4: {}
 
   is-url@1.2.4: {}
 
@@ -11215,6 +11248,8 @@ snapshots:
 
   sax@1.6.1: {}
 
+  sax@1.8.1: {}
+
   scheduler@0.28.0: {}
 
   semver-compare@1.0.0:
@@ -12036,6 +12071,8 @@ snapshots:
   xdg-basedir@5.1.0: {}
 
   xml-naming@0.3.0: {}
+
+  xml-naming@0.3.1: {}
 
   xmlbuilder@15.1.1: {}
 
