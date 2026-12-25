@@ -43,9 +43,9 @@ export type Sensor = {
   value: number;
 };
 
-const calculateSensors = (sensors: Draft<SensorDictionary>, interval: number): void => {
+const calculateSensors = ({ sensors, interval }: Draft<SensorsState>, kind: SensorKind): void => {
   const startingFrom = Date.now() - interval * 1000;
-  Object.entries(sensors).forEach(([, state]) => {
+  Object.values(sensors[kind]).forEach(state => {
     let { history } = state;
     const { current } = state;
     history = sortBy(
@@ -60,6 +60,8 @@ const calculateSensors = (sensors: Draft<SensorDictionary>, interval: number): v
     } else {
       const total = [...history];
       current && total.push(current);
+      // Keep history chronological and rank the full illuminance sample by lux.
+      if (kind === 'illuminance') total.sort(([, a], [, b]) => a - b);
       const half = total.length >>> 1;
       if (total.length % 2 === 1) {
         [, state.average] = total[half];
@@ -97,7 +99,8 @@ const sensorsSlice = createSlice({
       }
     },
     calculate(state) {
-      Object.values(state.sensors).forEach(dic => calculateSensors(dic, state.interval));
+      calculateSensors(state, 'illuminance');
+      calculateSensors(state, 'temperature');
     },
   },
 });

@@ -42,6 +42,14 @@ it('shares auto brightness source selection and expires lost sensors', async () 
   vi.advanceTimersByTime(1000);
   mocks.master.get('illuminance')('sensor-b', 50);
   expect((await api().snapshot()).sensors[0]).toMatchObject({ id: 'gmib-autobrightness', lux: 50 });
+  vi.advanceTimersByTime(1000);
+  mocks.master.get('illuminance')('sensor-b', 1000);
+  vi.advanceTimersByTime(1000);
+  mocks.master.get('illuminance')('sensor-b', 10);
+  expect((await api().snapshot()).sensors[0]).toMatchObject({
+    lux: 50,
+    updatedAt: new Date().toISOString(),
+  });
   vi.advanceTimersByTime(61000);
   expect((await api().snapshot()).sensors).toEqual([]);
   vi.useRealTimers();
