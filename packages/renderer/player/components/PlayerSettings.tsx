@@ -16,7 +16,8 @@ import {
   Select,
   Stack,
 } from '@mui/material';
-import { Field, Form, Formik } from 'formik';
+import { Field, Form, Formik, useFormikContext } from 'formik';
+import isEqual from 'lodash/isEqual';
 import React from 'react';
 import { TransitionGroup } from 'react-transition-group';
 
@@ -32,11 +33,20 @@ import { toHexId } from '../utils';
 
 import { supportsFeature } from '/@common/capabilities';
 import { isRemoteSession, version } from '/@common/remote';
-import { DefaultDisplays, getDisplayLabel } from '/@common/video';
+import { DefaultDisplays, getDisplayLabel, type Player } from '/@common/video';
 
 const keys = ['width', 'height'] as const;
 const stopPropagation: React.MouseEventHandler = e => e.stopPropagation();
 const noWrap = { noWrap: true };
+
+// A response can arrive during SubmitListener's debounce, before the next edit reaches Redux.
+function SyncPlayerSettings({ saved }: { saved: Partial<Player> }) {
+  const { dirty, initialValues, resetForm } = useFormikContext<Partial<Player>>();
+  React.useEffect(() => {
+    if (!dirty && !isEqual(initialValues, saved)) resetForm({ values: saved });
+  }, [dirty, initialValues, resetForm, saved]);
+  return <SubmitListener />;
+}
 
 const PlayerSettings: React.FC<{ id?: number }> = ({ id }) => {
   const { player } = usePlayer(id);
@@ -71,19 +81,13 @@ const PlayerSettings: React.FC<{ id?: number }> = ({ id }) => {
   const openPlayerMappingDialog = usePlayerMappingDialog();
   const [deleteMapping] = useDeleteMappingMutation();
   if (!player) return null;
+  const settings = { name, width, height, disableFadeIn, disableFadeOut, autoPlay, playbackEngine };
   return (
     <Box sx={{ width: 1, height: 1, overflowY: 'auto' }}>
       <Formik
-        initialValues={{
-          name,
-          width,
-          height,
-          disableFadeIn,
-          disableFadeOut,
-          autoPlay,
-          playbackEngine,
-        }}
-        onSubmit={(values, { setSubmitting }) => {
+        key={id}
+        initialValues={settings}
+        onSubmit={(values, { resetForm }) => {
           const { playbackEngine: nextPlaybackEngine, ...commonValues } = values;
           id &&
             dispatch(
@@ -93,7 +97,7 @@ const PlayerSettings: React.FC<{ id?: number }> = ({ id }) => {
                 ...(isPlaybackEngineSupported && { playbackEngine: nextPlaybackEngine }),
               })),
             );
-          setSubmitting(false);
+          resetForm({ values });
         }}
         validate={props => {
           const errs: Partial<Record<keyof typeof props, string>> = {};
@@ -104,7 +108,6 @@ const PlayerSettings: React.FC<{ id?: number }> = ({ id }) => {
           });
           return errs;
         }}
-        enableReinitialize
       >
         {({ values, handleChange }) => (
           <Form id="player">
@@ -189,7 +192,7 @@ const PlayerSettings: React.FC<{ id?: number }> = ({ id }) => {
                 />
               </FormGroup>
             </FormControl>
-            <SubmitListener />
+            <SyncPlayerSettings saved={settings} />
           </Form>
         )}
       </Formik>

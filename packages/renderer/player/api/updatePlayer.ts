@@ -83,22 +83,24 @@ const isValidItemFactory =
 const updatePlayer =
   (id: number, update: SetStateAction<Player>, observation = false): AppThunk =>
   (dispatch, getState) => {
+    const data = selectPlayersData(getState()).data;
+    const prev = data && selectPlayer(data, id);
+    if (!prev) return;
+    let player = typeof update === 'function' ? update(prev) : update;
+    if (isValidItemFactory(getState)(player.playlistId, player.current) === false) {
+      player = { ...player, current: getFirstItemFactory(getState)(player.playlistId) };
+    }
+    const observe =
+      observation && supportsFeature('playerPlaylistRepeat', version, isRemoteSession);
     dispatch(
       playerApi.util.updateQueryData('getPlayers', undefined, draft => {
-        const prev = selectPlayer(draft, id);
-        if (!prev) throw new Error(`Unknown player: ${id}`);
-        let player: Player = typeof update === 'function' ? update(prev) : update;
-        if (isValidItemFactory(getState)(player.playlistId, player.current) === false) {
-          player = { ...player, current: getFirstItemFactory(getState)(player.playlistId) };
-        }
-        if (observation && supportsFeature('playerPlaylistRepeat', version, isRemoteSession))
-          void dispatch(
-            playerApi.endpoints.observePlayer.initiate({ id, current: player.current }),
-          );
-        else void dispatch(debouncedUpdatePlayer(player));
+        if (!observe) draft.editing[id] = 'draft';
         playerAdapter.setOne(draft, player);
       }),
     );
+    if (observe)
+      void dispatch(playerApi.endpoints.observePlayer.initiate({ id, current: player.current }));
+    else void dispatch(debouncedUpdatePlayer(player));
   };
 
 export const playerPlay = () => updatePlayer(sourceId, props => ({ ...props, autoPlay: true }));

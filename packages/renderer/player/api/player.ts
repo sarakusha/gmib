@@ -6,12 +6,22 @@ import baseQuery from '../../common/authBaseQuery';
 import type { Player } from '/@common/video';
 
 import createDebouncedAsyncThunk from '../../common/createDebouncedAsyncThunk';
-import type { AppThunkConfig } from '../store';
+import type { AppThunkConfig, RootState } from '../store';
 import { sourceId } from '../utils';
 
 export const playerAdapter = createEntityAdapter<Player>();
 
 export const { selectAll: selectPlayers, selectById: selectPlayer } = playerAdapter.getSelectors();
+
+// Keep save state per player and out of the object sent to the host.
+type PlayerEdit = 'draft' | { requestId: string } | { untilRead: string };
+type PlayerCache = EntityState<Player, number> & { editing: Partial<Record<number, PlayerEdit>> };
+
+function keepNewerPlayback(previous: Player, local: Player, saved: Player): Player {
+  // Observations and playlist removal can change playback without another player PUT.
+  if (local.playlistId === previous.playlistId && local.current === previous.current) return saved;
+  return { ...saved, playlistId: local.playlistId, current: local.current };
+}
 
 const defaultPlayer: Omit<Player, 'id'> = {
   name: 'Новый плеер',
@@ -25,11 +35,28 @@ const playerApi = createApi({
   reducerPath: 'playerApi',
   tagTypes: ['player'],
   endpoints: build => ({
-    getPlayers: build.query<EntityState<Player, number>, void>({
+    getPlayers: build.query<PlayerCache, void>({
       query: () => 'player',
       providesTags: ['player'],
       transformResponse: (response: Player[]) =>
-        playerAdapter.addMany(playerAdapter.getInitialState(), response),
+        playerAdapter.addMany(playerAdapter.getInitialState({ editing: {} }), response),
+      merge(draft, incoming, { requestId }) {
+        const editing = Object.keys(draft.editing);
+        if (!editing.length) return incoming;
+        const entities = { ...incoming.entities };
+        for (const id of editing.map(Number)) {
+          const edit = draft.editing[id];
+          const local = draft.entities[id];
+          if (typeof edit === 'object' && 'untilRead' in edit) {
+            delete draft.editing[id];
+            if (edit.untilRead !== requestId) continue;
+          }
+          if (local && entities[id]) entities[id] = local;
+          else delete draft.editing[id];
+        }
+        draft.ids = incoming.ids;
+        draft.entities = entities;
+      },
     }),
     // getPlayer: build.query<Player, number>({
     //   query: id => `/player/${id}`,
@@ -48,33 +75,36 @@ const playerApi = createApi({
         method: 'PUT',
         body: player,
       }),
-      async onQueryStarted(player, { dispatch, queryFulfilled }) {
-        // const patchResult = dispatch(
-        //   playerApi.util.updateQueryData('getPlayers', undefined, draft => {
-        //     playerAdapter.setOne(draft, player);
-        //   }),
-        // );
-        // queryFulfilled.catch(patchResult.undo);
-
-        try {
-          const { data } = await queryFulfilled;
-
-          if (!debouncedUpdatePlayer.pending) {
-            dispatch(
-              playerApi.util.updateQueryData('getPlayers', undefined, draft => {
-                playerAdapter.setOne(draft, data);
-              }),
-            );
-          }
-        } catch {
-          // console.error('error while updatePlayer', e);
-          void dispatch(
-            playerApi.endpoints.getPlayers.initiate(undefined, {
-              subscribe: false,
-              forceRefetch: true,
-            }),
-          );
-        }
+      async onQueryStarted(player, { dispatch, getState, queryFulfilled, requestId }) {
+        const { id } = player;
+        const before = selectPlayersData(getState() as RootState);
+        // A debounced command already updated the cache. A direct mutation has not.
+        const previous =
+          before.data?.editing[id] === 'draft' ? player : (before.data?.entities[id] ?? player);
+        dispatch(
+          playerApi.util.updateQueryData('getPlayers', undefined, draft => {
+            draft.editing[id] = { requestId };
+          }),
+        );
+        const result = await queryFulfilled.catch(() => undefined);
+        const read = selectPlayersData(getState() as RootState);
+        const edit = read.data?.editing[id];
+        if (typeof edit !== 'object' || !('requestId' in edit) || edit.requestId !== requestId)
+          return;
+        const saved = result?.data;
+        dispatch(
+          playerApi.util.updateQueryData('getPlayers', undefined, draft => {
+            delete draft.editing[id];
+            const local = draft.entities[id];
+            if (saved?.id !== id || !local) return;
+            playerAdapter.setOne(draft, keepNewerPlayback(previous, local, saved));
+            // Protect only the read that preceded this PUT. A delayed socket refresh is newer.
+            if (read.isLoading && read.requestId === before.requestId)
+              draft.editing[id] = { untilRead: read.requestId };
+          }),
+        );
+        if (saved?.id !== id && read.data?.entities[id])
+          dispatch(playerApi.util.invalidateTags(['player']));
       },
     }),
     createPlayer: build.mutation<Player, Partial<Player>>({
@@ -122,6 +152,8 @@ const playerApi = createApi({
     }),
   }),
 });
+
+const selectPlayersData = playerApi.endpoints.getPlayers.select();
 
 export const usePlayers = () =>
   playerApi.useGetPlayersQuery(undefined, {
