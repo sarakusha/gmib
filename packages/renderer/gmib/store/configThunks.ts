@@ -1,5 +1,6 @@
 import type { DeviceId } from '@nibus/core';
 import { createAsyncThunk, isAnyOf } from '@reduxjs/toolkit';
+import isEqual from 'lodash/isEqual';
 import sortBy from 'lodash/sortBy';
 import * as SunCalc from 'suncalc';
 
@@ -10,6 +11,8 @@ import type { Point } from '../util/MonotonicCubicSpline';
 import MonotonicCubicSpline from '../util/MonotonicCubicSpline';
 
 import { configForHost } from '/@common/config';
+import { supportsFeature } from '/@common/capabilities';
+import { isLocalUsbPath } from '/@common/novastar';
 import { getFreshScreenHealth, notEmpty } from '/@common/helpers';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
@@ -51,7 +54,8 @@ import {
   selectSunSpline,
 } from './selectors';
 
-import type { AppThunkConfig } from '.';
+import type { AppThunkConfig, RootState } from '.';
+import { usbBrightnessRoutes } from './usbBrightness';
 import { calculate as calculateSensors } from './sensorsSlice';
 import type { NightBrightnessMode, SunEvent, SunReference, SunSplineItem } from '/@common/config';
 
@@ -143,27 +147,39 @@ const calculateSunBrightness = (
 const selectScreensData = screenApi.endpoints.getScreens.select();
 const selectNovastarData = novastarApi.endpoints.getNovastars.select();
 
-// setTimeout(() => window.config.get('announce').then(console.log), 1000);
+const getUsbRoutes = (state: RootState) => {
+  const screens = selectScreensData(state)?.data;
+  const controllers = selectNovastarData(state)?.data;
+  if (
+    !screens ||
+    !controllers ||
+    !supportsFeature(
+      'novastarUsbBrightness',
+      state.config.version ?? remoteVersion,
+      isRemoteSession,
+    )
+  )
+    return new Map<string, number[]>();
+  return usbBrightnessRoutes(
+    selectScreens(screens),
+    selectSerials(controllers),
+    selectDisableNet(state),
+  );
+};
 
-// TODO: Нужна возможность добавления в экраны novastar подключенные по USB
 export const updateBrightness = createDebouncedAsyncThunk<
   void,
-  undefined | number | number[],
+  undefined | number | number[] | { usb: string[] },
   AppThunkConfig
 >(
   'config/updateBrightness',
   async (ids, { dispatch, getState }) => {
     const state = getState();
-    // debouncedUpdateNovastarDevices(state);
-    const disableNet = selectDisableNet(state);
-    const { data: novastarData } = selectNovastarData(state);
     const interval = selectOverheatInterval(state);
-    const serials =
-      disableNet && novastarData ? selectSerials(novastarData).map(({ path }) => path) : [];
-
-    const { data: screensData } = selectScreensData(state);
-    if (!screensData) return;
-    const requested = ids === undefined ? undefined : new Set(Array.isArray(ids) ? ids : [ids]);
+    if (!selectScreensData(state).data) return;
+    const usbOnly = typeof ids === 'object' && !Array.isArray(ids) ? ids.usb : undefined;
+    const requested =
+      typeof ids === 'number' ? new Set([ids]) : Array.isArray(ids) ? new Set(ids) : undefined;
     const health =
       interval === undefined
         ? undefined
@@ -174,8 +190,13 @@ export const updateBrightness = createDebouncedAsyncThunk<
       (selectOverheatInterval(getState()) === undefined ||
         getState().current.overheatStoppedAt !== state.current.overheatStoppedAt);
     if (cancelled()) return;
+    const current = getState();
+    const { data: screensData } = selectScreensData(current);
+    if (!screensData) return;
     const now = Date.now();
     const controllers: Array<{ path: string; value: number }> = [];
+    const values = new Map<number, number>();
+    const usbRoutes = getUsbRoutes(current);
     const devices = new Map<DeviceId, number>();
     const limits = new Map<DeviceId, number>();
     // A Minihost has a single brightness register. Include the limits of all
@@ -183,23 +204,27 @@ export const updateBrightness = createDebouncedAsyncThunk<
     for (const screen of selectScreens(screensData)) {
       const selected = !requested || requested.has(screen.id);
       const limit = health && getFreshScreenHealth(health, screen.id, interval, now)?.maxBrightness;
-      if (!selected && limit === undefined) continue;
-      const desired = selectDesiredScreenBrightness(state, screen);
+      const desired = selectDesiredScreenBrightness(current, screen);
       const value = Math.min(desired, limit ?? 100);
-      if (selected) {
-        for (const path of serials) controllers.push({ path, value });
-      }
+      values.set(screen.id, value);
+      if (usbOnly || (!selected && limit === undefined)) continue;
       for (const path of screen.addresses ?? []) {
+        if (isLocalUsbPath(path)) continue;
         const location = parseLocation(path);
         if (!location) {
           if (selected) controllers.push({ path, value });
           continue;
         }
-        for (const { id } of selectDevicesByAddress(state, location.address)) {
+        for (const { id } of selectDevicesByAddress(current, location.address)) {
           if (selected) devices.set(id, desired);
           if (limit !== undefined) limits.set(id, Math.min(limits.get(id) ?? 100, limit));
         }
       }
+    }
+    for (const [path, owners] of usbRoutes) {
+      if (usbOnly && !usbOnly.includes(path)) continue;
+      if (requested && !owners.some(id => requested.has(id))) continue;
+      controllers.push({ path, value: Math.min(...owners.map(id => values.get(id)!)) });
     }
     await Promise.allSettled([
       ...controllers.map(({ path, value }) =>
@@ -218,9 +243,33 @@ export const updateBrightness = createDebouncedAsyncThunk<
   {
     maxWait: 250,
     leading: true,
-    selectId: id => (Array.isArray(id) ? id.join(',') : (id ?? 0)),
+    selectId: id =>
+      Array.isArray(id)
+        ? id.join(',')
+        : typeof id === 'object'
+          ? JSON.stringify(id.usb)
+          : (id ?? 0),
   },
 );
+
+// A binding change or a reconnected controller only affects its own port.
+// The host handles this once, even with multiple remote editors.
+if (!isRemoteSession)
+  startAppListening({
+    predicate: (_, current, previous) =>
+      !current.config.loading &&
+      ((current.screenApi !== previous.screenApi &&
+        selectScreensData(current)?.data !== selectScreensData(previous)?.data) ||
+        (current.novastarApi !== previous.novastarApi &&
+          selectNovastarData(current)?.data !== selectNovastarData(previous)?.data)),
+    effect: (_, { getState, getOriginalState, dispatch }) => {
+      const before = getUsbRoutes(getOriginalState());
+      const usb = [...getUsbRoutes(getState())]
+        .filter(([path, owners]) => !isEqual(owners, before.get(path)))
+        .map(([path]) => path);
+      if (usb.length) void dispatch(updateBrightness({ usb }));
+    },
+  });
 
 // export const setCurrentBrightness = (value: number): AppThunk => dispatch => {
 //   dispatch(setBrightness(value));

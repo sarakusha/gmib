@@ -36,6 +36,7 @@ import Accordion from './Accordion';
 import AccordionSummary from './AccordionSummary';
 import FormFieldSet from './FormFieldSet';
 import InvalidFormUpdater from './InvalidFormUpdater';
+import ScreenUsbControllers from './ScreenUsbControllers';
 
 declare global {
   interface MediaTrackConstraints {
@@ -458,6 +459,7 @@ const ScreenComponent: React.FC<Props> = ({
                   fullWidth
                   disabled={readonly}
                 />
+                {scrId === selected && <ScreenUsbControllers screen={screen} readonly={readonly} />}
                 <FormControlLabel
                   control={
                     <Checkbox

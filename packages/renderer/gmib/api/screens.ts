@@ -8,6 +8,9 @@ import baseQuery from '../../common/authBaseQuery';
 import createDebouncedAsyncThunk from '../../common/createDebouncedAsyncThunk';
 
 import type { Screen } from '/@common/video';
+import { supportsFeature } from '/@common/capabilities';
+import { isUsbControllerList } from '/@common/novastar';
+import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 import { reAddress } from '/@common/config';
 import type { ValueType, WithRequiredProp } from '/@common/helpers';
 import { notEmpty, toErrorMessage } from '/@common/helpers';
@@ -116,8 +119,48 @@ const screenApi = createApi({
       },
       invalidatesTags: ['address'],
     }),
+    setScreenUsb: build.mutation<
+      { paths: string[] | null },
+      { id: number; paths: string[] | null }
+    >({
+      async queryFn({ id, paths }, api, _options, query) {
+        const version = (api.getState() as RootState).config?.version ?? remoteVersion;
+        if (!supportsFeature('novastarUsbBrightness', version, isRemoteSession)) {
+          return { error: { status: 404, data: undefined } };
+        }
+        if (paths !== null && !isUsbControllerList(paths))
+          return { error: { status: 400, data: undefined } };
+        const { error, data } = await query({
+          url: `screen/${id}/usb`,
+          method: 'PUT',
+          body: { paths },
+        });
+        if (error) return { error };
+        const saved = (data as { paths?: unknown } | undefined)?.paths;
+        if (saved !== null && !isUsbControllerList(saved))
+          return { error: { status: 502, data: undefined } };
+        return { data: { paths: saved } };
+      },
+      async onQueryStarted({ id }, { dispatch, queryFulfilled }) {
+        try {
+          const {
+            data: { paths },
+          } = await queryFulfilled;
+          dispatch(
+            screenApi.util.updateQueryData('getScreens', undefined, draft => {
+              const screen = draft.entities[id];
+              if (!screen) return;
+              if (paths === null) delete screen.usbControllers;
+              else screen.usbControllers = paths;
+            }),
+          );
+        } catch {
+          // Keep the last confirmed assignment. The editor reports the error.
+        }
+      },
+    }),
     updateScreen: build.mutation<Screen, Screen>({
-      query: screen => ({
+      query: ({ usbControllers: _usbControllers, ...screen }) => ({
         url: 'screen',
         method: 'PUT',
         body: screen,
@@ -156,6 +199,7 @@ export const {
   useCreateScreenMutation,
   useDeleteScreenMutation,
   useUpdateScreenMutation,
+  useSetScreenUsbMutation,
   useGetAddressesQuery,
   useReloadMutation: useReloadScreenMutation,
 } = screenApi;
