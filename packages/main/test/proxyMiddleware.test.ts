@@ -31,6 +31,8 @@ const advertisement = {
   stop: vi.fn((done: () => void) => done()),
 };
 const publish = vi.fn(() => advertisement);
+let localTransport = false;
+let disableNet = false;
 let priority = 0;
 const configListeners = new Map<string, () => void>();
 const changePriority = (value: number) => {
@@ -46,7 +48,8 @@ const master = {
   closeNetwork: vi.fn(),
   registerGmibAddresses: vi.fn(),
   unregisterGmibAddresses: vi.fn(),
-  open: vi.fn(),
+  open: vi.fn(() => true),
+  discover: vi.fn(async () => {}),
   close: vi.fn(),
   charon: { setLocalMaster: vi.fn() },
 };
@@ -56,6 +59,8 @@ beforeEach(async () => {
   vi.resetModules();
   vi.stubEnv('VITE_APP_VERSION', '5.8.2');
   priority = 0;
+  localTransport = false;
+  disableNet = false;
   configListeners.clear();
   vi.clearAllMocks();
   browser.services = [];
@@ -68,10 +73,13 @@ beforeEach(async () => {
     default: master,
     isLocalhost: (address: string) => address === '192.168.23.24',
   }));
-  vi.doMock('../src/localNovastarTransport', () => ({ hasLocalNovastarTransport: () => false }));
+  vi.doMock('../src/localNovastarTransport', () => ({
+    hasLocalNovastarTransport: () => localTransport,
+  }));
   vi.doMock('../src/config', () => ({
     default: {
-      get: (name: string) => (name === 'novastarMasterPriority' ? priority : false),
+      get: (name: string) =>
+        name === 'novastarMasterPriority' ? priority : name === 'disableNet' && disableNet,
       onDidChange: (name: string, listener: () => void) => configListeners.set(name, listener),
     },
     port: 9002,
@@ -175,15 +183,98 @@ const remotePeer = (value: number, version = '5.8.2', role = 'master') => ({
   txt: { ...service.txt, role, version, priority: String(value) },
 });
 
-it('preempts an already visible backup on startup, including a newer backup version', async () => {
-  // Reload the module with a persisted preference before the first mDNS answer.
+const restartProxy = async () => {
   app.emit('before-quit');
   app.removeAllListeners();
   ipc.removeAllListeners();
   browser.removeAllListeners();
   vi.resetModules();
-  priority = 100;
   await import('../src/proxyMiddleware');
+};
+
+it('resumes proxying after link-local removal without closing serial USB ports', async () => {
+  const remote = remotePeer(50);
+  browser.services = [remote];
+  browser.emit('up', remote);
+  localTransport = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(master.open).toHaveBeenCalledOnce();
+  browser.emit('update', remote);
+  expect(createProxy).toHaveBeenCalledOnce();
+  localTransport = false;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(master.closeNetwork).toHaveBeenCalledOnce();
+  expect(master.close).not.toHaveBeenCalled();
+  expect(createProxy).toHaveBeenCalledTimes(2);
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it('elects with the current priority and expires stale peers before resuming the network', async () => {
+  localTransport = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  changePriority(70);
+  browser.services = [remotePeer(100), remotePeer(50)];
+  browser.update.mockImplementationOnce(() => {
+    browser.services = [remotePeer(50)];
+  });
+  localTransport = false;
+  await vi.advanceTimersByTimeAsync(8100);
+  expect(createProxy).not.toHaveBeenCalled();
+  expect(master.open).toHaveBeenCalledTimes(2);
+  expect(advertisement.updateTxt).toHaveBeenLastCalledWith(
+    expect.objectContaining({ role: 'master', priority: '70' }),
+  );
+});
+
+it.each(['return', 'quit'])('serializes a slow transport handoff on cable %s', async action => {
+  localTransport = true;
+  await restartProxy();
+  const closed = Promise.withResolvers<void>();
+  master.closeNetwork.mockReturnValueOnce(closed.promise);
+  localTransport = false;
+  await vi.advanceTimersByTimeAsync(11000);
+  browser.services = [remotePeer(100)];
+  browser.emit('up', browser.services[0]);
+  expect(master.closeNetwork).toHaveBeenCalledOnce();
+  if (action === 'quit') app.emit('before-quit');
+  else localTransport = true;
+  closed.resolve();
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(createProxy).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+  expect(master.open).toHaveBeenCalledTimes(action === 'quit' ? 1 : 2);
+});
+
+it('retries a rejected network close without overlapping the next election', async () => {
+  localTransport = true;
+  await restartProxy();
+  master.closeNetwork.mockRejectedValueOnce(new Error('close failed'));
+  localTransport = false;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(publish).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(8100);
+  expect(master.closeNetwork).toHaveBeenCalledTimes(2);
+  expect(publish).toHaveBeenCalledOnce();
+  expect(master.open).toHaveBeenCalledTimes(2);
+});
+
+it('keeps network discovery disabled after a local startup and unplug', async () => {
+  disableNet = true;
+  localTransport = true;
+  await restartProxy();
+  browser.services = [remotePeer(100)];
+  localTransport = false;
+  await vi.advanceTimersByTimeAsync(11000);
+  expect(master.closeNetwork).toHaveBeenCalledOnce();
+  expect(master.open).toHaveBeenCalledOnce();
+  expect(createProxy).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it('preempts an already visible backup on startup, including a newer backup version', async () => {
+  // Reload the module with a persisted preference before the first mDNS answer.
+  priority = 100;
+  await restartProxy();
   const backup = remotePeer(50, '5.9.0');
   browser.services = [backup];
   browser.emit('up', backup);
@@ -419,6 +510,38 @@ async function withFollower(
     server.close();
   }
 }
+
+it('keeps USB usable and rejects network writes during handoff without replaying them', async () => {
+  localTransport = true;
+  await restartProxy();
+  await withFollower(async (url, upstream) => {
+    const forwarded = vi.fn();
+    upstream.put('/api/novastar/brightness', (req, res) => {
+      forwarded(req.body);
+      res.sendStatus(204);
+    });
+    const closed = Promise.withResolvers<void>();
+    master.closeNetwork.mockReturnValueOnce(closed.promise);
+    localTransport = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    const put = (path: string) =>
+      fetch(url + '/brightness', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+        signal: AbortSignal.timeout(2500),
+      });
+    expect(await (await put('/COM4')).text()).toBe('local');
+    expect((await put('192.168.10.5')).status).toBe(503);
+    browser.services = [
+      { ...remotePeer(50), port: Number(new URL(url).port), addresses: ['127.0.0.1'] },
+    ];
+    closed.resolve();
+    await vi.advanceTimersByTimeAsync(5100);
+    expect((await put('192.168.10.6')).status).toBe(204);
+    expect(forwarded).toHaveBeenCalledExactlyOnceWith({ path: '192.168.10.6' });
+  });
+});
 
 it('labels the local host only after promotion and drops that label on handover', async () => {
   await withFollower(async (url, upstream) => {

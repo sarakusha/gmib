@@ -454,21 +454,64 @@ config.onDidChange('novastarMasterPriority', () => {
   if (serviceActive) service?.updateTxt(serviceTxt(serviceRole));
 });
 
-const localTransportTimer = setInterval(() => {
-  if (useLocalNovastar || !hasLocalNovastarTransport()) return;
-  useLocalNovastar = true;
-  clearTimeout(timeout);
-  void stopMasterService().finally(() => {
+let switchingTransport = false;
+
+const refreshLocalTransport = async (): Promise<void> => {
+  if (isClosing || switchingTransport) return;
+  let local = hasLocalNovastarTransport();
+  if (local === useLocalNovastar) return;
+  switchingTransport = true;
+  try {
+    if (local) {
+      useLocalNovastar = true;
+      clearTimeout(timeout);
+      await stopMasterService();
+    } else {
+      // Keep elections suspended while the old network closes and mDNS expires
+      // stale records. The serial USB bridges belong to this host throughout.
+      await master.closeNetwork();
+      if (isClosing) return;
+      local = hasLocalNovastarTransport();
+      if (!local) {
+        if (disableNet) {
+          useLocalNovastar = false;
+          masterReady();
+          return;
+        }
+        browser.update();
+        priority = readPriority();
+        ready = new Deferred();
+        isMaster = false;
+        useLocalNovastar = false;
+        reconcileMasters();
+        return;
+      }
+      // The cable came back during shutdown. Reopen locally without an election.
+    }
     if (isClosing) return;
-    masterProxy = undefined;
-    isMaster = true;
-    // A new Taurus network interface must not drop an existing NiBUS serial bridge.
     if (!master.open()) {
       void master.discover().catch(error => debug(`Local NovaStar discovery failed: ${error}`));
     }
+    masterProxy = undefined;
+    isMaster = true;
     masterReady();
     debug('using local NovaStar transport');
-  });
+  } catch (error) {
+    if (local && !isClosing) {
+      useLocalNovastar = false;
+      isMaster = Boolean(disableNet);
+      reconcileMasters();
+    }
+    throw error;
+  } finally {
+    switchingTransport = false;
+  }
+};
+
+const localTransportTimer = setInterval(() => {
+  void refreshLocalTransport().catch(error =>
+    debug('NovaStar transport switch failed (local=%s): %O', useLocalNovastar, error),
+  );
 }, LOCAL_TRANSPORT_REFRESH_MS);
 localTransportTimer.unref();
 
@@ -585,10 +628,14 @@ middleware.use('/novastar', async (req, res, next) => {
     void master.discoverSerial().catch(error => debug('Local USB discovery failed: %s', error));
   }
   await ready.promise;
+  if (switchingTransport || isClosing) {
+    res.sendStatus(503);
+    return;
+  }
   if (masterProxy) {
     const proxy = masterProxy;
     await proxy.credentialsReady;
-    if (proxy !== masterProxy) {
+    if (proxy !== masterProxy || switchingTransport || isClosing) {
       res.sendStatus(503);
       return;
     }
