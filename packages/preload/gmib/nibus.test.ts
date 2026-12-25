@@ -1,10 +1,14 @@
+import 'reflect-metadata';
 import type * as Core from '@nibus/core';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type Config, configFromClient } from '/@common/config';
+import { Minihost3Selector, type Modules, type TelemetryOpts } from '/@common/helpers';
 import { validateConfig } from '/@common/schema';
 import type * as Nibus from './nibus';
 
+const findDeviceById = vi.hoisted(() => vi.fn());
+const send = vi.hoisted(() => vi.fn<(event: string, data: TelemetryOpts) => void>());
 const session = vi.hoisted(() => ({
   on: vi.fn(),
   setLogLevel: vi.fn(),
@@ -21,22 +25,117 @@ const host = vi.hoisted(() => ({
 vi.mock('/@common/remote', () => host);
 vi.mock('@nibus/core', async importOriginal => ({
   ...(await importOriginal<typeof Core>()),
+  findDeviceById,
   getNibusSession: () => session,
 }));
-vi.mock('electron', () => ({ ipcRenderer: { on: vi.fn(), once: vi.fn() } }));
+vi.mock('electron', () => ({ ipcRenderer: { on: vi.fn(), once: vi.fn(), send } }));
 vi.mock('./externalMibs', () => ({ initializeExternalMibs: vi.fn() }));
 vi.mock('../common/identify', () => ({}));
 vi.mock('../common/ipcDispatch', () => ({ default: vi.fn() }));
 
-describe('NovaStar master priority in NiBUS configuration', () => {
-  let sendConfig: typeof Nibus.sendConfig;
-  beforeAll(async () => {
-    vi.stubGlobal('window', { addEventListener: vi.fn() });
-    vi.stubGlobal('document', { readyState: 'loading' });
-    ({ sendConfig } = await import('./nibus'));
-  });
-  afterAll(() => vi.unstubAllGlobals());
+let sendConfig: typeof Nibus.sendConfig;
+let telemetry: typeof Nibus.telemetry;
+beforeAll(async () => {
+  vi.stubGlobal('window', { addEventListener: vi.fn() });
+  vi.stubGlobal('document', { readyState: 'loading' });
+  ({ sendConfig, telemetry } = await import('./nibus'));
+});
+afterAll(() => vi.unstubAllGlobals());
 
+describe('Minihost telemetry', () => {
+  const id = '1.2.3' as Core.DeviceId;
+  const options = { xMax: 0, yMax: 0, selectors: [Minihost3Selector.Temperature] };
+  const reading = (value: number) => Buffer.from([0, 0, value, 0, 0, 0]);
+  function device(mib = 'minihost3', remote = false) {
+    host.isRemoteSession = remote;
+    const upload = vi.fn<() => Promise<Buffer>>();
+    const stub = {
+      address: id,
+      getId: vi.fn(),
+      getRawValue: () => false,
+      once: vi.fn(),
+      write: vi.fn(),
+      drain: vi.fn(),
+      upload,
+    };
+    Reflect.defineMetadata('mib', mib, stub);
+    findDeviceById.mockReturnValue(stub);
+    return { upload, poll: telemetry(id) };
+  }
+
+  afterEach(() => {
+    telemetry.cache.delete(id);
+    send.mockClear();
+    host.isRemoteSession = true;
+  });
+
+  it.each([
+    ['minihost3', false, 0, 2.5],
+    ['minihost_v2.06', false, 1, 5],
+    ['minihost3', true, 0, 2.5],
+  ] as const)(
+    'isolates overlapping %s polls (remote %s)',
+    async (mib, remote, firstX, temperature) => {
+      const { upload, poll } = device(mib, remote);
+      const pending = Promise.withResolvers<Buffer>();
+      const started = Promise.withResolvers<void>();
+      upload
+        .mockImplementationOnce(() => {
+          started.resolve();
+          return pending.promise;
+        })
+        .mockResolvedValueOnce(reading(5));
+      const first = poll.start({ ...options, xMin: firstX, xMax: firstX });
+      await started.promise;
+      let rows: Modules = [];
+      const second = poll.start(options, update => {
+        rows = typeof update === 'function' ? update(rows) : update;
+      });
+      pending.resolve(reading(2));
+      const results = await Promise.all([first, second]);
+      expect(rows).toMatchObject([{ x: 0, y: 0, info: { t: temperature } }]);
+      expect(results).toEqual([[], rows]);
+      if (remote) {
+        expect(send).not.toHaveBeenCalled();
+      } else {
+        expect(send).toHaveBeenCalledExactlyOnceWith('addTelemetry', {
+          address: id,
+          x: 0,
+          y: 0,
+          temperature,
+          timestamp: expect.any(Number),
+        });
+      }
+    },
+  );
+
+  it('keeps published columns but returns no readings to protection after cancellation', async () => {
+    const { upload, poll } = device();
+    const pending = Promise.withResolvers<Buffer>();
+    const started = Promise.withResolvers<void>();
+    upload.mockResolvedValueOnce(reading(80)).mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const update = vi.fn();
+    const result = poll.start({ ...options, xMax: 1 }, update);
+    await started.promise;
+    const canceled = poll.cancel();
+    pending.resolve(reading(90));
+    await canceled;
+    expect(update).toHaveBeenCalledTimes(2); // Reset and first column.
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      'addTelemetry',
+      expect.objectContaining({
+        x: 0,
+        temperature: 40,
+      }),
+    );
+    expect(await result).toEqual([]);
+  });
+});
+
+describe('NovaStar master priority in NiBUS configuration', () => {
   it.each([
     [true, undefined, false],
     [true, 'unknown', false],

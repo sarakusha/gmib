@@ -37,5 +37,5 @@ it('keeps at most one upload in flight across three overlapping Minihost polls',
   const results = await Promise.all([first, second, third]);
   expect(peak).toBe(1);
   expect(upload).toHaveBeenCalledTimes(3);
-  expect(results.map(modules => modules.map(({ x }) => x))).toEqual([[0], [1], [2]]);
+  expect(results.map(modules => modules.map(({ x }) => x))).toEqual([[], [], [2]]);
 });

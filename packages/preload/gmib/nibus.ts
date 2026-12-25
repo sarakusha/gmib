@@ -724,18 +724,16 @@ export const telemetry = memoize((id: DeviceId): NibusTelemetry => {
   return {
     start(options, cb) {
       const saver = isRemoteSession ? () => {} : startTelemetry(device.address.toString());
-      const columnHandler = (column: Modules): void => {
+      const onColumn = (column: Modules): void => {
         cb?.(prev => [...prev, ...column]);
         column.forEach(({ x, y, info }) => {
           const t = info?.t;
           if (typeof t !== 'undefined') saver(x, y, t);
         });
       };
-      loader.on('column', columnHandler);
       cb?.([]);
       ipcDispatch(deviceBusy(id));
-      return loader.run(options).finally(() => {
-        loader.off('column', columnHandler);
+      return loader.run({ ...options, onColumn }).finally(() => {
         ipcDispatch(deviceReady(id));
       });
     },

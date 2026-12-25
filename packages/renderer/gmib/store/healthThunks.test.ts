@@ -291,7 +291,7 @@ describe('overheat protection', () => {
     expect(saved().screens[3].maxBrightness).toBe(75);
   });
 
-  it('keeps the previous readings and timestamp while all devices are unavailable', async () => {
+  it('keeps previous readings and time after a failed, unavailable or canceled poll', async () => {
     const { tick, read, saved, set } = monitor;
     await tick();
     const previous = structuredClone(saved());
@@ -299,7 +299,9 @@ describe('overheat protection', () => {
     await tick();
     read.mockResolvedValueOnce([{ x: 0, y: 0, error: 'unavailable' }]);
     await tick();
-    expect(read).toHaveBeenCalledTimes(3);
+    read.mockResolvedValueOnce([]);
+    await tick();
+    expect(read).toHaveBeenCalledTimes(4);
     expect(saved()).toEqual(previous);
     expect(previous.timestamp).toBeDefined();
     expect(set).toHaveBeenCalledTimes(1);

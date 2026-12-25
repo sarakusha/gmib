@@ -5,8 +5,8 @@ import Runnable from '/@common/Runnable';
 import type { IModuleInfo, LoaderOptions } from '/@common/helpers';
 import { calcMaxValue, isPositiveNumber, XMAX, YMAX } from '/@common/helpers';
 
-interface MinihostLoaderEvents<T> extends RunnableEvents {
-  column: (column: IModuleInfo<T>[]) => void;
+interface MinihostPollOptions<T> extends LoaderOptions {
+  onColumn?: (column: IModuleInfo<T>[]) => void;
 }
 
 // Не срабатывает instanceof!!!
@@ -19,8 +19,8 @@ const isNibusError = (error: unknown): error is NibusError => {
 };
 
 abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
-  LoaderOptions,
-  MinihostLoaderEvents<T>,
+  MinihostPollOptions<T>,
+  RunnableEvents,
   IModuleInfo<T>[]
 > {
   protected xMin?: number;
@@ -73,7 +73,7 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
     return columnInfo;
   }
 
-  async runImpl(options: LoaderOptions): Promise<IModuleInfo<T>[]> {
+  async runImpl(options: MinihostPollOptions<T>): Promise<IModuleInfo<T>[]> {
     const { hres, vres, moduleHres, moduleVres, maxModulesH, maxModulesV } = this.device;
     const {
       xMin = 0,
@@ -89,6 +89,7 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
         isPositiveNumber(maxModulesV) ? maxModulesV.value : YMAX,
       ) - 1,
       selectors,
+      onColumn,
     } = options;
     this.xMin = xMin;
     this.xMax = xMax;
@@ -110,14 +111,16 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
     }
     while (!this.isCanceled && check(x)) {
       let column = await this.readColumn(x);
+      if (this.isCanceled) break;
       if (this.isInvertV()) {
         column = column.reverse();
       }
-      this.emit('column', column);
+      onColumn?.(column);
       modules.push(...column);
       x += step;
     }
-    return modules;
+    // Published columns stay in history, but a partial poll cannot confirm cooling.
+    return this.isCanceled ? [] : modules;
   }
 }
 
