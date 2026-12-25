@@ -12,7 +12,13 @@ import { BRIGHTNESS_INTERVAL } from './configThunks';
 import currentSlice from './currentSlice';
 import devicesSlice from './devicesSlice';
 import listenerMiddleware from './listenerMiddleware';
-import sensorsSlice, { calculate, DEFAULT_INTERVAL, pushSensorValue } from './sensorsSlice';
+import sensorsSlice, {
+  calculate,
+  changeInterval,
+  DEFAULT_INTERVAL,
+  pushSensorValue,
+  SENSOR_TIMEOUT_MS,
+} from './sensorsSlice';
 import './sensorThunks';
 
 vi.mock('/@common/remote', () => ({ isRemoteSession: false, version: undefined }));
@@ -94,6 +100,56 @@ it('drops older readings before computing the median', () => {
   store.dispatch(calculate());
   expect(store.getState().sensors.sensors.illuminance.a.average).toBe(55);
 });
+
+it('expires each sensor at the exact deadline even if another channel keeps reporting', () => {
+  const store = createSensorStore();
+  const sensors = () => store.getState().sensors.sensors;
+  store.dispatch(changeInterval(120));
+  store.dispatch(lux(1));
+  store.dispatch(lux(2));
+  vi.advanceTimersByTime(SENSOR_TIMEOUT_MS - 1);
+  store.dispatch(pushSensorValue({ kind: 'temperature', address: 'a', value: 20 }));
+  store.dispatch(lux(3, 'b'));
+  expect(sensors().illuminance.a.current?.[1]).toBe(2);
+  vi.advanceTimersByTime(1);
+  expect(sensors().illuminance.a.current).toBeUndefined();
+  expect(sensors().illuminance.a.average).toBeUndefined();
+  expect(sensors().illuminance.b.average).toBe(3);
+  expect(sensors().temperature.a.average).toBe(20);
+  vi.advanceTimersByTime(SENSOR_TIMEOUT_MS - 1);
+  expect(sensors().illuminance.b.current).toBeUndefined();
+  expect(sensors().temperature.a.current).toBeUndefined();
+});
+
+it.each(['expired reading', 'empty curve'])(
+  'uses the time curve with an %s at the brightness tick',
+  async scenario => {
+    vi.stubGlobal('nibus', { sendConfig: vi.fn() });
+    const store = createSensorStore();
+    store.dispatch(setLocationProp(['latitude', 40]));
+    store.dispatch(setLocationProp(['longitude', -74]));
+    store.dispatch(setSunSpline([['time:12:00', 37]]));
+    store.dispatch(
+      setSpline(
+        scenario === 'empty curve'
+          ? []
+          : [
+              [1, 10],
+              [100, 90],
+            ],
+      ),
+    );
+    store.dispatch(setAutobrightness(true));
+    try {
+      if (scenario === 'empty curve') vi.advanceTimersByTime(1);
+      store.dispatch(lux(100));
+      await vi.advanceTimersByTimeAsync(BRIGHTNESS_INTERVAL);
+      expect(store.getState().config.brightness).toBe(37);
+    } finally {
+      store.dispatch(setAutobrightness(false));
+    }
+  },
+);
 
 it('calculates brightness from the median of the most recently reporting sensor', async () => {
   vi.stubGlobal('nibus', { sendConfig: vi.fn() });

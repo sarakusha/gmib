@@ -52,6 +52,7 @@ import {
 } from './selectors';
 
 import type { AppThunkConfig } from '.';
+import { calculate as calculateSensors } from './sensorsSlice';
 import type { NightBrightnessMode, SunEvent, SunReference, SunSplineItem } from '/@common/config';
 
 export const BRIGHTNESS_INTERVAL = 60 * 1000;
@@ -247,9 +248,10 @@ startAppListening({
 const calculateBrightness = createAsyncThunk<void, void, AppThunkConfig>(
   'config/calculateBrightness',
   (_, { dispatch, getState }) => {
+    if (!selectAutobrightness(getState())) return;
+    // The brightness tick can run before the sensor expiry timer at the same instant.
+    dispatch(calculateSensors());
     const state = getState();
-    const autobrightness = selectAutobrightness(state);
-    if (!autobrightness) return;
     const spline = selectSpline(state);
     const sunSpline = selectSunSpline(state);
     const nightMode = selectNightMode(state);
@@ -264,22 +266,19 @@ const calculateBrightness = createAsyncThunk<void, void, AppThunkConfig>(
     }
     const { latitude, longitude } = selectLocation(state) ?? {};
     const isValidLocation = latitude !== undefined && longitude !== undefined;
-    if (spline?.length && illuminance !== undefined) {
-      const points = sortBy(spline.filter(notEmpty), ([lux]) => lux);
+    const points = sortBy(spline?.filter(notEmpty) ?? [], ([lux]) => lux);
+    if (points.length && illuminance !== undefined) {
       const min = points[0];
       const max = points[points.length - 1];
-      if (min && max) {
-        if (illuminance <= min[0]) brightness = min[1];
-        else if (illuminance >= max[0]) brightness = max[1];
-        else {
-          const curve = new MonotonicCubicSpline(
-            points.map<Point>(([lux, bright]) => [Math.log(1 + lux), bright]),
-          );
-          brightness = Math.round(curve.interpolate(Math.log(1 + illuminance)));
-        }
+      if (illuminance <= min[0]) brightness = min[1];
+      else if (illuminance >= max[0]) brightness = max[1];
+      else {
+        const curve = new MonotonicCubicSpline(
+          points.map<Point>(([lux, bright]) => [Math.log(1 + lux), bright]),
+        );
+        brightness = Math.round(curve.interpolate(Math.log(1 + illuminance)));
       }
-    }
-    if (illuminance === undefined && isValidLocation) {
+    } else if (isValidLocation) {
       brightness = calculateSunBrightness(sunSpline, now, latitude, longitude) ?? brightness;
     }
     dispatch(setBrightness(brightness));

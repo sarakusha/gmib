@@ -14,6 +14,7 @@ export type SensorState = {
 
 export const DEFAULT_INTERVAL = 60;
 export const MIN_INTERVAL = 30;
+export const SENSOR_TIMEOUT_MS = 2 * MIN_INTERVAL * 1000;
 export const ILLUMINATION = 321;
 export const TEMPERATURE = 128;
 
@@ -44,7 +45,8 @@ export type Sensor = {
 };
 
 const calculateSensors = ({ sensors, interval }: Draft<SensorsState>, kind: SensorKind): void => {
-  const startingFrom = Date.now() - interval * 1000;
+  const now = Date.now();
+  const startingFrom = now - interval * 1000;
   Object.values(sensors[kind]).forEach(state => {
     let { history } = state;
     const { current } = state;
@@ -53,13 +55,13 @@ const calculateSensors = ({ sensors, interval }: Draft<SensorsState>, kind: Sens
       ([timestamp]) => timestamp,
     );
     state.history = history;
-    if (current && Date.now() - current[0] > 2 * MIN_INTERVAL * 1000) state.current = undefined;
-
-    if (history.length === 0) {
-      state.average = state.current?.[1];
+    if (!current || now - current[0] >= SENSOR_TIMEOUT_MS) {
+      state.current = undefined;
+      state.average = undefined;
+    } else if (history.length === 0) {
+      state.average = current[1];
     } else {
-      const total = [...history];
-      current && total.push(current);
+      const total = [...history, current];
       // Keep history chronological and rank the full illuminance sample by lux.
       if (kind === 'illuminance') total.sort(([, a], [, b]) => a - b);
       const half = total.length >>> 1;
