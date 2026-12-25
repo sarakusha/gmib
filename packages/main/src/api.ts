@@ -3,6 +3,7 @@ import { cancelFinitePlayback, isFinitePlaybackActive } from './finitePlaybackRe
 import { invalidatePlaybackOutputs } from './playbackOutputState';
 import { app as electronApp } from 'electron';
 import fs from 'fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'path';
 
@@ -303,9 +304,17 @@ api.delete('/media/:md5', async (req, res, next) => {
   }, next);
 });
 
+// Read header and ordered rows inside one transaction. A content revision also
+// detects changes made by legacy writers without migrating existing databases.
+const playlistSnapshot = async (header: Omit<Playlist, 'items'>): Promise<Playlist> => {
+  const snapshot = { ...header, items: await getPlaylistItems(header.id) };
+  const revision = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  return { ...snapshot, revision };
+};
+
 const readPlaylist = async (id: number): Promise<Playlist | undefined> => {
   const playlist = await getPlaylist(id);
-  return playlist && { ...playlist, items: await getPlaylistItems(id) };
+  return playlist && playlistSnapshot(playlist);
 };
 
 api.get('/playlist', async (req, res, next) => {
@@ -313,7 +322,7 @@ api.get('/playlist', async (req, res, next) => {
     const playlists = await withStatementTransaction('DEFERRED', async () => {
       const result: Playlist[] = [];
       for (const playlist of await getPlaylists()) {
-        result.push({ ...playlist, items: await getPlaylistItems(playlist.id) });
+        result.push(await playlistSnapshot(playlist));
       }
       return result;
     });
@@ -395,7 +404,21 @@ const publishPlaylist = async (playlist: Playlist): Promise<void> => {
 api.put('/playlist', async (req, res) => {
   try {
     const result = await writePlaylist(async () => {
-      const { items, ...props } = await uniquePlaylistName(req.body as Playlist);
+      const requested = req.body as Playlist;
+      // The public API also supports unconditional full replacements, including
+      // adding, removing or clearing items. Old management clients omit revision.
+      if (requested.revision !== undefined) {
+        const current = await readPlaylist(requested.id);
+        if (!current) return undefined;
+        if (current.revision !== requested.revision) {
+          log.warn(`PUT playlist ${requested.id}: conflicting revision`, {
+            requested: requested.revision,
+            current: current.revision,
+          });
+          return 'conflict';
+        }
+      }
+      const { items, ...props } = await uniquePlaylistName(requested);
       const { changes } = await updatePlaylist(props);
       if (!changes) return undefined;
       await deleteAllPlaylistItems(props.id);
@@ -406,6 +429,10 @@ api.put('/playlist', async (req, res) => {
     });
     if (!result) {
       res.sendStatus(404);
+      return;
+    }
+    if (result === 'conflict') {
+      res.status(409).json({ message: 'Плейлист уже изменён. Повторите правку.' });
       return;
     }
     res.json(result);
@@ -431,7 +458,7 @@ api.patch('/playlist/:id', async (req, res) => {
       } else if ('remove' in req.body) {
         await deletePlaylistItemById(id, (req.body as { remove: string }).remove);
       }
-      return { ...playlist, items: await getPlaylistItems(id) };
+      return playlistSnapshot(playlist);
     });
     if (!result) {
       res.sendStatus(404);

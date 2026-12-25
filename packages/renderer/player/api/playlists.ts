@@ -1,5 +1,7 @@
 import { createEntityAdapter, type EntityState } from '@reduxjs/toolkit';
-import { createApi } from '@reduxjs/toolkit/query/react';
+import { createApi, type FetchArgs, type FetchBaseQueryError } from '@reduxjs/toolkit/query/react';
+import debugFactory from 'debug';
+import { enqueueSnackbar } from 'notistack';
 import type { SetStateAction } from 'react';
 
 import type { CreatePlaylist, InsertMedia, Playlist, RemoveMedia } from '/@common/playlist';
@@ -36,6 +38,44 @@ function keepLocalEdit(cache: PlaylistCache, incoming: Playlist): Playlist {
   const local = cache.entities[incoming.id];
   if (!edit || !local) return incoming;
   return edit === 'rename' ? { ...incoming, name: local.name } : local;
+}
+
+const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:playlist`);
+
+function reportWriteError(message: string, error: unknown) {
+  debug('%s %O', message, error);
+  enqueueSnackbar(message, { variant: 'error', preventDuplicate: true });
+}
+
+// A playlist may have an unsent draft and several asynchronous writes. Serialize
+// each editor's operations per playlist, including hosts without revision tokens.
+const writes = new Map<number, Promise<unknown>>();
+function queuePlaylistWrite<T>(id: number, write: () => Promise<T>): Promise<T> {
+  const previous = writes.get(id);
+  const current = previous ? previous.then(write, write) : write();
+  writes.set(id, current);
+  const release = () => {
+    if (writes.get(id) === current) writes.delete(id);
+  };
+  void current.then(release, release);
+  return current;
+}
+
+// A PATCH can finish while a newer local reorder or rename is still being
+// edited. Preserve its order, but use the server's membership and revision.
+function afterItemChange(cache: PlaylistCache, saved: Playlist): Playlist {
+  const local = cache.entities[saved.id];
+  const edit = cache.editing[saved.id];
+  if (!local || !edit || edit === 'rename') return keepLocalEdit(cache, saved);
+  const byId = new Map(saved.items.map(item => [item.id, item]));
+  const items: Playlist['items'] = [];
+  for (const { id } of local.items) {
+    const item = byId.get(id);
+    if (item) items.push(item);
+    byId.delete(id);
+  }
+  if (local.items.length) items.push(...byId.values());
+  return { ...saved, name: local.name, flags: local.flags, items };
 }
 
 const playlistApi = createApi({
@@ -92,7 +132,11 @@ const playlistApi = createApi({
       }),
       async onQueryStarted(create, { dispatch, queryFulfilled }) {
         replaceOlderRead(dispatch);
-        const { data } = await queryFulfilled;
+        const result = await queryFulfilled.catch(({ error }) => {
+          reportWriteError('Не удалось создать плейлист', error);
+        });
+        if (!result) return;
+        const { data } = result;
         dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
             adapter.addOne(draft, data);
@@ -106,63 +150,59 @@ const playlistApi = createApi({
         method: 'PUT',
         body: playlist,
       }),
-      async onQueryStarted({ id }, { dispatch, getState, queryFulfilled, requestId }) {
+      async onQueryStarted({ id, name }, { dispatch, getState, queryFulfilled, requestId }) {
         replaceOlderRead(dispatch);
         dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
             draft.editing[id] = { requestId };
           }),
         );
-        const result = await queryFulfilled.catch(() => undefined);
-        // A newer draft, drag or request owns the entry even if its debounce has expired.
-        const cache = selectPlaylistData(getState() as RootState).data;
-        const edit = cache?.editing[id];
-        if (typeof edit !== 'object' || edit.requestId !== requestId) return;
+        let conflict = false;
+        const result = await queryFulfilled.catch(reason => {
+          const { error } = reason;
+          conflict = !reason.isUnhandledError && reason.error.status === 409;
+          reportWriteError(
+            conflict ? 'Плейлист уже изменён. Повторите правку.' : 'Не удалось сохранить плейлист',
+            error,
+          );
+        });
         const saved = result?.data;
         dispatch(
           playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+            const edit = draft.editing[id];
+            const local = draft.entities[id];
+            if (!local || !edit) return;
+            if (!conflict && (typeof edit !== 'object' || edit.requestId !== requestId)) {
+              // This draft follows our own write. Only carry forward its new token
+              // and a server-assigned name if the user did not rename it again.
+              if (saved?.id === id) {
+                if (saved.revision !== undefined) local.revision = saved.revision;
+                if (local.name === name) local.name = saved.name;
+              }
+              return;
+            }
             delete draft.editing[id];
-            if (saved?.id === id && draft.entities[id]) adapter.setOne(draft, saved);
+            if (saved?.id === id) adapter.setOne(draft, saved);
           }),
         );
-        if (saved?.id !== id && cache?.entities[id])
+        const cache = selectPlaylistData(getState() as RootState).data;
+        if (saved?.id !== id && cache?.entities[id] && !cache.editing[id])
           dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
       },
     }),
     insertMedia: build.mutation<Playlist, InsertMedia>({
-      query: ({ id, insert }) => ({
-        url: `playlist/${id}`,
-        method: 'PATCH',
-        body: { insert },
-      }),
-      onQueryStarted({ id }, { dispatch, queryFulfilled }): Promise<void> {
-        return applyItemChange(dispatch, id, queryFulfilled);
-      },
+      queryFn: ({ id, insert }, api, _extra, query) => changeItems(id, { insert }, api, query),
     }),
     removeMedia: build.mutation<Playlist, RemoveMedia>({
-      query: ({ id, itemId }) => ({
-        url: `playlist/${id}`,
-        method: 'PATCH',
-        body: { remove: itemId },
-      }),
-      onQueryStarted({ id, itemId }, { dispatch, queryFulfilled }): Promise<void> {
-        const patchResult = dispatch(
-          playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-            const playlist = selectPlaylistById(draft, id);
-            if (playlist) {
-              const items = playlist.items.filter(item => item.id !== itemId);
-              adapter.updateOne(draft, { id, changes: { items } });
-            }
-          }),
-        );
-        return applyItemChange(dispatch, id, queryFulfilled, patchResult.undo);
-      },
+      queryFn: ({ id, itemId }, api, _extra, query) =>
+        changeItems(id, { remove: itemId }, api, query),
     }),
     deletePlaylist: build.mutation<void, number>({
-      query: id => ({
-        url: `playlist/${id}`,
-        method: 'DELETE',
-      }),
+      queryFn: (id, _api, _extra, query) =>
+        queuePlaylistWrite(id, async () => {
+          const response = await query({ url: `playlist/${id}`, method: 'DELETE' });
+          return response.error ? { error: response.error } : { data: undefined };
+        }),
       invalidatesTags: (_result, _error, id) => [
         { type: 'playlist' as const, id: 'LIST' },
         { type: 'playlist' as const, id },
@@ -186,7 +226,8 @@ const playlistApi = createApi({
             adapter.removeOne(draft, id);
           }),
         );
-        queryFulfilled.catch(() => {
+        queryFulfilled.catch(({ error }) => {
+          reportWriteError('Не удалось удалить плейлист', error);
           patchResult.undo();
           playerResult.undo();
         });
@@ -204,32 +245,63 @@ function replaceOlderRead(dispatch: AppDispatch) {
   dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
 }
 
-// PATCH also returns the complete playlist. An earlier PUT must not restore its old items.
-async function applyItemChange(
-  dispatch: AppDispatch,
+// Save any earlier draft before a PATCH, including an explicit clear followed
+// immediately by an insertion. The old debounce will find no remaining draft.
+function flushDraft(id: number, dispatch: AppDispatch, getState: () => unknown) {
+  const data = selectPlaylistData(getState() as RootState).data;
+  const edit = data?.editing[id];
+  const playlist = data?.entities[id];
+  if (!playlist || (edit !== 'rename' && edit !== 'content')) return undefined;
+  return dispatch(playlistApi.endpoints.updatePlaylist.initiate(playlist));
+}
+
+function changeItems(
   id: number,
-  queryFulfilled: Promise<{ data: Playlist }>,
-  undo?: () => void,
-): Promise<void> {
+  body: { insert: string[] } | { remove: string },
+  api: Parameters<typeof baseQuery>[1],
+  query: (arg: FetchArgs) => ReturnType<typeof baseQuery>,
+): Promise<{ data: Playlist } | { error: FetchBaseQueryError }> {
+  const dispatch = api.dispatch as AppDispatch;
   replaceOlderRead(dispatch);
-  const { patches } = dispatch(
-    playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-      if (typeof draft.editing[id] === 'object') delete draft.editing[id];
-    }),
-  );
-  const result = await queryFulfilled.catch(() => undefined);
-  if (!result) {
-    undo?.();
-    // The superseded PUT may have succeeded. Check its result after both writes settle.
-    if (patches.length)
+  return queuePlaylistWrite(id, async () => {
+    const save = flushDraft(id, dispatch, api.getState);
+    if (save) await save;
+    const before = selectPlaylistData(api.getState() as RootState).data?.entities[id];
+    if ('remove' in body) {
+      dispatch(
+        playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+          const playlist = draft.entities[id];
+          if (playlist) playlist.items = playlist.items.filter(item => item.id !== body.remove);
+        }),
+      );
+    }
+    const result = await query({ url: `playlist/${id}`, method: 'PATCH', body });
+    if (result.error) {
+      reportWriteError('Не удалось изменить плейлист', result.error);
+      // A refetch can also fail offline. Restore just the missing row, not
+      // the entire previous snapshot, so newer edits survive the failed PATCH.
+      if ('remove' in body && before) {
+        const index = before.items.findIndex(item => item.id === body.remove);
+        dispatch(
+          playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+            const local = draft.entities[id];
+            if (!local || index < 0 || local.items.some(item => item.id === body.remove)) return;
+            if (draft.editing[id] === 'content' && !local.items.length) return;
+            local.items.splice(index, 0, before.items[index]);
+          }),
+        );
+      }
       dispatch(playlistApi.util.invalidateTags([{ type: 'playlist', id: 'LIST' }]));
-    return;
-  }
-  dispatch(
-    playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
-      adapter.setOne(draft, keepLocalEdit(draft, result.data));
-    }),
-  );
+      return { error: result.error };
+    }
+    const saved = result.data as Playlist;
+    dispatch(
+      playlistApi.util.updateQueryData('getPlaylists', undefined, draft => {
+        if (draft.entities[id]) adapter.setOne(draft, afterItemChange(draft, saved));
+      }),
+    );
+    return { data: saved };
+  });
 }
 
 export const {
@@ -263,14 +335,10 @@ const selectPlaylistData = playlistApi.endpoints.getPlaylists.select();
 
 const debouncedUpdatePlaylist = createDebouncedAsyncThunk<void, Playlist, AppThunkConfig>(
   'playlistApi/pendingUpdate',
-  (playlist, { dispatch, getState }) => {
-    // A remote deletion can arrive while a change is waiting to be sent.
-    const data = selectPlaylistData(getState()).data;
-    const edit = data?.editing[playlist.id];
-    if (data && (!data.entities[playlist.id] || (edit !== 'rename' && edit !== 'content'))) return;
-    void dispatch(
-      playlistApi.endpoints.updatePlaylist.initiate(data?.entities[playlist.id] ?? playlist),
-    );
+  async ({ id }, { dispatch, getState }) => {
+    await queuePlaylistWrite(id, async () => {
+      await flushDraft(id, dispatch, getState);
+    });
   },
   200,
   { maxWait: 1000, selectId: ({ id }) => id },

@@ -10,6 +10,8 @@ import playlistApi, { moveItem, updatePlaylist } from './playlists';
 import { connectPlayerEvents } from './updatePlayer';
 
 const transport = vi.hoisted(() => vi.fn());
+const snackbar = vi.hoisted(() => vi.fn());
+vi.mock('notistack', () => ({ enqueueSnackbar: snackbar }));
 const connection = vi.hoisted(() => ({ remote: false, version: undefined as string | undefined }));
 vi.mock('../../common/authBaseQuery', () => ({ default: transport }));
 vi.mock('/@common/remote', async importOriginal => ({
@@ -61,6 +63,7 @@ const open = async (rows = [list(1)]) => {
 beforeEach(() => {
   vi.useFakeTimers();
   transport.mockReset();
+  snackbar.mockReset();
   store = makeStore();
   dispatch = store.dispatch as AppDispatch;
   connection.remote = false;
@@ -275,7 +278,7 @@ it('shows the unique name from PUT on an older host without an echo or another G
 });
 
 it.each(['success', 'failure'])(
-  'ignores a late %s after the newer PUT completed',
+  'waits for the first PUT to return %s before sending the newer edit',
   async outcome => {
     await open();
     const first = Promise.withResolvers<unknown>();
@@ -288,6 +291,7 @@ it.each(['success', 'failure'])(
     await tick(200);
     dispatch(updatePlaylist(1, list(1, 'second')));
     await tick(200);
+    expect(transport).toHaveBeenCalledTimes(1);
     first.resolve(
       outcome === 'success' ? { data: list(1, 'first-1') } : { error: { status: 500 } },
     );
@@ -324,15 +328,19 @@ it('preserves a drag that began after a PUT was sent', async () => {
   expect(read()?.entities[1].items.map(item => item.id)).toEqual(['b', 'a']);
 });
 
-it('keeps a later item removal when the earlier PUT finishes last', async () => {
+it('sends an item removal only after the earlier PUT has finished', async () => {
   await open();
   const put = Promise.withResolvers<unknown>();
   const changed = { ...list(1, 'first-1'), items: list(1).items.slice(1) };
   transport.mockReturnValueOnce(put.promise).mockResolvedValueOnce({ data: changed });
   dispatch(updatePlaylist(1, list(1, 'first')));
   await tick(200);
-  await store.dispatch(playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' })).unwrap();
+  const removing = store.dispatch(
+    playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' }),
+  );
+  expect(transport).toHaveBeenCalledTimes(1);
   put.resolve({ data: list(1, 'first-1') });
+  await removing.unwrap();
   await tick();
   expect(read()?.entities[1]).toEqual(changed);
 });
@@ -347,8 +355,11 @@ it('reads the saved playlist once if an overlapping item change fails', async ()
     .mockResolvedValueOnce({ data: [saved] });
   dispatch(updatePlaylist(1, list(1, 'Morning')));
   await tick(200);
-  await store.dispatch(playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' }));
+  const removing = store.dispatch(
+    playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' }),
+  );
   put.resolve({ data: saved });
+  await removing;
   await tick();
   expect(read()?.entities[1]).toEqual(saved);
   expect(transport.mock.calls.map(([arg]) => arg.method ?? arg)).toEqual([
@@ -391,4 +402,125 @@ it('refreshes the saved list once for an event during an item removal', async ()
   await tick();
   expect(read()?.ids).toEqual([1, 2]);
   expect(transport).toHaveBeenCalledTimes(2);
+});
+
+it.each([undefined, 'r1'])(
+  'flushes a reordered draft before removing a row on revision %s',
+  async revision => {
+    const initial = { ...list(1), ...(revision && { revision }) };
+    await open([initial]);
+    const reordered = { ...initial, items: initial.items.toReversed() };
+    const removed = { ...initial, items: initial.items.slice(1) };
+    dispatch(moveItem(1, 0, 1));
+    dispatch(updatePlaylist(1, previous => previous));
+    transport.mockResolvedValueOnce({ data: reordered }).mockResolvedValueOnce({ data: removed });
+    await store
+      .dispatch(playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' }))
+      .unwrap();
+    await tick(1000);
+    expect(transport.mock.calls.map(([arg]) => arg)).toEqual([
+      { url: 'playlist', method: 'PUT', body: reordered },
+      { url: 'playlist/1', method: 'PATCH', body: { remove: 'a' } },
+    ]);
+    if (!revision) expect(transport.mock.calls[0][0].body).not.toHaveProperty('revision');
+    expect(read()?.entities[1]).toEqual(removed);
+  },
+);
+
+it('sends an explicit clear before an immediate insertion', async () => {
+  const initial = { ...list(1), revision: 'r1' };
+  const empty = { ...initial, items: [] };
+  const inserted = { ...initial, items: [{ id: 'c', md5: 'three' }], revision: 'r3' };
+  await open([initial]);
+  dispatch(updatePlaylist(1, empty));
+  transport
+    .mockResolvedValueOnce({ data: { ...empty, revision: 'r2' } })
+    .mockResolvedValueOnce({ data: inserted });
+  await store
+    .dispatch(playlistApi.endpoints.insertMedia.initiate({ id: 1, insert: ['three'] }))
+    .unwrap();
+  await tick(1000);
+  expect(transport.mock.calls.map(([arg]) => arg.body)).toEqual([empty, { insert: ['three'] }]);
+  expect(read()?.entities[1]).toEqual(inserted);
+});
+
+it('preserves new rows and the new revision when a reorder starts during an insertion', async () => {
+  const initial = { ...list(1), revision: 'r1' };
+  const extra = { id: 'c', md5: 'three' };
+  const inserted = { ...initial, items: [...initial.items, extra], revision: 'r2' };
+  const reordered = { ...inserted, items: [...initial.items.toReversed(), extra] };
+  await open([initial]);
+  const patch = Promise.withResolvers<unknown>();
+  transport
+    .mockReturnValueOnce(patch.promise)
+    .mockResolvedValueOnce({ data: { ...reordered, revision: 'r3' } });
+  void store.dispatch(playlistApi.endpoints.insertMedia.initiate({ id: 1, insert: ['three'] }));
+  dispatch(moveItem(1, 0, 1));
+  dispatch(updatePlaylist(1, previous => previous));
+  await tick(200);
+  expect(transport).toHaveBeenCalledTimes(1);
+  patch.resolve({ data: inserted });
+  await tick();
+  expect(transport.mock.calls[1][0].body).toEqual(reordered);
+  expect(read()?.entities[1].revision).toBe('r3');
+});
+
+it('continues a newer draft on the revision returned by the first write', async () => {
+  const initial = { ...list(1), revision: 'r1' };
+  await open([initial]);
+  const first = Promise.withResolvers<unknown>();
+  const second = { ...initial, revision: 'r2', name: 'second' };
+  transport
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ data: { ...second, revision: 'r3' } });
+  dispatch(updatePlaylist(1, previous => ({ ...previous, name: 'first' })));
+  await tick(200);
+  dispatch(updatePlaylist(1, previous => ({ ...previous, name: 'second' })));
+  await tick(200);
+  expect(transport).toHaveBeenCalledTimes(1);
+  first.resolve({ data: { ...initial, name: 'first', revision: 'r2' } });
+  await tick();
+  expect(transport.mock.calls[1][0].body).toEqual(second);
+  expect(read()?.entities[1].revision).toBe('r3');
+});
+
+it('reloads a conflicted draft once and never retries a stale clear', async () => {
+  const initial = { ...list(1), revision: 'r1' };
+  const changed = { ...initial, name: 'other', revision: 'r2' };
+  await open([initial]);
+  transport
+    .mockResolvedValueOnce({ error: { status: 409, data: 'internal\nmessage' } })
+    .mockResolvedValueOnce({ data: [changed] });
+  dispatch(updatePlaylist(1, previous => ({ ...previous, items: [] })));
+  await tick(1000);
+  expect(transport.mock.calls.map(([arg]) => arg.method ?? arg)).toEqual(['PUT', 'playlist']);
+  expect(read()?.entities[1]).toEqual(changed);
+  expect(snackbar).toHaveBeenCalledExactlyOnceWith(
+    'Плейлист уже изменён. Повторите правку.',
+    expect.objectContaining({ variant: 'error' }),
+  );
+});
+
+it('shows a short copy error without adding a partial playlist', async () => {
+  await open();
+  transport.mockResolvedValueOnce({ error: { status: 500, data: 'sqlite\ninternal' } });
+  await store.dispatch(playlistApi.endpoints.createPlaylist.initiate({ name: 'copy', flags: 0 }));
+  expect(snackbar).toHaveBeenCalledExactlyOnceWith(
+    'Не удалось создать плейлист',
+    expect.objectContaining({ variant: 'error' }),
+  );
+  expect(read()?.ids).toEqual([1]);
+});
+
+it('restores a removed row if both the patch and refresh fail offline', async () => {
+  await open();
+  transport.mockResolvedValue({ error: { status: 'FETCH_ERROR', error: 'offline' } });
+  await store.dispatch(playlistApi.endpoints.removeMedia.initiate({ id: 1, itemId: 'a' }));
+  await tick();
+  expect(read()?.entities[1]).toEqual(list(1));
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(snackbar).toHaveBeenCalledExactlyOnceWith(
+    'Не удалось изменить плейлист',
+    expect.objectContaining({ variant: 'error' }),
+  );
 });

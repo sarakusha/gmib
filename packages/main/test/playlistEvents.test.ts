@@ -290,3 +290,51 @@ it('keeps sender filtering for ordinary player events', () => {
   expect(remote).toEqual(otherPlayer);
   expect(closed).toEqual([]);
 });
+
+it('rejects a stale replacement and clear after a PATCH without broadcasting them', async () => {
+  await addMedia('order');
+  const initial = await (
+    await write('POST', undefined, {
+      name: 'order',
+      flags: 0,
+      items: [{ md5: 'order' }, { md5: 'order' }],
+    })
+  ).json();
+  expect(initial.revision).toBeTruthy();
+  expect(await (await fetch(url)).json()).toContainEqual(initial);
+  const updated = await (await write('PATCH', initial.id, { remove: initial.items[0].id })).json();
+  expect(updated.revision).not.toBe(initial.revision);
+  for (const items of [initial.items.reverse(), []]) {
+    const conflict = await write('PUT', undefined, { ...initial, items });
+    expect(conflict.status).toBe(409);
+  }
+  expectDelivered('playlist', 'playlist');
+  expect(await (await fetch(`${url}/${initial.id}`)).json()).toEqual(updated);
+
+  const clear = await write('PUT', undefined, { ...updated, items: [] });
+  expect(clear.status).toBe(200);
+  expect(await clear.json()).toMatchObject({ items: [] });
+});
+
+it('allows only one parallel editor to save from the same revision', async () => {
+  const snapshot = await (await write('POST', undefined, { name: 'race', flags: 0 })).json();
+  const results = await Promise.all(
+    ['left', 'right'].map(name => write('PUT', undefined, { ...snapshot, name })),
+  );
+  expect(results.map(response => response.status).sort()).toEqual([200, 409]);
+  expectDelivered('playlist', 'playlist');
+  const saved = await results.find(response => response.ok)!.json();
+  expect(saved.revision).not.toBe(snapshot.revision);
+  expect(await (await fetch(`${url}/${snapshot.id}`)).json()).toEqual(saved);
+});
+
+it('still supports full replacements for management clients with and without a revision', async () => {
+  await addMedia('replacement');
+  const { lastID: id } = await insertPlaylist({ name: 'replacement', flags: 0 });
+  const body = { id, name: 'replacement', flags: 0, items: [{ id: 'legacy', md5: 'replacement' }] };
+  const saved = await (await write('PUT', undefined, body)).json();
+  expect(saved).toMatchObject(body);
+  const items = [{ id: 'new-id', md5: 'replacement', duration: 1 }];
+  const replacement = await write('PUT', undefined, { ...saved, items });
+  expect(await replacement.json()).toMatchObject({ items });
+});

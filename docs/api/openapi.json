@@ -450,7 +450,7 @@
       "put": {
         "tags": ["Playlists"],
         "operationId": "replacePlaylist",
-        "description": "Replacement update: send the full playlist and its complete items array.",
+        "description": "Send the full playlist and complete items array. Echo revision when present to reject stale replacements, including clears. Omitting revision preserves unconditional replacement.",
         "requestBody": {
           "required": true,
           "content": {
@@ -459,6 +459,9 @@
         },
         "responses": {
           "200": { "$ref": "#/components/responses/Playlist" },
+          "409": {
+            "description": "Playlist revision changed. Read the playlist again before editing."
+          },
           "404": { "$ref": "#/components/responses/NotFound" },
           "403": { "$ref": "#/components/responses/LicenseRequired" }
         }
@@ -1707,6 +1710,7 @@
           "id": { "type": "integer" },
           "name": { "type": "string" },
           "flags": { "type": "integer" },
+          "revision": { "type": "string", "description": "Opaque playlist snapshot token." },
           "creationTime": { "type": "string" },
           "lastUsed": { "type": "string" },
           "items": { "type": "array", "items": { "$ref": "#/components/schemas/PlaylistItem" } }

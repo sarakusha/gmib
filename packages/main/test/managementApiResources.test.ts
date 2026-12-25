@@ -148,7 +148,7 @@ describe('management API resource helper', () => {
   it('keeps explicit numeric ids in player, playlist, and mapping PUT payloads', async () => {
     const player = { id: 4, name: 'Backup', hidden: false, autoPlay: false };
     const mapping = { id: 9, name: 'Output', player: 4, left: 0, top: 0, kiosk: false };
-    const playlist = { id: 3, name: 'Morning', flags: 0, items: [] };
+    const playlist = { id: 3, name: 'Morning', flags: 0, items: [], revision: 'r1' };
     const writes = [];
     const client = {
       request: vi.fn(async (path, options = {}) => {
@@ -175,7 +175,7 @@ describe('management API resource helper', () => {
       }),
       expect.objectContaining({
         path: '/api/playlist',
-        body: expect.objectContaining({ id: 3, flags: 1 }),
+        body: expect.objectContaining({ id: 3, flags: 1, revision: 'r1' }),
       }),
       expect.objectContaining({
         path: '/api/mapping',

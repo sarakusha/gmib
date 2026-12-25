@@ -15,6 +15,8 @@ export type Playlist = {
   id: number;
   name: string;
   flags: number;
+  /** Opaque snapshot token. Only echo it when returned by the host. */
+  revision?: string;
   creationTime?: ISODate;
   lastUsed?: ISODate;
   items: PlaylistItem[];

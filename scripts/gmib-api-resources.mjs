@@ -756,6 +756,7 @@ const buildPayload = (type, current, desired, creating) => {
       name: current.name,
       flags: current.flags,
       lastUsed: current.lastUsed,
+      ...(current.revision !== undefined && { revision: current.revision }),
       items: current.items,
     };
     for (const field of ['name', 'flags']) {
