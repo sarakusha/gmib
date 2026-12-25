@@ -1,12 +1,13 @@
 import { Box, Paper, Table, TableBody, TableRow } from '@mui/material';
 import groupBy from 'lodash/groupBy';
+import { enqueueSnackbar } from 'notistack';
 import React, { useEffect, useMemo, useState } from 'react';
 
 import { useToolbar } from '../providers/ToolbarProvider';
 import { useDevice, useDispatch, useSelector } from '../store';
 import { reloadDevice } from '../store/deviceThunks';
 
-import { noop } from '/@common/helpers';
+import { noop, type ValueType } from '/@common/helpers';
 
 import { selectCurrentTab, selectMibByKey } from '../store/selectors';
 
@@ -23,10 +24,17 @@ const PropertyGridTab: React.FC<MinihostTabProps> = ({ id, selected = false }) =
   const tab = useSelector(selectCurrentTab);
   const active: boolean = selected && tab === 'devices';
   const dispatch = useDispatch();
-  const setValue = useMemo(
-    () => window.nibus.setDeviceValue(id) as (name: string, value: unknown) => void,
-    [id],
-  );
+  const setValue = useMemo(() => {
+    const write = window.nibus.setDeviceValue(id);
+    return (name: string, value: unknown) => {
+      void write(name, value as ValueType).catch(() =>
+        enqueueSnackbar('Не удалось записать свойство', {
+          variant: 'error',
+          preventDuplicate: true,
+        }),
+      );
+    };
+  }, [id]);
   const [, setToolbar] = useToolbar();
 
   useEffect(() => {

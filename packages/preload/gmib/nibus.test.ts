@@ -53,10 +53,13 @@ let sendConfig: typeof Nibus.sendConfig;
 let telemetry: typeof Nibus.telemetry;
 let reloadDevice: typeof Nibus.reloadDevice;
 let flash: typeof Nibus.flash;
+let setDeviceValue: typeof Nibus.setDeviceValue;
+let writeToStorage: typeof Nibus.writeToStorage;
 beforeAll(async () => {
   vi.stubGlobal('window', { addEventListener: vi.fn() });
   vi.stubGlobal('document', { readyState: 'loading' });
-  ({ sendConfig, telemetry, reloadDevice, flash } = await import('./nibus'));
+  ({ sendConfig, telemetry, reloadDevice, flash, setDeviceValue, writeToStorage } =
+    await import('./nibus'));
 });
 afterAll(() => vi.unstubAllGlobals());
 
@@ -131,6 +134,145 @@ describe('Minihost firmware', () => {
       }
     },
   );
+});
+
+describe('NiBUS property writes', () => {
+  function prepare(mib = 'minihost3') {
+    vi.useFakeTimers();
+    const device = new Devices().create('1.2.3', mib);
+    const sendDatagram = vi.fn().mockResolvedValue({ status: 0 });
+    Object.assign(device, { connection: { sendDatagram } });
+    findDeviceById.mockReturnValue(device);
+    const { id } = device;
+    const write = vi.spyOn(device, 'write');
+    const read = vi.spyOn(device, 'read').mockResolvedValue({});
+    return { device, id, write, read, sendDatagram, set: setDeviceValue(id) };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(ipcDispatch).mockReset();
+    warn.mockClear();
+    vi.restoreAllMocks();
+  });
+
+  it('coalesces edits across callers and waits for the actual reply without draining unrelated selectors', async () => {
+    const { device, id, write, sendDatagram, set } = prepare();
+    const gate = Promise.withResolvers<{ status: number }>();
+    sendDatagram.mockReturnValueOnce(gate.promise);
+    device.moduleSelect = 0x0203;
+    const done = vi.fn();
+    const writes = Promise.all([
+      set('brightness', 50),
+      setDeviceValue(id)('brightness', 60),
+      set('hres', 64),
+    ]).then(done);
+    await vi.advanceTimersByTimeAsync(399);
+    expect(write).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).toHaveBeenCalledExactlyOnceWith(device.getId('brightness'), device.getId('hres'));
+    expect(device.brightness).toBe(60);
+    expect(done).not.toHaveBeenCalled();
+    gate.resolve({ status: 0 });
+    await writes;
+    expect(device.isDirty('moduleSelect')).toBe(true);
+    expect(sendDatagram).toHaveBeenCalledTimes(2);
+    await set('brightness', 60);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for readback, rejects only the failed register and keeps the next edit', async () => {
+    const { device, write, read, sendDatagram, set } = prepare();
+    const gate = Promise.withResolvers<void>();
+    sendDatagram.mockResolvedValueOnce({ status: -5 });
+    read.mockImplementationOnce(async () => {
+      await gate.promise;
+      device.setRawValue('brightness', 20, false);
+      return {};
+    });
+    const first = Promise.allSettled([set('brightness', 50), set('hres', 64)]);
+    const done = vi.fn();
+    void first.then(done);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(read).toHaveBeenCalledExactlyOnceWith(device.getId('brightness'));
+    const next = set('brightness', 75);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(done).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    expect(await first).toMatchObject([
+      { status: 'rejected', reason: new Error('Не удалось записать свойство') },
+      { status: 'fulfilled' },
+    ]);
+    await next;
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(device.brightness).toBe(75);
+    const publications = vi
+      .mocked(ipcDispatch)
+      .mock.calls.map(([action]) => action)
+      .filter(updateProps.match);
+    expect(publications.map(({ payload }) => Object.keys(payload[1]))).toEqual([
+      ['hres'],
+      ['brightness'],
+    ]);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('handles transport and readback exceptions and retries the same value', async () => {
+    const { write, read, set } = prepare();
+    write.mockRejectedValueOnce(new Error('offline'));
+    read.mockRejectedValueOnce(new Error('timeout'));
+    const failed = expect(set('brightness', 40)).rejects.toThrow('Не удалось записать свойство');
+    await vi.advanceTimersByTimeAsync(400);
+    await failed;
+    const retry = set('brightness', 40);
+    await vi.advanceTimersByTimeAsync(400);
+    await retry;
+    expect(write).toHaveBeenCalledTimes(2);
+    await expect(set('unrecognized', 12)).rejects.toThrow();
+  });
+
+  it.each(['device', 'connection', 'closed'])(
+    'does not send a delayed command after loss of the %s',
+    async loss => {
+      const { device, write, set } = prepare();
+      const failed = expect(set('brightness', 40)).rejects.toThrow('Не удалось записать свойство');
+      if (loss === 'device') findDeviceById.mockReturnValue(undefined);
+      if (loss === 'connection') Object.assign(device, { connection: { sendDatagram: vi.fn() } });
+      if (loss === 'closed') Object.assign(device.connection!, { isClosed: true });
+      await vi.advanceTimersByTimeAsync(400);
+      await failed;
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
+  it('flushes before saving to Minihost 4 storage and checks the save acknowledgement', async () => {
+    const { id, device, set, sendDatagram } = prepare('minihost4');
+    const gate = Promise.withResolvers<{ status: number }>();
+    sendDatagram.mockReturnValueOnce(gate.promise);
+    const execute = vi.spyOn(device, 'execute');
+    const edit = set('brightness', 60);
+    const save = writeToStorage(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendDatagram).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+    gate.resolve({ status: 0 });
+    await edit;
+    expect(await save).toBe(true);
+    expect(execute).toHaveBeenCalledExactlyOnceWith('save_mibs');
+    sendDatagram.mockResolvedValueOnce({ status: -5 }).mockResolvedValueOnce(undefined);
+    expect(await writeToStorage(id)).toBe(false);
+    expect(await writeToStorage(id)).toBe(false);
+  });
+
+  it('skips saving when an outstanding edit fails', async () => {
+    const { id, device, set, sendDatagram } = prepare('minihost4');
+    const execute = vi.spyOn(device, 'execute');
+    sendDatagram.mockRejectedValueOnce(new Error('offline'));
+    const results = await Promise.allSettled([set('brightness', 60), writeToStorage(id)]);
+    expect(results.map(r => r.status)).toEqual(['rejected', 'rejected']);
+    expect(execute).not.toHaveBeenCalled();
+  });
 });
 
 describe('NiBUS property refresh', () => {

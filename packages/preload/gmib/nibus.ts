@@ -70,6 +70,7 @@ import { getSecret, initialized } from '../common/identify';
 import log from '../common/initlog';
 
 import { inspectCharonFirmware as inspectFirmware, updateCharon } from './charonFirmware';
+import { createDeviceWriter } from './deviceWriter';
 import { getMibKey, initializeExternalMibs } from './externalMibs';
 import Finder from './Finder';
 import Minihost2Loader from './Minihost2Loader';
@@ -158,38 +159,38 @@ export const ping = async (address: string): Promise<[-1, undefined] | [number, 
   return [timeout, { ...props, owner: connection.owner?.id }];
 };
 
-export const setDeviceValue = (
-  deviceId: DeviceId,
-): ((name: string, value: ValueType) => Promise<void>) => {
-  const device = findDeviceById(deviceId);
-  if (!device) {
-    debug(`Unknown device ${deviceId}`);
-    return () => Promise.reject(new Error('Unknown device val'));
-  }
-  const drainDevice = debounce(async (): Promise<void> => {
-    const ids = await device.drain();
-    // console.log(`drain: ${ids.join(', ')}`);
-    if (ids.length === 0) return;
-    const failed = ids.filter(ident => ident < 0).map(ident => -ident);
-    failed.length > 0 && (await device.read(...failed));
-    ipcDispatch(updateProps([deviceId, getProps(device, ids.map(Math.abs))]));
-  }, 400);
-  const getProp = getDeviceProp(device);
-  const proto = Reflect.getPrototypeOf(device);
-  const propNames = (
-    (proto && (Reflect.getMetadata('mibProperties', proto) as string[])) ??
-    []
-  ).filter(name => proto && Reflect.getMetadata('isWritable', proto, name));
+const deviceWriters = new WeakMap<IDevice, ReturnType<typeof createDeviceWriter>>();
 
-  return async (name, value) => {
-    // console.log(`set ${name}=${value}`);
-    if (!propNames.includes(name)) {
-      debug(`Unknown property ${name}`);
-      return;
-    }
-    device[name] = value;
-    ipcDispatch(updateProperty([deviceId, ...getProp(name)]));
-    await drainDevice();
+const getDeviceWriter = (device: IDevice, deviceId: DeviceId) => {
+  const existing = deviceWriters.get(device);
+  if (existing && existing.connection === device.connection) return existing;
+  const getProp = getDeviceProp(device);
+  const writer = createDeviceWriter(
+    device,
+    () => findDeviceById(deviceId) === device,
+    name => ipcDispatch(updateProperty([deviceId, ...getProp(name)])),
+    (ids, failed) => {
+      if (!ids.length) return;
+      const props = getProps(device, ids);
+      for (const id of ids) {
+        const prop = props[device.getName(id)];
+        if (failed.includes(id) && prop.status !== 'succeeded') {
+          prop.status = 'failed';
+          prop.error = 'Ошибка записи';
+        }
+      }
+      ipcDispatch(updateProps([deviceId, props]));
+    },
+  );
+  deviceWriters.set(device, writer);
+  return writer;
+};
+
+export const setDeviceValue = (deviceId: DeviceId) => {
+  const device = findDeviceById(deviceId);
+  return async (name: string, value: ValueType): Promise<void> => {
+    if (!device || findDeviceById(deviceId) !== device) throw new Error('Устройство отключено');
+    return getDeviceWriter(device, deviceId).set(name, value);
   };
 };
 
@@ -676,7 +677,20 @@ export const writeToStorage = async (deviceId: DeviceId): Promise<boolean> => {
   }
   const mib: string = Reflect.getMetadata('mib', device);
   if (mib !== 'minihost4') return false;
-  await device.execute('save_mibs');
+  const { connection } = device;
+  await deviceWriters.get(device)?.wait();
+  if (
+    !connection ||
+    connection.isClosed ||
+    device.connection !== connection ||
+    findDeviceById(deviceId) !== device
+  )
+    return false;
+  const response = await device.execute('save_mibs');
+  if (!response || Array.isArray(response) || response.status !== 0) {
+    log.warn(`NiBUS ${device.address}: save_mibs`, response);
+    return false;
+  }
   return true;
 };
 

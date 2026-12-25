@@ -10,7 +10,7 @@ import type { Point } from '../util/MonotonicCubicSpline';
 import MonotonicCubicSpline from '../util/MonotonicCubicSpline';
 
 import { configForHost } from '/@common/config';
-import { asyncSerial, getFreshScreenHealth, notEmpty } from '/@common/helpers';
+import { getFreshScreenHealth, notEmpty } from '/@common/helpers';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import {
@@ -219,9 +219,11 @@ export const updateBrightness = createDebouncedAsyncThunk<
             dispatch(
               novastarApi.endpoints.setBrightness.initiate({ path: address, screen: -1, value }),
             )
-          : asyncSerial(selectDevicesByAddress(state, address), async ({ id: deviceId }) => {
-              if (!cancelled()) await window.nibus.setDeviceValue(deviceId)('brightness', value);
-            }),
+          : Promise.allSettled(
+              selectDevicesByAddress(state, address).map(async ({ id: deviceId }) => {
+                if (!cancelled()) await window.nibus.setDeviceValue(deviceId)('brightness', value);
+              }),
+            ),
       ),
     );
   },

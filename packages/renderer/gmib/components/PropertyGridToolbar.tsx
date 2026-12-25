@@ -4,10 +4,10 @@ import SdStorageIcon from '@mui/icons-material/SdStorage';
 import LoadIcon from '@mui/icons-material/SystemUpdateAlt';
 import { IconButton, Tooltip } from '@mui/material';
 import type { DeviceId } from '@nibus/core';
+import { enqueueSnackbar } from 'notistack';
 import React, { useCallback, useState } from 'react';
 
 import SaveDialog from '../dialogs/SaveDialog';
-import type { AppDispatch } from '../store';
 import { useDispatch, useSelector } from '../store';
 import { reloadDevice } from '../store/deviceThunks';
 import type { PropTuple } from '../store/devicesSlice';
@@ -15,21 +15,30 @@ import { selectCurrentDevice } from '../store/selectors';
 
 import BusyButton from './BusyButton';
 
-const load = (dispatch: AppDispatch, id: DeviceId, mib: string): boolean => {
+const load = async (id: DeviceId, mib: string): Promise<void> => {
   const data = window.dialogs.loadJSON('Загрузить из');
-  if (data) {
-    if (data.$mib !== mib) {
-      window.dialogs.showErrorBox('Ошибка загрузки', 'Тип устройства не совпадает');
-      return false;
-    }
-    delete data.$mib;
-    const setValue = window.nibus.setDeviceValue(id);
-    Object.entries(data).forEach(prop => {
-      void setValue(...(prop as PropTuple));
-    });
-    return true;
+  if (!data) return;
+  if (data.$mib !== mib) {
+    window.dialogs.showErrorBox('Ошибка загрузки', 'Тип устройства не совпадает');
+    return;
   }
-  return false;
+  delete data.$mib;
+  const setValue = window.nibus.setDeviceValue(id);
+  const results = await Promise.allSettled(
+    Object.entries(data).map(prop => setValue(...(prop as PropTuple))),
+  );
+  if (results.some(result => result.status === 'rejected')) {
+    enqueueSnackbar('Не все свойства записаны', { variant: 'error' });
+  }
+};
+
+const saveToStorage = async (id: DeviceId) => {
+  try {
+    if (await window.nibus.writeToStorage(id)) return;
+  } catch (error) {
+    window.log('NiBUS: ошибка сохранения настроек', error);
+  }
+  enqueueSnackbar('Не удалось сохранить настройки', { variant: 'error' });
 };
 
 const PropertyGridToolbar: React.FC = () => {
@@ -50,7 +59,7 @@ const PropertyGridToolbar: React.FC = () => {
             <IconButton
               color="inherit"
               onClick={() => {
-                if (id) void window.nibus.writeToStorage(id);
+                if (id) void saveToStorage(id);
               }}
               disabled={!mib}
               size="large"
@@ -64,7 +73,13 @@ const PropertyGridToolbar: React.FC = () => {
         <div>
           <IconButton
             color="inherit"
-            onClick={() => id && mib && load(dispatch, id, mib)}
+            onClick={() => {
+              if (id && mib)
+                void load(id, mib).catch(error => {
+                  window.log('NiBUS: ошибка загрузки свойств', error);
+                  enqueueSnackbar('Не удалось загрузить свойства', { variant: 'error' });
+                });
+            }}
             disabled={!mib}
             size="large"
           >

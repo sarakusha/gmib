@@ -281,7 +281,11 @@ export const updateMinihosts = createDebouncedAsyncThunk<void, number, AppThunkC
               }
               Object.entries(props).forEach(([name, value]) => {
                 // debug(`setValue ${name} = ${value}`);
-                if (value !== undefined && value !== null) void setValue(name, value);
+                if (value != null) {
+                  void setValue(name, value).catch(error =>
+                    debug('Failed to set %s on %s: %O', name, id, error),
+                  );
+                }
               });
             });
           });
