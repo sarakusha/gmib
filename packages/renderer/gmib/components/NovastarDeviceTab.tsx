@@ -1,5 +1,3 @@
-import type { FunctionInterpolation } from '@emotion/react';
-import type { SelectProps } from '@mui/material';
 import {
   Box,
   Button,
@@ -11,23 +9,21 @@ import {
   TableRow,
   TextField,
 } from '@mui/material';
-import type { Theme } from '@mui/material/styles';
-import { css, styled } from '@mui/material/styles';
+import { styled } from '@mui/material/styles';
 import { ChipTypeEnum } from '@novastar/native/ChipType';
 import { DviSelectModeEnum } from '@novastar/native/DviSelectMode';
 import type { BrightnessRGBV } from '@novastar/screen';
 import { getScreenLocation } from '@novastar/screen/getScreenLocation';
-import React, { useCallback, useEffect } from 'react';
+import React, { useEffect } from 'react';
 
 import {
-  updateNovastarScreens,
   useLoginTaurusMutation,
   useSetBrightnessMutation,
   useSetTaurusDisplayModeMutation,
 } from '../api/novastar';
 import { useTaurusUsb } from '../providers/TaurusRoutesProvider';
 import { useToolbar } from '../providers/ToolbarProvider';
-import { useDispatch, useSelector } from '../store';
+import { useSelector } from '../store';
 
 import { minmax, noop } from '/@common/helpers';
 
@@ -37,10 +33,11 @@ import DisplayModeSelector from './DisplayModeSelector';
 import EditCell from './EditCell';
 import NovastarToolbar from './NovastarToolbar';
 
-import type { Novastar } from '/@common/novastar';
+import type { Novastar, Screen } from '/@common/novastar';
 
 import StyledAccordionList from './StyledAccordionList';
 import TableCell from './TableCell';
+import useClassicScreenWrite from './useClassicScreenWrite';
 
 const brightProps: Readonly<Record<keyof BrightnessRGBV, string>> = {
   overall: 'Яркость',
@@ -50,12 +47,9 @@ const brightProps: Readonly<Record<keyof BrightnessRGBV, string>> = {
   vRed: 'Уровень вирт. красного',
 };
 
-const isBrightnessProps = (name: string): name is keyof BrightnessRGBV => name in brightProps;
+const channels = Object.keys(brightProps) as (keyof BrightnessRGBV)[];
 
-const itemStyle: FunctionInterpolation<Theme> = theme => css`
-  padding-left: ${theme.spacing(0.5)};
-  padding-right: ${theme.spacing(2)};
-`;
+const itemStyle = { pl: 0.5, pr: 2 };
 
 const ValueCell = styled(TableCell)(
   ({ theme }) => `
@@ -71,6 +65,109 @@ const NameCell = styled(TableCell)(
 );
 
 const screenName = (index = 0) => `${index}`;
+
+const WriteErrorRow = ({ message }: { message?: string }) =>
+  message ? (
+    <TableRow>
+      <ValueCell colSpan={2} sx={{ py: 0.5, maxWidth: 0 }}>
+        <Box
+          role="alert"
+          title={message}
+          sx={{
+            color: 'error.main',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            fontSize: '0.8125rem',
+          }}
+        >
+          {message}
+        </Box>
+      </ValueCell>
+    </TableRow>
+  ) : null;
+
+function ClassicParameterRows({
+  path,
+  index,
+  screen,
+  connected,
+}: {
+  path: string;
+  index: number;
+  screen: Screen;
+  connected: boolean;
+}) {
+  const name = screenName(index);
+  const rgbv = useClassicScreenWrite(path, index, 'rgbv', screen.rgbv);
+  const gamma = useClassicScreenWrite(path, index, 'gamma', screen.gamma);
+  const mode = useClassicScreenWrite(path, index, 'mode', screen.mode);
+
+  return (
+    <>
+      {channels.map(channel => (
+        <TableRow key={channel}>
+          <NameCell>
+            {channel === 'overall' && rgbv.value != null
+              ? `${brightProps[channel]} (${Math.round((rgbv.value.overall * 100) / 2.55) / 100}%)`
+              : brightProps[channel]}
+          </NameCell>
+          <EditCell
+            name={`${name}:${channel}`}
+            sx={itemStyle}
+            type="number"
+            min={0}
+            max={255}
+            align="right"
+            value={rgbv.value?.[channel] ?? ''}
+            dirty={rgbv.dirty && rgbv.value?.[channel] !== screen.rgbv?.[channel]}
+            onChangeProperty={(_, value) => {
+              const level = minmax(255, Number(value));
+              rgbv.edit(previous => ({ ...previous, [channel]: level }));
+            }}
+            disabled={screen.rgbv == null || !connected}
+          />
+        </TableRow>
+      ))}
+      <WriteErrorRow message={rgbv.error} />
+      <TableRow>
+        <NameCell>Гамма</NameCell>
+        <EditCell
+          name={name}
+          sx={itemStyle}
+          type="number"
+          min={1}
+          max={4}
+          step={0.1}
+          align="right"
+          value={gamma.value ?? ''}
+          dirty={gamma.dirty}
+          onChangeProperty={(_, value) => gamma.edit(() => Number(value))}
+          disabled={screen.gamma == null || !connected}
+        />
+      </TableRow>
+      <WriteErrorRow message={gamma.error} />
+      <TableRow>
+        <NameCell>Режим</NameCell>
+        <ValueCell>
+          <DisplayModeSelector
+            variant="standard"
+            fullWidth
+            value={mode.value ?? ''}
+            name={name}
+            onChange={event => {
+              const value = Number(event.target.value);
+              mode.edit(() => value);
+            }}
+            disabled={screen.mode == null || !connected}
+          />
+        </ValueCell>
+      </TableRow>
+      <WriteErrorRow message={mode.error} />
+    </>
+  );
+}
+
 const TAURUS_BRIGHTNESS_DEBOUNCE_MS = 750;
 
 const getTaurusLoginError = (error: unknown): string => {
@@ -198,39 +295,6 @@ const NovastarDeviceTab: React.FC<{ device: Novastar | undefined; selected?: boo
     }
     return noop;
   }, [active, setToolbar, path]);
-  const dispatch = useDispatch();
-  const rgbvChanged = useCallback(
-    (name: string, value: unknown) => {
-      const [index, color] = name.split(':', 2);
-      const screen = Number(index) as 0;
-      path &&
-        isBrightnessProps(color) &&
-        dispatch(
-          updateNovastarScreens(path, screen, 'rgbv', rgbv => ({
-            overall: rgbv?.overall ?? 255,
-            red: rgbv?.red ?? 255,
-            green: rgbv?.green ?? 255,
-            blue: rgbv?.blue ?? 255,
-            vRed: rgbv?.vRed ?? 255,
-            [color]: minmax(255, Number(value)),
-          })),
-        );
-    },
-    [dispatch, path],
-  );
-  const gammaHandler = useCallback(
-    (name: string, value: unknown) => {
-      path && dispatch(updateNovastarScreens(path, Number(name), 'gamma', Number(value)));
-    },
-    [path, dispatch],
-  );
-  const modeHandler = useCallback<Required<SelectProps>['onChange']>(
-    e => {
-      const { name, value } = e.target;
-      path && dispatch(updateNovastarScreens(path, Number(name), 'mode', Number(value)));
-    },
-    [path, dispatch],
-  );
   const [currentScreen, setCurrentScreen] = React.useState<string | undefined>(screenName());
   const [password, setPassword] = React.useState('');
   const [loginTaurus, { isLoading: isLoggingIn }] = useLoginTaurusMutation();
@@ -446,54 +510,18 @@ const NovastarDeviceTab: React.FC<{ device: Novastar | undefined; selected?: boo
                     </ValueCell>
                   )}
                 </TableRow>
-                {Object.entries(brightProps).map(([prop, desc]) => (
-                  <TableRow key={prop}>
-                    <NameCell>
-                      {prop === 'overall' && screen.rgbv != null
-                        ? `${desc} (${Math.round((screen.rgbv.overall * 100) / 2.55) / 100}%)`
-                        : desc}
-                    </NameCell>
-                    <EditCell
-                      name={`${name}:${prop}`}
-                      css={itemStyle}
-                      type="number"
-                      min={0}
-                      max={255}
-                      align="right"
-                      value={screen.rgbv?.[prop as keyof BrightnessRGBV] ?? ''}
-                      onChangeProperty={rgbvChanged}
-                      disabled={screen.rgbv == null || !device.connected}
-                    />
-                  </TableRow>
-                ))}
-                <TableRow>
-                  <NameCell>Гамма</NameCell>
-                  <EditCell
-                    name={name}
-                    css={itemStyle}
-                    type="number"
-                    min={1}
-                    max={4}
-                    step={0.1}
-                    align="right"
-                    value={screen.gamma ?? ''}
-                    onChangeProperty={gammaHandler}
-                    disabled={screen.gamma == null || !device.connected}
-                  />
-                </TableRow>
-                <TableRow>
-                  <NameCell>Режим</NameCell>
-                  <ValueCell>
-                    <DisplayModeSelector
-                      variant="standard"
-                      fullWidth
-                      value={screen.mode ?? ''}
-                      name={name}
-                      onChange={modeHandler}
-                      disabled={screen.mode == null || !device.connected}
-                    />
-                  </ValueCell>
-                </TableRow>
+                <ClassicParameterRows
+                  key={JSON.stringify([
+                    device.path,
+                    device.configurationId,
+                    device.connected,
+                    index,
+                  ])}
+                  path={device.path}
+                  index={index}
+                  screen={screen}
+                  connected={device.connected}
+                />
               </TableBody>
             </StyledAccordionList>
           );

@@ -20,14 +20,13 @@ import { NovastarSelector, reIPv4 } from '/@common/helpers';
 import { supportsFeature } from '/@common/capabilities';
 import { host, isRemoteSession, port, version as remoteVersion } from '/@common/remote';
 
-import { type SetStateAction, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import baseQuery from '../../common/authBaseQuery';
-import createDebouncedAsyncThunk from '../../common/createDebouncedAsyncThunk';
 import schedulerApi from './scheduler';
 import screenApi from './screens';
 import { connectEvents } from '../../common/eventConnection';
-import type { AppDispatch, AppThunk, AppThunkConfig, RootState } from '../store';
+import type { AppDispatch, RootState } from '../store';
 import {
   setBroadcastDetected,
   setCurrentDevice,
@@ -89,9 +88,10 @@ const adapter = createEntityAdapter<Novastar, string>({
   sortComparer: (a, b) => a.path.localeCompare(b.path),
 });
 
-export type ScreenParam<K extends keyof Screen = keyof Screen> = ScreenId & {
-  name: K;
-  value: Screen[K];
+export type ScreenParameter = 'gamma' | 'mode' | 'rgbv';
+type ScreenParam = ScreenId & {
+  name: ScreenParameter;
+  value: NonNullable<Screen[ScreenParameter]>;
 };
 
 export type ScreenBrightness = ScreenId & {
@@ -311,6 +311,7 @@ const novastarApi = createApi({
         url: `novastar/screens/${name}`,
         method: 'PUT',
         body: other,
+        responseHandler: 'content-type',
       }),
     }),
     setBrightness: build.mutation<void, ScreenBrightness>({
@@ -322,54 +323,6 @@ const novastarApi = createApi({
     }),
   }),
 });
-
-const debouncedUpdateNovastarScreens = createDebouncedAsyncThunk<void, ScreenParam, AppThunkConfig>(
-  'novastarApi/updateScreens',
-  (update, { dispatch }) => {
-    void dispatch(novastarApi.endpoints.updateScreens.initiate(update));
-  },
-  200,
-  { selectId: ({ path, screen, name }) => `${path}[${screen}].${name}` },
-);
-
-const updateValue =
-  <K extends keyof Screen>(name: K, update: SetStateAction<Screen[K]>) =>
-  (prev: Screen): Screen => ({
-    ...prev,
-    [name]: typeof update !== 'function' ? update : update(prev[name]),
-  });
-
-export const updateNovastarScreens = <K extends keyof Screen, S extends number>(
-  path: string,
-  screen: S,
-  name: K,
-  update: S extends -1 ? Screen[K] : SetStateAction<Screen[K]>,
-): AppThunk => {
-  if (screen === -1 && typeof update === 'function')
-    throw new Error('Only use the function for a specific screen.');
-  return dispatch => {
-    const updateScreen = updateValue(name, update);
-    dispatch(
-      novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
-        const prev = selectNovastar(draft, path);
-        if (!prev) throw new Error(`Unknown novastar: ${path}`);
-        if (!prev.screens) return;
-        const screens = prev.screens.map<Screen>((scr, index) =>
-          screen === -1 || index === screen ? updateScreen(scr) : scr,
-        );
-        adapter.updateOne(draft, { id: path, changes: { screens } });
-        void dispatch(
-          debouncedUpdateNovastarScreens({
-            path,
-            screen,
-            name,
-            value: screens[screen !== -1 ? screen : 0]?.[name],
-          }),
-        );
-      }),
-    );
-  };
-};
 
 export const useNovastarIds = () => {
   const enabled = useNovastarEnabled();
@@ -421,6 +374,7 @@ export const {
   useSetTaurusDisplayModeMutation,
   useRestoreTaurusScreenConfigurationMutation,
   useSetBrightnessMutation,
+  useUpdateScreensMutation,
   useStartTelemetryMutation,
   useCancelTelemetryMutation,
 } = novastarApi;
@@ -545,11 +499,11 @@ export const sse: Middleware = api => {
         if (!(await novastarReady(screenId.path))) return;
         dispatch(
           novastarApi.util.updateQueryData('getNovastars', undefined, draft => {
-            // const device = selectNovastar(draft, screenId.path);
-            const screen = draft.entities[screenId.path]?.screens?.[screenId.screen];
-            if (screen) {
-              screen[key] = value;
-            }
+            const screens = draft.entities[screenId.path]?.screens;
+            if (!screens) return;
+            if (screenId.screen === -1) {
+              for (const screen of screens) screen[key] = value;
+            } else if (screens[screenId.screen]) screens[screenId.screen][key] = value;
           }),
         );
       } catch (err) {

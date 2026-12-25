@@ -16,7 +16,9 @@ vi.mock('../../common/eventConnection', () => ({
   }),
 }));
 vi.mock('./scheduler', () => ({ default: { util: { invalidateTags: vi.fn() } } }));
-vi.mock('./screens', () => ({ default: { util: { invalidateTags: vi.fn() } } }));
+vi.mock('./screens', () => ({
+  default: { util: { invalidateTags: vi.fn(() => ({ type: 'screens/invalidateTags' })) } },
+}));
 vi.mock('../store/currentSlice', () => ({
   setBroadcastDetected: vi.fn(),
   setCurrentDevice: vi.fn(),
@@ -107,6 +109,55 @@ describe('NovaStar local USB and network master', () => {
   });
   const event = (event: string, ...data: unknown[]) =>
     new MessageEvent('message', { data: JSON.stringify({ event, data }) });
+
+  it.each([
+    '',
+    '?host=rk',
+    '?host=rk&version=5.7.0',
+    '?host=rk&version=5.8.5',
+    '?host=rk&version=5.9.0',
+  ])('keeps the existing Classic wire format and waits for screen events (%s)', async search => {
+    const { api, store } = await load(true, search);
+    const path = '192.0.2.1:5200';
+    const snapshot = () =>
+      api.endpoints.getNovastars.select()(store.getState()).data?.entities[path]?.screens;
+    transport.baseQuery.mockResolvedValueOnce({
+      data: [
+        {
+          path,
+          screens: [
+            { gamma: 2, mode: 0 },
+            { gamma: 1.8, mode: 0 },
+          ],
+        },
+      ],
+    });
+    await store.dispatch(api.endpoints.getNovastars.initiate()).unwrap();
+
+    const request = { name: 'gamma', path, screen: 0, value: 2.5 } as const;
+    transport.baseQuery.mockResolvedValueOnce({
+      error: { status: 504, data: 'Нет ответа контроллера' },
+    });
+    await expect(
+      store.dispatch(api.endpoints.updateScreens.initiate(request)).unwrap(),
+    ).rejects.toMatchObject({ status: 504 });
+    expect(transport.baseQuery.mock.calls[1][0]).toEqual({
+      url: 'novastar/screens/gamma',
+      method: 'PUT',
+      body: { path, screen: 0, value: 2.5 },
+      responseHandler: 'content-type',
+    });
+    expect(snapshot()?.[0].gamma).toBe(2);
+    transport.baseQuery.mockResolvedValueOnce({ data: '' });
+    await store.dispatch(api.endpoints.updateScreens.initiate(request)).unwrap();
+    expect(snapshot()?.[0].gamma).toBe(2);
+    transport.message?.(event('screen', { path, screen: 0 }, 'gamma', 2.5));
+    await vi.waitFor(() => expect(snapshot()?.map(s => s.gamma)).toEqual([2.5, 1.8]));
+    transport.message?.(event('screen', { path, screen: -1 }, 'mode', 2));
+    await vi.waitFor(() => expect(snapshot()?.map(s => s.mode)).toEqual([2, 2]));
+    expect(transport.baseQuery).toHaveBeenCalledTimes(3);
+    store.dispatch(api.util.resetApiState());
+  });
 
   it.each([false, true])(
     'refreshes access after login with network devices present: %s',
