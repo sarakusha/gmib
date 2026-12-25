@@ -65,13 +65,26 @@ const restrictServiceAddress = (service: BonjourService.Service, address?: strin
 };
 
 class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
-  readonly #advertisements: BonjourService.Service[];
+  readonly #advertisements = new Map<Responder, BonjourService.Service>();
+  readonly #options: ServiceOptions;
   #announced = false;
-  #generation = 0;
 
-  constructor(responders: Responder[], options: ServiceOptions) {
+  constructor(options: ServiceOptions) {
     super();
-    this.#advertisements = responders.map(({ instance, address }) => {
+    this.#options = { ...options };
+    this.start();
+  }
+
+  readonly #refresh = (active: Responder[]): void => {
+    for (const [responder, advertisement] of this.#advertisements) {
+      if (active.includes(responder)) continue;
+      this.#advertisements.delete(responder);
+      advertisement.stop();
+    }
+    const options = this.#options;
+    for (const responder of active) {
+      if (this.#advertisements.has(responder)) continue;
+      const { instance, address } = responder;
       const advertisement = instance.publish({
         name: options.name,
         host: options.host,
@@ -84,33 +97,29 @@ class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
         disableIPv6: address ? true : options.disabledIpv6,
       });
       restrictServiceAddress(advertisement, address);
+      this.#advertisements.set(responder, advertisement);
       advertisement.on('up', () => {
-        if (this.#announced) return;
+        if (this.#announced || this.#advertisements.get(responder) !== advertisement) return;
         this.#announced = true;
         this.emit('up');
       });
-      return advertisement;
-    });
-  }
+    }
+  };
 
   start(): void {
-    this.#generation += 1;
-    this.#advertisements.forEach(advertisement => {
-      advertisement.start();
-    });
+    subscribe(this.#refresh);
   }
 
   stop(callback?: () => void): void {
-    this.#generation += 1;
-    let remaining = this.#advertisements.length;
-    if (remaining === 0) {
-      callback?.();
-      return;
-    }
-    this.#advertisements.forEach(advertisement => {
+    subscriptions.delete(this.#refresh);
+    const advertisements = [...this.#advertisements.values()];
+    this.#advertisements.clear();
+    let remaining = advertisements.length;
+    if (!remaining) callback?.();
+    advertisements.forEach(advertisement => {
       advertisement.stop(() => {
         remaining -= 1;
-        if (remaining === 0) callback?.();
+        if (!remaining) callback?.();
       });
     });
   }
@@ -121,10 +130,14 @@ class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
   }
 
   updateTxt(txt: Record<string, string>): void {
-    // A role change can explicitly stop the service while TXT is being republished.
-    const generation = this.#generation;
-    this.#advertisements.forEach(advertisement =>
-      updateAdvertisementTxt(advertisement, txt, () => generation === this.#generation),
+    this.#options.txt = txt;
+    this.#advertisements.forEach((advertisement, responder) =>
+      updateAdvertisementTxt(
+        advertisement,
+        txt,
+        // A role or interface change can withdraw this publication mid-restart.
+        () => this.#advertisements.get(responder) === advertisement,
+      ),
     );
   }
 }
@@ -153,45 +166,70 @@ const normalizeRemoteService = (service: BonjourService.Service): RemoteService 
 };
 
 class CombinedBrowser extends EventEmitter<BrowserEvents> {
-  readonly #browsers: BonjourService.Browser[];
-  readonly #servicesByBrowser = new Map<BonjourService.Browser, Map<string, RemoteService>>();
+  readonly #browsers = new Map<Responder, BonjourService.Browser>();
+  readonly #options: BrowserOptions;
+  // Each name has its own arrival order. A newer TXT/SRV on one interface must
+  // win without changing the order for other services on the same interfaces.
+  readonly #sources = new Map<string, Map<BonjourService.Browser, RemoteService>>();
 
-  constructor(responders: Responder[], options: BrowserOptions) {
+  constructor(options: BrowserOptions) {
     super();
-    this.#browsers = responders.map(({ instance }) => {
+    this.#options = options;
+    this.start();
+  }
+
+  readonly #refresh = (active: Responder[]): void => {
+    const removed = new Set<BonjourService.Browser>();
+    for (const [responder, browser] of this.#browsers) {
+      if (active.includes(responder)) continue;
+      this.#browsers.delete(responder);
+      removed.add(browser);
+      browser.stop();
+    }
+    const options = this.#options;
+    for (const responder of active) {
+      if (this.#browsers.has(responder)) continue;
+      const { instance } = responder;
       const browser = instance.find({
         type: options.type ?? 'services',
         protocol: options.protocol as 'tcp' | 'udp' | undefined,
         subtypes: options.subtypes,
         txt: options.txt,
       });
-      this.#servicesByBrowser.set(browser, new Map());
+      this.#browsers.set(responder, browser);
       browser.on('up', service => this.#remember(browser, service, 'up'));
       browser.on('txt-update', service => this.#remember(browser, service, 'update'));
       browser.on('srv-update', service => this.#remember(browser, service, 'update'));
       browser.on('down', service => this.#forget(browser, service));
-      return browser;
-    });
-  }
+    }
+    if (!removed.size) return;
+    // Invalidate all detached interfaces before a synchronous election reads services.
+    const previous = this.services;
+    for (const [name, sources] of this.#sources) {
+      removed.forEach(browser => sources.delete(browser));
+      if (!sources.size) this.#sources.delete(name);
+    }
+    previous.forEach(service => this.#notifyRemoval(service));
+  };
 
   get services(): RemoteService[] {
-    const services = new Map<string, RemoteService>();
-    this.#servicesByBrowser.forEach(byName => {
-      byName.forEach((service, fqdn) => services.set(fqdn, service));
-    });
-    return [...services.values()];
+    return Array.from(this.#sources.values(), sources => [...sources.values()].at(-1)!);
   }
 
   start(): void {
-    this.#browsers.forEach(browser => browser.start());
+    subscribe(this.#refresh);
   }
 
   stop(): void {
+    subscriptions.delete(this.#refresh);
+    this.#sources.clear();
     this.#browsers.forEach(browser => browser.stop());
-    this.#servicesByBrowser.clear();
+    this.#browsers.clear();
   }
 
   update(): void {
+    if (!subscriptions.has(this.#refresh)) return;
+    getResponders();
     this.#browsers.forEach(browser => {
       browser.expire();
       browser.update();
@@ -204,18 +242,32 @@ class CombinedBrowser extends EventEmitter<BrowserEvents> {
     event: 'up' | 'update',
   ): void {
     const service = normalizeRemoteService(discovered);
-    if (!service) return;
-    const wasKnown = this.services.some(current => current.fqdn === service.fqdn);
-    this.#servicesByBrowser.get(browser)?.set(service.fqdn, service);
+    if (!service || ![...this.#browsers.values()].includes(browser)) return;
+    const sources =
+      this.#sources.get(service.fqdn) ?? new Map<BonjourService.Browser, RemoteService>();
+    const wasKnown = sources.size > 0;
+    sources.delete(browser);
+    sources.set(browser, service);
+    this.#sources.set(service.fqdn, sources);
     this.emit(wasKnown ? 'update' : event, service);
   }
 
-  #forget(browser: BonjourService.Browser, discovered: BonjourService.Service): void {
-    const service = normalizeRemoteService(discovered);
-    if (!service) return;
-    this.#servicesByBrowser.get(browser)?.delete(service.fqdn);
-    const replacement = this.services.find(current => current.fqdn === service.fqdn);
-    this.emit(replacement ? 'update' : 'down', replacement ?? service);
+  #forget(browser: BonjourService.Browser, { fqdn }: BonjourService.Service): void {
+    const sources = this.#sources.get(fqdn);
+    if (!sources?.has(browser)) return;
+    const previous = [...sources.values()].at(-1)!;
+    sources.delete(browser);
+    if (!sources.size) this.#sources.delete(fqdn);
+    this.#notifyRemoval(previous);
+  }
+
+  #notifyRemoval(previous: RemoteService): void {
+    const sources = this.#sources.get(previous.fqdn);
+    if (!sources) this.emit('down', previous);
+    else {
+      const current = [...sources.values()].at(-1)!;
+      if (current !== previous) this.emit('update', current);
+    }
   }
 }
 
@@ -227,38 +279,50 @@ function createResponder(address?: string): Responder {
   return { instance, address };
 }
 
-const interfaces = getBonjourInterfaces();
-const responders = interfaces.length ? interfaces.map(createResponder) : [createResponder()];
+type Refresh = (active: Responder[]) => void;
+const subscriptions = new Set<Refresh>();
+let responders: Responder[] = [];
+let destroyed = false;
 
-// Reuse the publication sockets. Only networks joined after startup need a new socket.
-const joined = new Map<string, Responder>();
-function getDiscoveryTransports() {
-  const active = getBonjourInterfaces();
-  for (const [address, responder] of joined) {
-    if (!active.includes(address)) {
-      responder.instance.destroy();
-      joined.delete(address);
-    }
+function subscribe(refresh: Refresh): void {
+  if (destroyed || subscriptions.has(refresh)) return;
+  const active = getResponders();
+  subscriptions.add(refresh);
+  refresh(active);
+}
+
+// Discovery, browsers and advertisements share exactly one socket per active
+// address. Platforms without per-address sockets use the default responder.
+function getResponders(): Responder[] {
+  if (destroyed) return [];
+  const interfaces = getBonjourInterfaces();
+  const addresses = interfaces.length ? interfaces : [undefined];
+  const next = addresses.map(
+    address =>
+      responders.find(responder => responder.address === address) ?? createResponder(address),
+  );
+  const previous = responders;
+  if (next.length === previous.length && next.every(r => previous.includes(r))) return previous;
+  responders = next;
+  subscriptions.forEach(refresh => refresh(next));
+  for (const responder of previous) {
+    if (!next.includes(responder)) responder.instance.destroy();
   }
-  if (!active.length) return responders.filter(r => !r.address).map(r => r.instance.mdns);
-  return active.map(address => {
-    let responder = responders.find(r => r.address === address) ?? joined.get(address);
-    if (!responder) {
-      responder = createResponder(address);
-      joined.set(address, responder);
-    }
-    return responder.instance.mdns;
-  });
+  return next;
 }
 
 const bonjour = {
-  getDiscoveryTransports,
-  publish: (options: ServiceOptions) => new CombinedAdvertisement(responders, options),
-  find: (options: BrowserOptions) => new CombinedBrowser(responders, options),
+  getDiscoveryTransports: () => getResponders().map(responder => responder.instance.mdns),
+  publish: (options: ServiceOptions) => new CombinedAdvertisement(options),
+  find: (options: BrowserOptions) => new CombinedBrowser(options),
   destroy: (callback?: () => void) => {
-    const all = [...responders, ...joined.values()];
-    joined.clear();
+    destroyed = true;
+    const all = responders;
+    responders = [];
+    subscriptions.forEach(refresh => refresh([]));
+    subscriptions.clear();
     let remaining = all.length;
+    if (!remaining) callback?.();
     all.forEach(({ instance }) => {
       instance.destroy(() => {
         remaining -= 1;
