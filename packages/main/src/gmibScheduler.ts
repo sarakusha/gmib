@@ -14,6 +14,7 @@ import {
   deleteStoredSchedulerJob,
   getStoredGmibSchedulerJob,
   getStoredGmibSchedulerJobs,
+  type StoredGmibSchedulerJob,
   updateStoredSchedulerJob,
   updateStoredSchedulerJobResult,
 } from './schedulerStore';
@@ -46,10 +47,10 @@ export const deleteGmibSchedulerJob = (id: string): Promise<boolean> =>
   deleteStoredSchedulerJob('gmib', id);
 
 const setJobResult = (
-  job: GmibSchedulerJob,
+  job: StoredGmibSchedulerJob,
   result: Pick<GmibSchedulerJob, 'lastRunAt' | 'lastRunKey' | 'lastStatus' | 'lastMessage'> &
     Partial<Pick<GmibSchedulerJob, 'enabled'>>,
-): Promise<void> => updateStoredSchedulerJobResult('gmib', job, result);
+): Promise<boolean> => updateStoredSchedulerJobResult('gmib', job, result);
 
 const notifyJobResult = (job: GmibSchedulerJob): void => {
   broadcast({
@@ -144,7 +145,7 @@ const runJob = async (job: GmibSchedulerJob): Promise<void> => {
   }
 };
 
-const expireJob = async (job: GmibSchedulerJob): Promise<GmibSchedulerJob | undefined> => {
+const expireJob = async (job: StoredGmibSchedulerJob): Promise<GmibSchedulerJob | undefined> => {
   const claimed = await claimExpiredGmibSchedulerJob(job);
   const current = await getStoredGmibSchedulerJob(job.id);
   if (claimed && current) notifyJobResult(current);

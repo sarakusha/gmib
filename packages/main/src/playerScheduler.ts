@@ -15,6 +15,7 @@ import {
   deleteStoredSchedulerJob,
   getStoredPlayerSchedulerJob,
   getStoredPlayerSchedulerJobs,
+  type StoredPlayerSchedulerJob,
   updateStoredSchedulerJob,
   updateStoredSchedulerJobResult,
 } from './schedulerStore';
@@ -47,10 +48,10 @@ export const deleteSchedulerJob = (id: string): Promise<boolean> =>
   deleteStoredSchedulerJob('player', id);
 
 const setJobResult = (
-  job: PlayerSchedulerJob,
+  job: StoredPlayerSchedulerJob,
   result: Pick<PlayerSchedulerJob, 'lastRunAt' | 'lastRunKey' | 'lastStatus' | 'lastMessage'> &
     Partial<Pick<PlayerSchedulerJob, 'enabled'>>,
-): Promise<void> => updateStoredSchedulerJobResult('player', job, result);
+): Promise<boolean> => updateStoredSchedulerJobResult('player', job, result);
 
 const notifyJobResult = (job: PlayerSchedulerJob): void => {
   broadcast({
@@ -186,7 +187,7 @@ const runJob = async (job: PlayerSchedulerJob): Promise<string | undefined> => {
   return undefined;
 };
 
-const expireJob = async (job: PlayerSchedulerJob): Promise<PlayerSchedulerJob> => {
+const expireJob = async (job: StoredPlayerSchedulerJob): Promise<PlayerSchedulerJob> => {
   if (!(await claimExpiredPlayerSchedulerJob(job))) {
     return withNextRunAt((await getStoredPlayerSchedulerJob(job.id)) ?? { ...job, enabled: false });
   }

@@ -15,12 +15,18 @@ import { promisifyAll, promisifyGet, promisifyRun, removeNull } from './db';
 
 import type { NullableOptional } from '/@common/helpers';
 
+// Keep the revision on the execution snapshot, outside the JSON API.
+const scheduleRevision = Symbol('scheduleRevision');
+type ScheduleVersion = { [scheduleRevision]: string };
+export type StoredPlayerSchedulerJob = PlayerSchedulerJob & ScheduleVersion;
+export type StoredGmibSchedulerJob = GmibSchedulerJob & ScheduleVersion;
 type SchedulerScope = 'player' | 'gmib';
-type StoredSchedulerJob = PlayerSchedulerJob | GmibSchedulerJob;
+type StoredSchedulerJob = StoredPlayerSchedulerJob | StoredGmibSchedulerJob;
 type StoredSchedulerJobInput = PlayerSchedulerJobInput | GmibSchedulerJobInput;
 type SchedulerJobRow = {
   id: string;
   scope: SchedulerScope;
+  scheduleRevision: string;
   kind: ScheduleKind;
   name: string;
   runAt?: string;
@@ -95,7 +101,7 @@ const sanitizeCron = (cron: CronSchedule | undefined): CronSchedule | undefined 
       }
     : undefined;
 
-const isFinitePlaylistJob = (job: StoredSchedulerJob): job is PlayerSchedulerJob =>
+const isFinitePlaylistJob = (job: StoredSchedulerJob): job is StoredPlayerSchedulerJob =>
   job.action === 'play-playlist-times';
 
 const sanitizeJob = <T extends StoredSchedulerJob>(job: T): T => {
@@ -148,6 +154,7 @@ const toSchedulerJob = (result: NullableOptional): StoredSchedulerJob => {
   const row = removeNull(result as NullableOptional<SchedulerJobRow>);
   const base = {
     id: row.id,
+    [scheduleRevision]: row.scheduleRevision,
     kind: row.kind,
     name: row.name,
     runAt: row.runAt,
@@ -172,7 +179,7 @@ const toSchedulerJob = (result: NullableOptional): StoredSchedulerJob => {
       completionAction: row.completionAction,
       hideOutputOnStop: toBoolean(row.hideOutputOnStop),
       outputAll: toBoolean(row.outputAll),
-    } as PlayerSchedulerJob;
+    } as StoredPlayerSchedulerJob;
   }
 
   return {
@@ -181,12 +188,13 @@ const toSchedulerJob = (result: NullableOptional): StoredSchedulerJob => {
     testId: row.testId,
     brightness: row.brightness,
     enabledValue: toBoolean(row.enabledValue),
-  } as GmibSchedulerJob;
+  } as StoredGmibSchedulerJob;
 };
 
 const encodeSchedulerJob = (scope: SchedulerScope, job: StoredSchedulerJob) => ({
   $id: job.id,
   $scope: scope,
+  $scheduleRevision: job[scheduleRevision],
   $kind: job.kind,
   $name: job.name,
   $runAt: job.runAt ?? null,
@@ -236,6 +244,7 @@ const insertSchedulerJob = promisifyRun(
   `INSERT INTO schedulerJob (
     id,
     scope,
+    scheduleRevision,
     kind,
     name,
     runAt,
@@ -263,6 +272,7 @@ const insertSchedulerJob = promisifyRun(
   ) VALUES (
     $id,
     $scope,
+    $scheduleRevision,
     $kind,
     $name,
     $runAt,
@@ -293,16 +303,17 @@ const insertSchedulerJob = promisifyRun(
 
 const updateSchedulerJobRow = promisifyRun(
   `UPDATE schedulerJob
-  SET kind = $kind,
+  SET scheduleRevision = $scheduleRevision,
+      kind = $kind,
       name = $name,
       runAt = $runAt,
       cron = $cron,
-      enabled = $enabled,
+      enabled = CASE WHEN $writeEnabled THEN $enabled ELSE enabled END,
       priority = $priority,
-      lastRunAt = $lastRunAt,
-      lastRunKey = $lastRunKey,
-      lastStatus = $lastStatus,
-      lastMessage = $lastMessage,
+      lastRunAt = CASE WHEN $rescheduled THEN $lastRunAt ELSE lastRunAt END,
+      lastRunKey = CASE WHEN $rescheduled THEN $lastRunKey ELSE lastRunKey END,
+      lastStatus = CASE WHEN $rescheduled THEN $lastStatus ELSE lastStatus END,
+      lastMessage = CASE WHEN $rescheduled THEN $lastMessage ELSE lastMessage END,
       action = $action,
       playerId = $playerId,
       playlistId = $playlistId,
@@ -317,8 +328,17 @@ const updateSchedulerJobRow = promisifyRun(
       testId = $testId,
       brightness = $brightness,
       enabledValue = $enabledValue
-  WHERE id = $id AND scope = $scope`,
-  encodeSchedulerJob,
+  WHERE id = $id AND scope = $scope AND scheduleRevision = $previousRevision`,
+  (scope: SchedulerScope, current: StoredSchedulerJob, job: StoredSchedulerJob) => {
+    // A run can finish between reading and saving a rename, including disabling a once job.
+    const rescheduled = current[scheduleRevision] !== job[scheduleRevision];
+    return {
+      ...encodeSchedulerJob(scope, job),
+      $previousRevision: current[scheduleRevision],
+      $rescheduled: rescheduled ? 1 : 0,
+      $writeEnabled: rescheduled || current.enabled !== job.enabled ? 1 : 0,
+    };
+  },
 );
 
 const deleteSchedulerJobRow = promisifyRun(
@@ -328,27 +348,27 @@ const deleteSchedulerJobRow = promisifyRun(
 
 export const getStoredPlayerSchedulerJobs = async (
   playerId?: number,
-): Promise<PlayerSchedulerJob[]> =>
+): Promise<StoredPlayerSchedulerJob[]> =>
   (await getSchedulerJobsByScope('player')).filter(
-    (job): job is PlayerSchedulerJob =>
+    (job): job is StoredPlayerSchedulerJob =>
       'playerId' in job && (playerId == null || job.playerId === playerId),
   );
 
-export const getStoredGmibSchedulerJobs = async (): Promise<GmibSchedulerJob[]> =>
+export const getStoredGmibSchedulerJobs = async (): Promise<StoredGmibSchedulerJob[]> =>
   (await getSchedulerJobsByScope('gmib')).filter(
-    (job): job is GmibSchedulerJob => !('playerId' in job),
+    (job): job is StoredGmibSchedulerJob => !('playerId' in job),
   );
 
 export const getStoredPlayerSchedulerJob = async (
   id: string,
-): Promise<PlayerSchedulerJob | undefined> => {
+): Promise<StoredPlayerSchedulerJob | undefined> => {
   const job = await getSchedulerJobById(id, 'player');
   return job && 'playerId' in job ? job : undefined;
 };
 
 export const getStoredGmibSchedulerJob = async (
   id: string,
-): Promise<GmibSchedulerJob | undefined> => {
+): Promise<StoredGmibSchedulerJob | undefined> => {
   const job = await getSchedulerJobById(id, 'gmib');
   return job && !('playerId' in job) ? job : undefined;
 };
@@ -356,11 +376,11 @@ export const getStoredGmibSchedulerJob = async (
 export function createStoredSchedulerJob(
   scope: 'player',
   input: PlayerSchedulerJobInput,
-): Promise<PlayerSchedulerJob>;
+): Promise<StoredPlayerSchedulerJob>;
 export function createStoredSchedulerJob(
   scope: 'gmib',
   input: GmibSchedulerJobInput,
-): Promise<GmibSchedulerJob>;
+): Promise<StoredGmibSchedulerJob>;
 export async function createStoredSchedulerJob(
   scope: SchedulerScope,
   input: StoredSchedulerJobInput,
@@ -368,6 +388,7 @@ export async function createStoredSchedulerJob(
   const job = sanitizeJob({
     ...input,
     id: input.id ?? createId(),
+    [scheduleRevision]: createId(),
     enabled: input.enabled,
     lastStatus: 'idle',
   });
@@ -375,40 +396,56 @@ export async function createStoredSchedulerJob(
   return job;
 }
 
+function applyScheduleEdit(
+  current: StoredSchedulerJob,
+  input: StoredSchedulerJobInput,
+): StoredSchedulerJob {
+  const updated = sanitizeJob({
+    ...current,
+    ...input,
+    id: current.id,
+    [scheduleRevision]: current[scheduleRevision],
+  });
+  const scheduleChanged =
+    updated.kind !== current.kind ||
+    (updated.kind === 'once'
+      ? updated.runAt !== current.runAt
+      : JSON.stringify(updated.cron) !== JSON.stringify(sanitizeCron(current.cron)));
+  if (!scheduleChanged) return updated;
+  return {
+    ...updated,
+    [scheduleRevision]: createId(),
+    lastRunAt: undefined,
+    lastRunKey: undefined,
+    lastStatus: 'idle',
+    lastMessage: undefined,
+  };
+}
+
 export function updateStoredSchedulerJob(
   scope: 'player',
   id: string,
   input: PlayerSchedulerJobInput,
-): Promise<PlayerSchedulerJob | undefined>;
+): Promise<StoredPlayerSchedulerJob | undefined>;
 export function updateStoredSchedulerJob(
   scope: 'gmib',
   id: string,
   input: GmibSchedulerJobInput,
-): Promise<GmibSchedulerJob | undefined>;
+): Promise<StoredGmibSchedulerJob | undefined>;
 export async function updateStoredSchedulerJob(
   scope: SchedulerScope,
   id: string,
   input: StoredSchedulerJobInput,
 ): Promise<StoredSchedulerJob | undefined> {
-  const current = await getSchedulerJobById(id, scope);
-  if (!current) return undefined;
-
-  const scheduleChanged =
-    input.kind !== current.kind ||
-    input.runAt !== current.runAt ||
-    JSON.stringify(input.cron) !== JSON.stringify(current.cron);
-  const updated = sanitizeJob({
-    ...current,
-    ...input,
-    id,
-    lastRunAt: scheduleChanged ? undefined : current.lastRunAt,
-    lastRunKey: scheduleChanged ? undefined : current.lastRunKey,
-    lastStatus: scheduleChanged ? 'idle' : current.lastStatus,
-    lastMessage: scheduleChanged ? undefined : current.lastMessage,
-  });
-
-  const { changes } = await updateSchedulerJobRow(scope, updated);
-  return changes ? updated : undefined;
+  let current = await getSchedulerJobById(id, scope);
+  while (current) {
+    const updated = applyScheduleEdit(current, input);
+    const { changes } = await updateSchedulerJobRow(scope, current, updated);
+    if (changes) return getSchedulerJobById(id, scope);
+    // Another editor replaced the schedule. Never write its predecessor's revision back.
+    current = await getSchedulerJobById(id, scope);
+  }
+  return undefined;
 }
 
 export const updateStoredSchedulerJobResult = async <T extends StoredSchedulerJob>(
@@ -416,9 +453,10 @@ export const updateStoredSchedulerJobResult = async <T extends StoredSchedulerJo
   job: T,
   result: Pick<T, 'lastRunAt' | 'lastRunKey' | 'lastStatus' | 'lastMessage'> &
     Partial<Pick<T, 'enabled'>>,
-): Promise<void> => {
-  // Runtime completion must never overwrite concurrent edits to the task or re-enable it.
-  await updateSchedulerJobResultRow(scope, job.id, result);
+): Promise<boolean> => {
+  // Compare in the write itself: a reschedule can happen after the last read.
+  const { changes } = await updateSchedulerJobResultRow(scope, job, result);
+  return changes > 0;
 };
 
 export const deleteStoredSchedulerJob = async (
@@ -434,16 +472,20 @@ const updateSchedulerJobResultRow = promisifyRun(
     lastRunAt = $lastRunAt, lastRunKey = $lastRunKey,
     lastStatus = $lastStatus, lastMessage = $lastMessage,
     enabled = CASE WHEN $disable = 1 THEN 0 ELSE enabled END
-  WHERE id = $id AND scope = $scope`,
+  WHERE id = $id AND scope = $scope AND scheduleRevision = $scheduleRevision
+    AND kind = $kind AND runAt IS $runAt`,
   (
     scope: SchedulerScope,
-    id: string,
+    job: StoredSchedulerJob,
     result: Pick<StoredSchedulerJob, 'lastRunAt' | 'lastRunKey' | 'lastStatus' | 'lastMessage'> & {
       enabled?: boolean;
     },
   ) => ({
     $scope: scope,
-    $id: id,
+    $id: job.id,
+    $scheduleRevision: job[scheduleRevision],
+    $kind: job.kind,
+    $runAt: job.runAt ?? null,
     $lastRunAt: result.lastRunAt ?? null,
     $lastRunKey: result.lastRunKey ?? null,
     $lastStatus: result.lastStatus ?? null,
@@ -455,22 +497,29 @@ const updateSchedulerJobResultRow = promisifyRun(
 const claimExpiredJob = promisifyRun(
   `UPDATE schedulerJob SET enabled = 0
    WHERE id = $id AND scope = 'player' AND enabled = 1 AND kind = 'cron'
-     AND expiresAt = $expiresAt`,
-  (job: PlayerSchedulerJob) => ({
+     AND expiresAt = $expiresAt AND scheduleRevision = $scheduleRevision`,
+  (job: StoredPlayerSchedulerJob) => ({
     $id: job.id,
+    $scheduleRevision: job[scheduleRevision],
     $expiresAt: job.expiresAt ?? null,
   }),
 );
 
 /** Claim expiry once; expiration only disables the task. */
-export const claimExpiredPlayerSchedulerJob = async (job: PlayerSchedulerJob): Promise<boolean> =>
-  (await claimExpiredJob(job)).changes > 0;
+export const claimExpiredPlayerSchedulerJob = async (
+  job: StoredPlayerSchedulerJob,
+): Promise<boolean> => (await claimExpiredJob(job)).changes > 0;
 
 const claimExpiredGmibJob = promisifyRun(
   `UPDATE schedulerJob SET enabled = 0, lastStatus = 'success', lastMessage = 'Срок действия задания истёк'
-   WHERE id = $id AND scope = 'gmib' AND enabled = 1 AND kind = 'cron' AND expiresAt = $expiresAt`,
-  (job: GmibSchedulerJob) => ({ $id: job.id, $expiresAt: job.expiresAt ?? null }),
+   WHERE id = $id AND scope = 'gmib' AND enabled = 1 AND kind = 'cron'
+     AND expiresAt = $expiresAt AND scheduleRevision = $scheduleRevision`,
+  (job: StoredGmibSchedulerJob) => ({
+    $id: job.id,
+    $scheduleRevision: job[scheduleRevision],
+    $expiresAt: job.expiresAt ?? null,
+  }),
 );
 
-export const claimExpiredGmibSchedulerJob = async (job: GmibSchedulerJob): Promise<boolean> =>
+export const claimExpiredGmibSchedulerJob = async (job: StoredGmibSchedulerJob): Promise<boolean> =>
   (await claimExpiredGmibJob(job)).changes > 0;

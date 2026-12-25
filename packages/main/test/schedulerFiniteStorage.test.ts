@@ -36,12 +36,13 @@ import {
   claimExpiredGmibSchedulerJob,
   getStoredGmibSchedulerJob,
   createStoredSchedulerJob,
+  deleteStoredSchedulerJob,
   getStoredPlayerSchedulerJob,
   updateStoredSchedulerJob,
   updateStoredSchedulerJobResult,
   claimExpiredPlayerSchedulerJob,
 } from '../src/schedulerStore';
-import type { PlayerSchedulerJobInput } from '/@common/scheduler';
+import { defaultCron, type PlayerSchedulerJobInput } from '/@common/scheduler';
 const input: PlayerSchedulerJobInput = {
   name: 'Finite',
   playerId: 1,
@@ -138,6 +139,123 @@ it('does not restore stale task parameters or enablement when a running action f
     expiresAt: '2026-11-14T14:00:00',
     lastStatus: 'success',
   });
+});
+
+const completion = {
+  enabled: false,
+  lastRunAt: input.runAt,
+  lastRunKey: 'previous-run',
+  lastStatus: 'success' as const,
+  lastMessage: 'Done',
+};
+const pending = {
+  enabled: true,
+  lastRunAt: undefined,
+  lastRunKey: undefined,
+  lastStatus: 'idle',
+  lastMessage: undefined,
+};
+
+it('rejects a late finish after moving a job, even when moved back to the original time', async () => {
+  const first = await createStoredSchedulerJob('player', input);
+  const later = { ...input, runAt: '2026-11-02T18:01:00Z' };
+  const moved = await updateStoredSchedulerJob('player', first.id, later);
+  expect(await updateStoredSchedulerJobResult('player', first, completion)).toBe(false);
+  expect(await getStoredPlayerSchedulerJob(first.id)).toMatchObject({
+    ...pending,
+    runAt: later.runAt,
+  });
+  const restored = await updateStoredSchedulerJob('player', first.id, input);
+  expect(await updateStoredSchedulerJobResult('player', first, completion)).toBe(false);
+  expect(await updateStoredSchedulerJobResult('player', moved!, completion)).toBe(false);
+  expect(await getStoredPlayerSchedulerJob(first.id)).toMatchObject(pending);
+  expect(await updateStoredSchedulerJobResult('player', restored!, completion)).toBe(true);
+  expect(await getStoredPlayerSchedulerJob(first.id)).toMatchObject(completion);
+});
+
+it('keeps the active run on rename and keeps revision metadata out of the API', async () => {
+  const job = await createStoredSchedulerJob('player', input);
+  const running = await getStoredPlayerSchedulerJob(job.id);
+  const renamed = await updateStoredSchedulerJob('player', job.id, { ...input, name: 'Renamed' });
+  expect(JSON.stringify([job, running, renamed])).not.toContain('scheduleRevision');
+  expect(await updateStoredSchedulerJobResult('player', running!, completion)).toBe(true);
+  expect(await getStoredPlayerSchedulerJob(job.id)).toMatchObject({
+    ...completion,
+    name: 'Renamed',
+  });
+});
+
+it('preserves a completion between reading and saving a rename', async () => {
+  const job = await createStoredSchedulerJob('player', input);
+  const rename = updateStoredSchedulerJob('player', job.id, { ...input, name: 'Renamed' });
+  await updateStoredSchedulerJobResult('player', job, completion);
+  expect(await rename).toMatchObject({ ...completion, name: 'Renamed' });
+  expect(await getStoredPlayerSchedulerJob(job.id)).toMatchObject({
+    ...completion,
+    name: 'Renamed',
+  });
+});
+
+it('rejects the old result when a deleted job is recreated with the same id and schedule', async () => {
+  const old = await createStoredSchedulerJob('player', input);
+  await deleteStoredSchedulerJob('player', old.id);
+  expect(await updateStoredSchedulerJobResult('player', old, completion)).toBe(false);
+  await createStoredSchedulerJob('player', { ...input, id: old.id });
+  expect(await updateStoredSchedulerJobResult('player', old, completion)).toBe(false);
+  expect(await getStoredPlayerSchedulerJob(old.id)).toMatchObject(pending);
+});
+
+it('cannot restore a stale revision when two editors save concurrently', async () => {
+  const first = await createStoredSchedulerJob('player', input);
+  await Promise.all([
+    updateStoredSchedulerJob('player', first.id, { ...input, runAt: '2026-11-02T18:01:00Z' }),
+    updateStoredSchedulerJob('player', first.id, { ...input, name: 'Updated' }),
+  ]);
+  expect(await updateStoredSchedulerJobResult('player', first, completion)).toBe(false);
+  expect(await getStoredPlayerSchedulerJob(first.id)).toMatchObject(pending);
+});
+
+it('invalidates old GMIB results on switching schedule kind and editing cron', async () => {
+  const base = {
+    name: 'Output',
+    action: 'hide-test' as const,
+    screenId: 1,
+    enabled: true,
+    priority: 0,
+  };
+  const once = await createStoredSchedulerJob('gmib', {
+    ...base,
+    kind: 'once',
+    runAt: input.runAt,
+  });
+  const recurring = { ...base, kind: 'cron' as const, cron: defaultCron() };
+  const previous = await updateStoredSchedulerJob('gmib', once.id, recurring);
+  expect(await updateStoredSchedulerJobResult('gmib', once, completion)).toBe(false);
+  const cron = defaultCron();
+  cron.minutes.every = 7;
+  const current = await updateStoredSchedulerJob('gmib', once.id, { ...recurring, cron });
+  expect(
+    await updateStoredSchedulerJobResult('gmib', previous!, { ...completion, enabled: true }),
+  ).toBe(false);
+  expect(await getStoredGmibSchedulerJob(once.id)).toMatchObject({ ...pending, cron });
+  expect(await updateStoredSchedulerJobResult('gmib', current!, { lastStatus: 'success' })).toBe(
+    true,
+  );
+});
+
+it('does not expire a replacement schedule with the same deadline', async () => {
+  const recurring = {
+    ...input,
+    kind: 'cron' as const,
+    cron: defaultCron(),
+    expiresAt: '2026-11-14T14:00:00',
+  };
+  const old = await createStoredSchedulerJob('player', recurring);
+  const cron = defaultCron();
+  cron.minutes.every = 7;
+  const latest = await updateStoredSchedulerJob('player', old.id, { ...recurring, cron });
+  expect(await claimExpiredPlayerSchedulerJob(old)).toBe(false);
+  expect(await claimExpiredPlayerSchedulerJob(latest!)).toBe(true);
 });
 
 it('persists, atomically expires and clears GMIB deadlines without touching other parameters', async () => {

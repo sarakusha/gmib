@@ -198,17 +198,20 @@ type ColumnDefinition = {
   pk: 0 | 1;
 };
 
+const ensureColumn = async (table: string, column: string, definition: string): Promise<void> => {
+  const columns = (await asyncAll(`PRAGMA table_info(${table})`)) as ColumnDefinition[];
+  if (columns.some(item => item.name === column)) return;
+  debug(`ALTER TABLE ${table} ADD ${column} ${definition}`);
+  await asyncRun(`ALTER TABLE ${table} ADD ${column} ${definition}`);
+};
+
 const checkColumnExists = async (
   table: string,
   column: string,
   definition: string,
 ): Promise<void> => {
   try {
-    const columns = (await asyncAll(`PRAGMA table_info(${table})`)) as ColumnDefinition[];
-    if (columns.findIndex(item => item.name === column) === -1) {
-      debug(`ALTER TABLE ${table} ADD ${column} ${definition}`);
-      await asyncRun(`ALTER TABLE ${table} ADD ${column} ${definition}`);
-    }
+    await ensureColumn(table, column, definition);
   } catch (err) {
     debug(`error while check column: ${table}.${column}: ${err}`);
   }
@@ -448,6 +451,7 @@ function createTables(error: Error | null): void {
       `CREATE TABLE IF NOT EXISTS schedulerJob (
         id TEXT PRIMARY KEY NOT NULL,
         scope TEXT NOT NULL,
+        scheduleRevision TEXT NOT NULL DEFAULT '',
         kind TEXT NOT NULL,
         name TEXT NOT NULL,
         runAt TEXT,
@@ -489,7 +493,12 @@ function createTables(error: Error | null): void {
             .then(() => checkColumnExists('schedulerJob', 'completionAction', 'TEXT'))
             .then(() => checkColumnExists('schedulerJob', 'expiresAt', 'TEXT'))
             .then(() => checkColumnExists('schedulerJob', 'stopOnExpiry', 'INTEGER'))
-            .then(() => dbDeferred.resolve());
+            // Existing rows start at the empty revision. Result writes require this column.
+            .then(() =>
+              ensureColumn('schedulerJob', 'scheduleRevision', "TEXT NOT NULL DEFAULT ''"),
+            )
+            .then(() => dbDeferred.resolve())
+            .catch(error => schemaError('schedulerJob', error));
         }
       },
     );

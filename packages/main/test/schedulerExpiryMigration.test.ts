@@ -16,6 +16,7 @@ it('migrates an existing scheduler table before dbReady and preserves legacy tas
   const source = await fs.readFile(new URL('../src/db.ts', import.meta.url), 'utf8');
   const legacySchema = source
     .match(/CREATE TABLE IF NOT EXISTS schedulerJob \([\s\S]*?\n      \)/)![0]
+    .replace(/\s+scheduleRevision TEXT NOT NULL DEFAULT '',/, '')
     .replace(/\s+expiresAt TEXT,/, '')
     .replace(/\s+stopOnExpiry INTEGER,/, '');
   const exec = (db: Database, sql: string) =>
@@ -40,12 +41,44 @@ it('migrates an existing scheduler table before dbReady and preserves legacy tas
       );
     });
     expect(rows).toEqual([
-      expect.objectContaining({ id: 'legacy', enabled: 1, expiresAt: null, stopOnExpiry: null }),
+      expect.objectContaining({
+        id: 'legacy',
+        enabled: 1,
+        expiresAt: null,
+        stopOnExpiry: null,
+        scheduleRevision: '',
+      }),
     ]);
+    const {
+      getStoredPlayerSchedulerJob,
+      updateStoredSchedulerJob,
+      updateStoredSchedulerJobResult,
+    } = await import('../src/schedulerStore');
+    const legacy = await getStoredPlayerSchedulerJob('legacy');
+    expect(await updateStoredSchedulerJobResult('player', legacy!, { lastStatus: 'success' })).toBe(
+      true,
+    );
+    expect((await getStoredPlayerSchedulerJob('legacy'))?.lastStatus).toBe('success');
     await exec(
       db,
       `UPDATE schedulerJob SET expiresAt = '2026-11-14T14:00:00', stopOnExpiry = 1 WHERE id = 'legacy'`,
     );
+    const moved = await updateStoredSchedulerJob('player', 'legacy', {
+      ...legacy!,
+      kind: 'once',
+      expiresAt: '',
+      runAt: '2026-11-14T13:00:00',
+    });
+    const result = { enabled: false, lastStatus: 'success' as const };
+    expect(await updateStoredSchedulerJobResult('player', legacy!, result)).toBe(false);
+    // A previous host version can change runAt without knowing about the revision.
+    await exec(db, "UPDATE schedulerJob SET runAt = '2026-11-14T13:01:00' WHERE id = 'legacy'");
+    expect(await updateStoredSchedulerJobResult('player', moved!, result)).toBe(false);
+    expect(await getStoredPlayerSchedulerJob('legacy')).toMatchObject({
+      enabled: true,
+      runAt: '2026-11-14T13:01:00',
+      lastStatus: 'idle',
+    });
   } finally {
     await closeDatabase();
     await fs.rm(mocks.root, { recursive: true, force: true });
