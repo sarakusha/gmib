@@ -163,22 +163,56 @@ describe('NiBUS property writes', () => {
     device.moduleSelect = 0x0203;
     const done = vi.fn();
     const writes = Promise.all([
-      set('brightness', 50),
-      setDeviceValue(id)('brightness', 60),
-      set('hres', 64),
+      set('hres', 48),
+      setDeviceValue(id)('hres', 64),
+      set('vres', 32),
     ]).then(done);
     await vi.advanceTimersByTimeAsync(399);
     expect(write).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(write).toHaveBeenCalledExactlyOnceWith(device.getId('brightness'), device.getId('hres'));
-    expect(device.brightness).toBe(60);
+    expect(write).toHaveBeenCalledExactlyOnceWith(device.getId('hres'), device.getId('vres'));
+    expect(device.hres).toBe(64);
     expect(done).not.toHaveBeenCalled();
     gate.resolve({ status: 0 });
     await writes;
     expect(device.isDirty('moduleSelect')).toBe(true);
     expect(sendDatagram).toHaveBeenCalledTimes(2);
-    await set('brightness', 60);
+    await set('hres', 64);
     expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends brightness immediately and keeps the original debounce deadline for other edits', async () => {
+    const { device, id, write, set } = prepare();
+    const edit = set('hres', 64);
+    await vi.advanceTimersByTimeAsync(200);
+    const brightness = Promise.all([set('brightness', 50), setDeviceValue(id)('brightness', 60)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledExactlyOnceWith(device.getId('brightness'));
+    expect(device.brightness).toBe(60);
+    await brightness;
+    await vi.advanceTimersByTimeAsync(199);
+    expect(write).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await edit;
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenLastCalledWith(device.getId('hres'));
+  });
+
+  it('keeps only the latest brightness while waiting for the device reply', async () => {
+    const { device, write, sendDatagram, set } = prepare();
+    const gate = Promise.withResolvers<{ status: number }>();
+    sendDatagram.mockReturnValueOnce(gate.promise);
+    const first = set('brightness', 40);
+    await vi.advanceTimersByTimeAsync(0);
+    const next = set('brightness', 55);
+    await vi.advanceTimersByTimeAsync(34);
+    const latest = set('brightness', 75);
+    await vi.advanceTimersByTimeAsync(34);
+    expect(write).toHaveBeenCalledExactlyOnceWith(device.getId('brightness'));
+    gate.resolve({ status: 0 });
+    await Promise.all([first, next, latest]);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(device.brightness).toBe(75);
   });
 
   it('waits for readback, rejects only the failed register and keeps the next edit', async () => {
@@ -205,7 +239,7 @@ describe('NiBUS property writes', () => {
       { status: 'fulfilled' },
     ]);
     await next;
-    expect(write).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(3);
     expect(device.brightness).toBe(75);
     const publications = vi
       .mocked(ipcDispatch)
@@ -247,11 +281,11 @@ describe('NiBUS property writes', () => {
   );
 
   it('flushes before saving to Minihost 4 storage and checks the save acknowledgement', async () => {
-    const { id, device, set, sendDatagram } = prepare('minihost4');
+    const { id, device, set, sendDatagram, write } = prepare('minihost4');
     const gate = Promise.withResolvers<{ status: number }>();
     sendDatagram.mockReturnValueOnce(gate.promise);
     const execute = vi.spyOn(device, 'execute');
-    const edit = set('brightness', 60);
+    const edit = Promise.all([set('brightness', 60), set('hres', 64)]);
     const save = writeToStorage(id);
     await vi.advanceTimersByTimeAsync(0);
     expect(sendDatagram).toHaveBeenCalledTimes(1);
@@ -259,6 +293,7 @@ describe('NiBUS property writes', () => {
     gate.resolve({ status: 0 });
     await edit;
     expect(await save).toBe(true);
+    expect(write.mock.calls).toEqual([[device.getId('brightness')], [device.getId('hres')]]);
     expect(execute).toHaveBeenCalledExactlyOnceWith('save_mibs');
     sendDatagram.mockResolvedValueOnce({ status: -5 }).mockResolvedValueOnce(undefined);
     expect(await writeToStorage(id)).toBe(false);

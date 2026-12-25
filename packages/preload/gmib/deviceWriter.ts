@@ -21,8 +21,8 @@ export function createDeviceWriter(
       Reflect.getMetadata('isWritable', proto, name),
     ),
   );
-  let pending = new Map<number, Write>();
-  let active = new Map<number, Write>();
+  const pending = new Map<number, Write>();
+  const active = new Map<number, Write>();
   const checkDevice = () => {
     if (!connection || connection.isClosed || device.connection !== connection || !isCurrent()) {
       throw new Error('Устройство отключено');
@@ -30,10 +30,13 @@ export function createDeviceWriter(
   };
   const failedWrite = () => new Error('Не удалось записать свойство');
 
-  const flush = async () => {
-    if (!pending.size) return;
-    active = pending;
-    pending = new Map();
+  const flush = async (brightnessOnly: boolean) => {
+    for (const [id, write] of pending) {
+      if ((write.name === 'brightness') !== brightnessOnly) continue;
+      active.set(id, write);
+      pending.delete(id);
+    }
+    if (!active.size) return;
     const ids = [...active.keys()];
     try {
       checkDevice();
@@ -88,15 +91,14 @@ export function createDeviceWriter(
   };
 
   let tail = Promise.resolve();
-  const schedule = debounce(
-    () => {
-      tail = tail.then(flush).catch(error => {
+  const enqueue = (brightnessOnly: boolean) => {
+    tail = tail
+      .then(() => flush(brightnessOnly))
+      .catch(error => {
         log.warn('NiBUS: ошибка публикации свойств', toErrorMessage(error));
       });
-    },
-    400,
-    { maxWait: 1000 },
-  );
+  };
+  const schedule = debounce(() => enqueue(false), 400, { maxWait: 1000 });
 
   return {
     connection,
@@ -108,9 +110,12 @@ export function createDeviceWriter(
         Object.assign(device, { [name]: value });
         preview(name);
         if (!device.isDirty(id) && !active.has(id) && !pending.has(id)) return;
-        const done = pending.get(id)?.done ?? new Deferred();
+        const queued = pending.get(id);
+        const done = queued?.done ?? new Deferred();
         pending.set(id, { name, value, done });
-        schedule();
+        // The renderer already paces brightness. Queue only one turn behind a busy device.
+        if (name !== 'brightness') schedule();
+        else if (!queued) enqueue(true);
         return done.promise;
       } catch (error) {
         log.warn(`NiBUS ${device.address}: ${name}`, toErrorMessage(error));
