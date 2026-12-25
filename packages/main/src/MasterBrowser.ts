@@ -87,6 +87,7 @@ import {
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:master`);
 const BROADCAST_DETECTION_DELAY_MS = 10000;
+const BRIGHTNESS_READBACK_DELAY_MS = 1000;
 const TAURUS_HEARTBEAT_INTERVAL_MS = 10_000;
 
 const getLocalAddresses = (): string[] =>
@@ -150,6 +151,12 @@ function getScreenWriteTarget(controller: SafeScreenConfigurator, screen: number
   return screen;
 }
 
+type BrightnessReadback = {
+  pending: Set<number>;
+  timer?: NodeJS.Timeout;
+  reading: boolean;
+};
+
 class SafeScreenConfigurator extends ScreenConfigurator {
   #isBusy = 0;
 
@@ -195,7 +202,7 @@ class SafeScreenConfigurator extends ScreenConfigurator {
     return this.#isBusy > 0 || this.configurationBusy || this.telemetryBusy;
   }
 
-  timeout: NodeJS.Timeout | undefined;
+  brightnessReadback?: BrightnessReadback;
 
   pollTimer?: NodeJS.Timeout;
 }
@@ -421,6 +428,8 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
   private disconnectHandler = (address: string) => {
     const controller = this.novastarControls.get(address);
     if (controller) {
+      clearTimeout(controller.brightnessReadback?.timer);
+      controller.brightnessReadback = undefined;
       controller.mappingEnabled = null;
       controller.mappingRequest = undefined;
       controller.configurationId = randomUUID();
@@ -440,7 +449,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     const controller = this.novastarControls.get(address);
     if (!controller) return;
     clearTimeout(controller.pollTimer);
-    clearTimeout(controller.timeout);
+    clearTimeout(controller.brightnessReadback?.timer);
     this.clearTelemetry(address);
     this.sensors.delete(address);
     this.novastarControls.delete(address);
@@ -887,7 +896,6 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       return;
     }
     const controller = this.novastarControls.get(screenId.path);
-    // debug('setBrightness: %d [%s]', percent, screenId.path);
     if (!controller) {
       if (!this.#unknownPath.has(screenId.path)) {
         debug(`Unknown path: ${screenId.path}`);
@@ -896,27 +904,58 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       throw new ScreenWriteTargetError(404, 'Контроллер не найден');
     }
     this.#unknownPath.delete(screenId.path);
+    const { path, screen } = screenId;
+    const { configurationId } = controller;
+    // WriteBrightness sends without an ACK and normally resolves to null.
+    await controller.WriteBrightness(percent, getScreenWriteTarget(controller, screen));
     if (
-      (await controller.WriteBrightness(
-        percent,
-        getScreenWriteTarget(controller, screenId.screen),
-      )) &&
-      this.novastarControls.get(screenId.path) === controller
-    ) {
-      clearTimeout(controller.timeout);
-      controller.timeout = setTimeout(() => {
-        void (async () => {
-          const screens =
-            screenId.screen === -1
-              ? controller.screens.map((_, index) => index)
-              : [screenId.screen];
-          await series(screens, async screen => {
+      this.novastarControls.get(path) !== controller ||
+      controller.configurationId !== configurationId
+    )
+      return;
+
+    controller.brightnessReadback ??= { pending: new Set<number>(), reading: false };
+    const state = controller.brightnessReadback;
+    state.pending.add(screen);
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      state.timer = undefined;
+      void this.readBrightness(path, controller, state);
+    }, BRIGHTNESS_READBACK_DELAY_MS);
+  }
+
+  private async readBrightness(
+    path: string,
+    controller: SafeScreenConfigurator,
+    state: BrightnessReadback,
+  ) {
+    if (state.reading) return;
+    const current = () =>
+      this.novastarControls.get(path) === controller && controller.brightnessReadback === state;
+    const pending = (screen: number) => state.pending.has(-1) || state.pending.has(screen);
+    state.reading = true;
+    try {
+      // Another timer can expire while a slow card is still responding.
+      while (current() && !state.timer && state.pending.size) {
+        const screens = state.pending.has(-1)
+          ? controller.screens.map((_, index) => index)
+          : [...state.pending];
+        state.pending.clear();
+        for (const screen of screens) {
+          if (!current()) return;
+          const info = controller.screens[screen];
+          if (!info || pending(screen)) continue;
+          try {
             const value = await controller.ReadFirstRGBVBrightness(screen);
-            // debug(`readRGBV: ${value}`);
-            if (value) this.emit('screen', { path: screenId.path, screen }, 'rgbv', value);
-          });
-        })();
-      }, 1000);
+            if (value && current() && controller.screens[screen] === info && !pending(screen))
+              this.emit('screen', { path, screen }, 'rgbv', value);
+          } catch (error) {
+            debug(`Brightness readback failed for ${path} screen ${screen}: ${error}`);
+          }
+        }
+      }
+    } finally {
+      state.reading = false;
     }
   }
 

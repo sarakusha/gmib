@@ -1,9 +1,18 @@
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { Duplex } from 'node:stream';
 
 import express from 'express';
-import { type BitErrorProbe, decodeScreenConfig } from '@novastar/screen';
+import { Connection, ErrorType } from '@novastar/codec';
+import { LEDDisplyTypeEnum } from '@novastar/native/LEDDisplyType';
+import {
+  type BitErrorProbe,
+  decodeScreenConfig,
+  type LEDDisplayInfo,
+  ScreenConfigurator,
+  type SessionAPI,
+} from '@novastar/screen';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ClassicEthernetReport } from '/@common/classicEthernet';
@@ -25,6 +34,7 @@ vi.mock('../src/licenseState', () => ({
 vi.mock('../src/taurusController', () => ({ withTaurusController: vi.fn() }));
 
 const device = '192.0.2.1:5200';
+const devices: Map<string, unknown> = master['novastarControls'];
 const controller = {
   screens: [] as object[],
   WriteDisplayMode: vi.fn(),
@@ -88,7 +98,6 @@ describe('NovaStar screen writes over HTTP', () => {
 
   beforeAll(async () => {
     // Replace just the hardware-backed controller, keeping the real router and MasterBrowser.
-    const devices: Map<string, unknown> = master['novastarControls'];
     devices.set(device, controller);
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -97,7 +106,7 @@ describe('NovaStar screen writes over HTTP', () => {
 
   afterAll(async () => {
     master.telemetry.cache.delete(device);
-    master['novastarControls'].delete(device);
+    master['removeController'](device);
     await new Promise<void>((resolve, reject) =>
       server.close(error => (error ? reject(error) : resolve())),
     );
@@ -1005,5 +1014,170 @@ describe('NovaStar screen writes over HTTP', () => {
   it('preserves server errors from the hardware transport', async () => {
     controller.WriteBrightness.mockRejectedValueOnce(new Error('transport failed'));
     expect((await put('brightness', 25)).status).toBe(500);
+  });
+
+  it('reports the first interrupted broadcast through the real screen and codec packages', async () => {
+    const stream = new Duplex({
+      read: vi.fn(),
+      write(_chunk, _encoding, done) {
+        setImmediate(() => done(new Error('device write failed')));
+      },
+    });
+    const connection = new Connection(stream);
+    devices.set(device, new ScreenConfigurator(connection));
+    try {
+      const response = await put('brightness', 25);
+      expect(response.status).toBe(500);
+      expect(await response.text()).toBe('device write failed');
+    } finally {
+      connection.close();
+      devices.set(device, controller);
+    }
+  });
+});
+
+describe('NovaStar Classic brightness readback', () => {
+  const second = '192.0.2.2:5200';
+  const changed = vi.fn();
+  const reply = (overall: number) => ({
+    ack: ErrorType.Succeeded,
+    data: Buffer.from([overall, 1, 2, 3, 4]),
+  });
+  const write = (screen: number, path = device) => master.setBrightness({ path, screen }, 40);
+
+  function connect(path = device) {
+    const read = vi.fn(
+      async (_sender: number, port: number): Promise<ReturnType<typeof reply> | null> =>
+        reply(port * 51),
+    );
+    const send = vi.fn().mockResolvedValue(undefined);
+    const session = { SetGlobalBrightness: send, tryReadAllBrightnessInfo: read };
+    const ctrl = new ScreenConfigurator(session as unknown as SessionAPI);
+    const screens = [0, 1].map(PortIndex => ({
+      Type: LEDDisplyTypeEnum.StandardType,
+      ScanBoardCols: 1,
+      ScanBoardRows: 1,
+      ScannerRegionList: [{ SenderIndex: 0, PortIndex, ConnectIndex: 0, Width: 64, Height: 64 }],
+    })) as LEDDisplayInfo[];
+    vi.spyOn(ctrl, 'screens', 'get').mockReturnValue(screens);
+    devices.set(path, ctrl);
+    return { read, send, screens };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    changed.mockClear();
+    master.on('screen', changed);
+  });
+
+  afterEach(() => {
+    master.off('screen', changed);
+    master['removeController'](device);
+    master['removeController'](second);
+    vi.useRealTimers();
+  });
+
+  it('reads actual RGBV once per screen one second after the last write, including zero', async () => {
+    const { read, send } = connect();
+    await write(0);
+    await vi.advanceTimersByTimeAsync(500);
+    await write(1);
+    await write(0);
+    expect(send).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read.mock.calls.map(([, port]) => port)).toEqual([0, 1]);
+    expect(changed.mock.calls).toEqual([
+      [{ path: device, screen: 0 }, 'rgbv', { overall: 0, red: 1, green: 2, blue: 3, vRed: 4 }],
+      [{ path: device, screen: 1 }, 'rgbv', { overall: 51, red: 1, green: 2, blue: 3, vRed: 4 }],
+    ]);
+  });
+
+  it.each([
+    [-1, 1],
+    [1, -1],
+  ])('combines screens %i and %i into one full read', async (a, b) => {
+    const { read } = connect();
+    await write(a);
+    await write(b);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read.mock.calls.map(([, port]) => port)).toEqual([0, 1]);
+  });
+
+  it('keeps timers independent and resolves a broadcast against the available topology', async () => {
+    const { screens, read } = connect();
+    const topology = screens.splice(0);
+    const other = connect(second);
+    await write(-1);
+    await vi.advanceTimersByTimeAsync(500);
+    screens.push(...topology);
+    await write(1, second);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(other.read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(other.read).toHaveBeenCalledExactlyOnceWith(0, 1, 0);
+  });
+
+  it('continues after a failed read and leaves missing replies unpublished', async () => {
+    const { read } = connect();
+    read.mockRejectedValueOnce(new Error('read failed'));
+    await write(-1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(
+      { path: device, screen: 1 },
+      'rgbv',
+      expect.anything(),
+    );
+    read.mockResolvedValueOnce(null);
+    await write(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a read after a failed send or a disconnect', async () => {
+    const { read, send } = connect();
+    send.mockRejectedValueOnce(new Error('transport failed'));
+    await expect(write(0)).rejects.toThrow('transport failed');
+    await vi.advanceTimersByTimeAsync(1000);
+    await write(1);
+    master['disconnectHandler'](device);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('discards an in-flight reply and stops reading when the controller is replaced', async () => {
+    const { read } = connect();
+    const pending = Promise.withResolvers<ReturnType<typeof reply>>();
+    read.mockReturnValueOnce(pending.promise);
+    await write(-1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledTimes(1);
+    connect();
+    pending.resolve(reply(255));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('serializes a new read behind a slow one and suppresses the obsolete value', async () => {
+    const { read } = connect();
+    const pending = Promise.withResolvers<ReturnType<typeof reply>>();
+    read.mockReturnValueOnce(pending.promise);
+    await write(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    await write(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledTimes(1);
+    pending.resolve(reply(255));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(
+      { path: device, screen: 0 },
+      'rgbv',
+      expect.objectContaining({ overall: 0 }),
+    );
   });
 });
