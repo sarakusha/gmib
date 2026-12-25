@@ -33,7 +33,7 @@ import type { Duplex } from 'node:stream';
 import pathModule from 'node:path';
 import flatten from 'lodash/flatten';
 
-import { Connection, Request, series } from '@novastar/codec';
+import { Connection, Request, ResponseError, series, TimeoutError } from '@novastar/codec';
 import { findUsbDevices, usb, watchUsbDevices } from '@novastar/usb';
 import AddressMapping from '@novastar/native/AddressMapping';
 import { findNetDevices, MULTICAST_ADDRESS, net, REQ, UDP_PORT } from '@novastar/net';
@@ -157,6 +157,7 @@ type BrightnessReadback = {
   pending: Set<number>;
   timer?: NodeJS.Timeout;
   reading: boolean;
+  writing: number;
 };
 
 class SafeScreenConfigurator extends ScreenConfigurator {
@@ -230,6 +231,7 @@ type TaurusControl = {
   cardProgress?: ClassicCardProgress;
   loginFailed?: boolean;
   brightness?: number;
+  brightnessWrite?: Promise<void>;
   illuminance?: number;
   displayMode?: TaurusDisplayMode;
   currentVideoSource?: TaurusVideoSourceName;
@@ -239,7 +241,7 @@ type TaurusControl = {
 };
 
 function assertTaurusIdle(control: TaurusControl) {
-  if (control.telemetryBusy || control.configurationBusy)
+  if (control.telemetryBusy || control.configurationBusy || control.brightnessWrite)
     throw new ScreenWriteTargetError(409, 'Taurus занят');
 }
 
@@ -776,7 +778,12 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       if (!current()) throw new ScreenWriteTargetError(409, 'Соединение с контроллером изменилось');
     };
     assertCurrent();
-    if (controller.isBusy || controller.mappingRequest) {
+    if (
+      controller.isBusy ||
+      controller.mappingRequest ||
+      controller.brightnessReadback?.writing ||
+      controller.brightnessReadback?.reading
+    ) {
       throw new ScreenWriteTargetError(409, 'Контроллер занят');
     }
     if (refreshProperties) invalidateCalibration(controller);
@@ -957,14 +964,31 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           throw new ScreenWriteTargetError(409, 'Требуется вход в Taurus');
         throw new ScreenWriteTargetError(409, 'Нет соединения с Taurus');
       }
+      if (targets.some(({ control }) => control.configurationBusy))
+        throw new ScreenWriteTargetError(409, 'Выполняется настройка Taurus');
       await Promise.all(
-        targets.map(async ({ path, control: original, client }) => {
-          await client.setBrightness(percent, persist);
-          const control = this.taurusControls.get(path);
-          if (control !== original || control.client !== client)
-            throw new ScreenWriteTargetError(409, 'Соединение с Taurus изменилось');
-          control.brightness = percent;
-          this.emit('change', path, { taurus: this.getTaurusState(control) });
+        targets.map(async target => {
+          const { path, control: original, client } = target;
+          // IP, serial suffix and wildcard commands can all resolve to this player.
+          const current = () => {
+            if (this.taurusControls.get(path) !== original || original.client !== client)
+              throw new ScreenWriteTargetError(409, 'Соединение с Taurus изменилось');
+          };
+          const previous = original.brightnessWrite ?? Promise.resolve();
+          const write = previous.then(async () => {
+            current();
+            await client.setBrightness(percent, persist);
+            current();
+            original.brightness = percent;
+            this.emit('change', path, { taurus: this.getTaurusState(original) });
+          });
+          const tail = write.catch(() => undefined);
+          original.brightnessWrite = tail;
+          try {
+            await write;
+          } finally {
+            if (original.brightnessWrite === tail) delete original.brightnessWrite;
+          }
         }),
       );
       return;
@@ -980,21 +1004,45 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     this.#unknownPath.delete(screenId.path);
     const { path, screen } = screenId;
     const { configurationId } = controller;
-    // WriteBrightness sends without an ACK and normally resolves to null.
-    await controller.WriteBrightness(percent, getScreenWriteTarget(controller, screen));
-    if (
-      this.novastarControls.get(path) !== controller ||
-      controller.configurationId !== configurationId
-    )
-      return;
-
-    controller.brightnessReadback ??= { pending: new Set<number>(), reading: false };
+    const target = getScreenWriteTarget(controller, screen);
+    controller.brightnessReadback ??= { pending: new Set<number>(), reading: false, writing: 0 };
     const state = controller.brightnessReadback;
-    state.pending.add(screen);
     clearTimeout(state.timer);
+    state.timer = undefined;
+    state.writing++;
+    try {
+      await controller.WriteBrightness(percent, target);
+      state.pending.add(screen);
+    } catch (error) {
+      if (error instanceof TimeoutError)
+        throw new ScreenWriteTargetError(504, 'Нет ответа контроллера');
+      if (error instanceof ResponseError)
+        throw new ScreenWriteTargetError(502, 'Запись яркости не подтверждена');
+      throw error;
+    } finally {
+      state.writing--;
+      if (
+        !state.writing &&
+        state.pending.size &&
+        controller.brightnessReadback === state &&
+        this.novastarControls.get(path) === controller &&
+        controller.configurationId === configurationId
+      )
+        this.scheduleBrightnessReadback(path, controller, state);
+    }
+  }
+
+  private scheduleBrightnessReadback(
+    path: string,
+    controller: SafeScreenConfigurator,
+    state: BrightnessReadback,
+  ) {
     state.timer = setTimeout(() => {
       state.timer = undefined;
-      void this.readBrightness(path, controller, state);
+      if (this.novastarControls.get(path) !== controller || controller.brightnessReadback !== state)
+        return;
+      if (controller.configurationBusy) this.scheduleBrightnessReadback(path, controller, state);
+      else void this.readBrightness(path, controller, state);
     }, BRIGHTNESS_READBACK_DELAY_MS);
   }
 
@@ -1010,13 +1058,17 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
     state.reading = true;
     try {
       // Another timer can expire while a slow card is still responding.
-      while (current() && !state.timer && state.pending.size) {
+      while (current() && !state.writing && !state.timer && state.pending.size) {
         const screens = state.pending.has(-1)
           ? controller.screens.map((_, index) => index)
           : [...state.pending];
         state.pending.clear();
         for (const screen of screens) {
           if (!current()) return;
+          if (state.writing || state.timer) {
+            state.pending.add(screen);
+            continue;
+          }
           const info = controller.screens[screen];
           if (!info || pending(screen)) continue;
           const rgbvWrite = this.screenWrites.get(info)?.rgbv;
@@ -1025,6 +1077,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
             if (
               value &&
               current() &&
+              !state.writing &&
               controller.screens[screen] === info &&
               !pending(screen) &&
               this.screenWrites.get(info)?.rgbv === rgbvWrite
@@ -2086,7 +2139,7 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
       socket.once('connect', () => {
         if (this.serialPorts.get(id) !== serial) return;
         socket.write(path);
-        const connection = new Connection(socket);
+        const connection = new Connection(socket, { serial: true });
         serial.connection = connection;
         connection.once('close', () => this.closeSerialPort(id, serial));
         serial.timer = setTimeout(() => void this.checkSerial(id), 1000).unref();

@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { Duplex } from 'node:stream';
 
 import express from 'express';
-import { Connection, ErrorType } from '@novastar/codec';
+import { Connection, ErrorType, Packet, RESPONSE } from '@novastar/codec';
 import { LEDDisplyTypeEnum } from '@novastar/native/LEDDisplyType';
 import {
   type BitErrorProbe,
@@ -241,6 +241,27 @@ describe('NovaStar screen writes over HTTP', () => {
       expect((await brightness('taurus:*')).status).toBe(200);
       expect(client.setBrightness).toHaveBeenCalledExactlyOnceWith(41, false);
       expect(change).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps Taurus firmware and brightness writes mutually exclusive across aliases', async () => {
+      const gate = Promise.withResolvers<void>();
+      const player = { info, client, configurationBusy: true };
+      controls.set(path, player);
+      expect((await brightness('taurus:*')).status).toBe(409);
+      expect(client.setBrightness).not.toHaveBeenCalled();
+      player.configurationBusy = false;
+      client.setBrightness.mockReturnValueOnce(gate.promise);
+      const pending = brightness(info.address);
+      await vi.waitFor(() => expect(client.setBrightness).toHaveBeenCalledOnce());
+      try {
+        await expect(master.applyTaurusFirmware(path, 'test.ncp', 0, [])).rejects.toThrow(
+          'Taurus занят',
+        );
+      } finally {
+        gate.resolve();
+      }
+      expect((await pending).status).toBe(200);
+      expect(player).not.toHaveProperty('brightnessWrite');
     });
 
     it('reports a transport failure even if another broadcast target succeeds', async () => {
@@ -859,6 +880,24 @@ describe('NovaStar screen writes over HTTP', () => {
     await vi.waitFor(() => expect(controller.isBusy).toBe(false));
   });
 
+  it('blocks configuration until all concurrent brightness writes have finished', async () => {
+    const gate = Promise.withResolvers<void>();
+    controller.WriteBrightness.mockReturnValueOnce(gate.promise);
+    const pending = put('brightness', 40, -1);
+    await vi.waitFor(() => expect(controller.WriteBrightness).toHaveBeenCalledOnce());
+    try {
+      expect((await put('brightness', 45, -1)).status).toBe(200);
+      expect((await configuration('read')).status).toBe(409);
+      expect(controller.readTopology).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve();
+    }
+    expect((await pending).status).toBe(200);
+    await expect(
+      master.withClassicConfiguration(device, 'connection-1', async () => true),
+    ).resolves.toBe(true);
+  });
+
   it('reads the classic topology over HTTP and rejects stale or overlapping configuration operations', async () => {
     const topology = decodeScreenConfig(
       readFileSync(new URL('./fixtures/novastar-test.scr', import.meta.url)),
@@ -1190,6 +1229,47 @@ describe('NovaStar screen writes over HTTP', () => {
     expect((await put('brightness', 25)).status).toBe(500);
   });
 
+  it('checks one group acknowledgement per brightness value and reports a missed reply', async () => {
+    const writes: Packet[] = [];
+    const stream = new Duplex({
+      read() {},
+      write(bytes, _encoding, done) {
+        const request = new Packet(bytes);
+        writes.push(request);
+        done();
+        if (writes.length === 3) return;
+        const response = new Packet(Packet.baseSize);
+        Object.assign(response, {
+          head: RESPONSE,
+          destination: request.source,
+          serno: request.serno,
+          address: request.address,
+          deviceType: request.deviceType,
+          io: request.io,
+          ack: writes.length === 1 ? ErrorType.Succeeded : ErrorType.UnknownCommand,
+        });
+        Packet.crc(response, true);
+        stream.push(Packet.raw(response));
+      },
+    });
+    const connection = new Connection(stream, { timeout: 100 });
+    devices.set(device, new ScreenConfigurator(connection));
+    try {
+      expect((await put('brightness', 100)).status).toBe(200);
+      expect((await put('brightness', 20)).status).toBe(502);
+      expect((await put('brightness', 0)).status).toBe(504);
+      expect(writes.map(p => [p.destination, p.port, p.rcvIndex, ...p.data])).toEqual([
+        [0xff, 0xff, 0xffff, 255],
+        [0xff, 0xff, 0xffff, 51],
+        [0xff, 0xff, 0xffff, 0],
+      ]);
+    } finally {
+      master['removeController'](device);
+      connection.close();
+      devices.set(device, controller);
+    }
+  });
+
   it('reports the first interrupted broadcast through the real screen and codec packages', async () => {
     const stream = new Duplex({
       read: vi.fn(),
@@ -1249,6 +1329,22 @@ describe('NovaStar Classic brightness readback', () => {
     master['removeController'](device);
     master['removeController'](second);
     vi.useRealTimers();
+  });
+
+  it('pauses readback during overlapping writes, even when the last reply fails', async () => {
+    const { read, send } = connect();
+    await write(0);
+    await vi.advanceTimersByTimeAsync(999);
+    const gate = Promise.withResolvers<void>();
+    send.mockReturnValueOnce(gate.promise);
+    const slow = write(0);
+    await write(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(read).not.toHaveBeenCalled();
+    gate.reject(new Error('timeout'));
+    await expect(slow).rejects.toThrow('timeout');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read.mock.calls.map(([, port]) => port)).toEqual([0, 1]);
   });
 
   it('reads actual RGBV once per screen one second after the last write, including zero', async () => {

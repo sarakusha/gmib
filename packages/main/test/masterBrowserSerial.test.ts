@@ -107,6 +107,7 @@ afterEach(async () => {
 
 it('waits for power, loses it and recovers again without reconnecting the USB bridge', async () => {
   const port = await bridge();
+  expect(master['serialPorts'].get(id)?.connection?.isSerial).toBe(true);
   await vi.advanceTimersByTimeAsync(2000);
   expect(add).not.toHaveBeenCalled();
   expect(master.reload).not.toHaveBeenCalled();
