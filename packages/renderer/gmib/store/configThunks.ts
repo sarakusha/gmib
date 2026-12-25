@@ -4,7 +4,7 @@ import isEqual from 'lodash/isEqual';
 import sortBy from 'lodash/sortBy';
 import * as SunCalc from 'suncalc';
 
-import createDebouncedAsyncThunk from '../../common/createDebouncedAsyncThunk';
+import { sendBrightness } from './brightnessOutput';
 import novastarApi, { selectNovastarIds, selectSerials } from '../api/novastar';
 import screenApi, { parseLocation, selectScreens } from '../api/screens';
 import type { Point } from '../util/MonotonicCubicSpline';
@@ -12,8 +12,8 @@ import MonotonicCubicSpline from '../util/MonotonicCubicSpline';
 
 import { configForHost } from '/@common/config';
 import { supportsFeature } from '/@common/capabilities';
-import { isLocalUsbPath } from '/@common/novastar';
-import { getFreshScreenHealth, notEmpty } from '/@common/helpers';
+import { isLocalUsbPath, isTaurusPath } from '/@common/novastar';
+import { getFreshScreenHealth, type Health, notEmpty, toErrorMessage } from '/@common/helpers';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import {
@@ -167,90 +167,128 @@ const getUsbRoutes = (state: RootState) => {
   );
 };
 
-export const updateBrightness = createDebouncedAsyncThunk<
+// IPC reads can finish out of order. An older lookup must never relax a newer
+// thermal limit, even if the two updates address different sets of screens.
+const latestReadings = new WeakMap<() => RootState, { order: number; health: Health }>();
+let lookupOrder = 0;
+const readBrightnessLimits = async (getState: () => RootState) => {
+  const order = ++lookupOrder;
+  const health = await window.config.get('health');
+  const latest = latestReadings.get(getState);
+  if (latest && latest.order > order) return latest.health;
+  latestReadings.set(getState, { order, health });
+  return health;
+};
+
+const controllerAddress = (path: string) =>
+  path.includes(':') || path.includes('/') ? path : `${path}:5200`;
+
+export const updateBrightness = createAsyncThunk<
   void,
   undefined | number | number[] | { usb: string[] },
   AppThunkConfig
->(
-  'config/updateBrightness',
-  async (ids, { dispatch, getState }) => {
-    const state = getState();
-    const interval = selectOverheatInterval(state);
-    if (!selectScreensData(state).data) return;
-    const usbOnly = typeof ids === 'object' && !Array.isArray(ids) ? ids.usb : undefined;
-    const requested =
-      typeof ids === 'number' ? new Set([ids]) : Array.isArray(ids) ? new Set(ids) : undefined;
-    const health =
-      interval === undefined
-        ? undefined
-        : selectActiveOverheatReadings(state, await window.config.get('health'));
-    // A delayed lookup must not override a more recent stop or restart.
-    const cancelled = () =>
-      interval !== undefined &&
-      (selectOverheatInterval(getState()) === undefined ||
-        getState().current.overheatStoppedAt !== state.current.overheatStoppedAt);
-    if (cancelled()) return;
-    const current = getState();
-    const { data: screensData } = selectScreensData(current);
-    if (!screensData) return;
-    const now = Date.now();
-    const controllers: Array<{ path: string; value: number }> = [];
-    const values = new Map<number, number>();
-    const usbRoutes = getUsbRoutes(current);
-    const devices = new Map<DeviceId, number>();
-    const limits = new Map<DeviceId, number>();
-    // A Minihost has a single brightness register. Include the limits of all
-    // screens sharing it even when only one screen triggered this update.
-    for (const screen of selectScreens(screensData)) {
-      const selected = !requested || requested.has(screen.id);
-      const limit = health && getFreshScreenHealth(health, screen.id, interval, now)?.maxBrightness;
-      const desired = selectDesiredScreenBrightness(current, screen);
-      const value = Math.min(desired, limit ?? 100);
-      values.set(screen.id, value);
-      if (usbOnly || (!selected && limit === undefined)) continue;
-      for (const path of screen.addresses ?? []) {
-        if (isLocalUsbPath(path)) continue;
-        const location = parseLocation(path);
-        if (!location) {
-          if (selected) controllers.push({ path, value });
-          continue;
-        }
-        for (const { id } of selectDevicesByAddress(current, location.address)) {
-          if (selected) devices.set(id, desired);
-          if (limit !== undefined) limits.set(id, Math.min(limits.get(id) ?? 100, limit));
-        }
+>('config/updateBrightness', async (ids, { dispatch, getState }) => {
+  const state = getState();
+  const interval = selectOverheatInterval(state);
+  if (!selectScreensData(state).data) return;
+  const usbOnly = typeof ids === 'object' && !Array.isArray(ids) ? ids.usb : undefined;
+  const requested =
+    typeof ids === 'number' ? new Set([ids]) : Array.isArray(ids) ? new Set(ids) : undefined;
+  const health =
+    interval === undefined
+      ? undefined
+      : selectActiveOverheatReadings(state, await readBrightnessLimits(getState));
+  // A delayed lookup must not override a more recent stop or restart.
+  const cancelled = () =>
+    selectOverheatInterval(getState()) !== interval ||
+    (interval !== undefined &&
+      getState().current.overheatStoppedAt !== state.current.overheatStoppedAt);
+  if (cancelled()) return;
+  const current = getState();
+  const { data: screensData } = selectScreensData(current);
+  if (!screensData) return;
+  const now = Date.now();
+  const controllers = new Map<string, { path: string; value: number }>();
+  const controllerLimits = new Map<string, number>();
+  const ceilings = new Map<number, number>();
+  const values = new Map<number, number>();
+  const usbRoutes = getUsbRoutes(current);
+  const devices = new Map<DeviceId, number>();
+  const limits = new Map<DeviceId, number>();
+  // A Minihost has a single brightness register. Include the limits of all
+  // screens sharing it even when only one screen triggered this update.
+  for (const screen of selectScreens(screensData)) {
+    const selected = !requested || requested.has(screen.id);
+    const limit = health && getFreshScreenHealth(health, screen.id, interval, now)?.maxBrightness;
+    const desired = selectDesiredScreenBrightness(current, screen);
+    const value = Math.min(desired, limit ?? 100);
+    values.set(screen.id, value);
+    ceilings.set(screen.id, limit ?? 100);
+    if (usbOnly || (!selected && limit === undefined)) continue;
+    for (const path of screen.addresses ?? []) {
+      if (isLocalUsbPath(path)) continue;
+      const location = parseLocation(path);
+      if (!location) {
+        const address = controllerAddress(path);
+        if (selected) controllers.set(address, { path, value });
+        if (limit !== undefined)
+          controllerLimits.set(address, Math.min(controllerLimits.get(address) ?? 100, limit));
+        continue;
+      }
+      for (const { id } of selectDevicesByAddress(current, location.address)) {
+        if (selected) devices.set(id, desired);
+        if (limit !== undefined) limits.set(id, Math.min(limits.get(id) ?? 100, limit));
       }
     }
-    for (const [path, owners] of usbRoutes) {
-      if (usbOnly && !usbOnly.includes(path)) continue;
-      if (requested && !owners.some(id => requested.has(id))) continue;
-      controllers.push({ path, value: Math.min(...owners.map(id => values.get(id)!)) });
-    }
-    await Promise.allSettled([
-      ...controllers.map(({ path, value }) =>
-        dispatch(novastarApi.endpoints.setBrightness.initiate({ path, screen: -1, value })),
-      ),
-      ...Array.from(devices, async ([id, desired]) => {
-        if (!cancelled())
-          await window.nibus.setDeviceValue(id)(
-            'brightness',
-            Math.min(desired, limits.get(id) ?? 100),
-          );
-      }),
-    ]);
-  },
-  100,
-  {
-    maxWait: 250,
-    leading: true,
-    selectId: id =>
-      Array.isArray(id)
-        ? id.join(',')
-        : typeof id === 'object'
-          ? JSON.stringify(id.usb)
-          : (id ?? 0),
-  },
-);
+  }
+  for (const [path, owners] of usbRoutes) {
+    if (usbOnly && !usbOnly.includes(path)) continue;
+    if (requested && !owners.some(id => requested.has(id))) continue;
+    controllers.set(path, { path, value: Math.min(...owners.map(id => values.get(id)!)) });
+    controllerLimits.set(path, Math.min(...owners.map(id => ceilings.get(id)!)));
+  }
+  const results = await Promise.allSettled([
+    ...Array.from(controllers, ([address, { path, value: desired }]) => {
+      const parallel = !path.includes('/') && !isTaurusPath(path) && !/^COM\d+$/i.test(path);
+      const limit = controllerLimits.get(address) ?? 100;
+      const value = Math.min(desired, limit);
+      return sendBrightness(getState, `nova:${address}`, parallel, value, limit, async () => {
+        if (cancelled()) return;
+        const latest = getState();
+        const screens = selectScreensData(latest).data;
+        if (!screens) return;
+        if (isLocalUsbPath(path)) {
+          if (!isEqual(getUsbRoutes(latest).get(path), usbRoutes.get(path))) return;
+        } else if (
+          screens !== screensData &&
+          !selectScreens(screens).some(s => s.addresses?.includes(path))
+        )
+          return;
+        const result = await dispatch(
+          novastarApi.endpoints.setBrightness.initiate(
+            { path, screen: -1, value },
+            { track: false },
+          ),
+        );
+        if (result?.error) {
+          const error = result.error;
+          throw new Error(toErrorMessage('message' in error ? error.message : error), {
+            cause: error,
+          });
+        }
+      });
+    }),
+    ...Array.from(devices, ([id, desired]) => {
+      const limit = limits.get(id) ?? 100;
+      const value = Math.min(desired, limit);
+      return sendBrightness(getState, `nibus:${id}`, false, value, limit, async () => {
+        if (!cancelled()) await window.nibus.setDeviceValue(id)('brightness', value);
+      });
+    }),
+  ]);
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
+});
 
 // A binding change or a reconnected controller only affects its own port.
 // The host handles this once, even with multiple remote editors.

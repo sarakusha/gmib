@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Novastar } from '/@common/novastar';
 import type { Screen } from '/@common/video';
 import screenApi from '../api/screens';
-import configSlice from './configSlice';
+import configSlice, { brightnessDown, brightnessUp, setHidProp } from './configSlice';
 import { updateBrightness } from './configThunks';
 import currentSlice from './currentSlice';
 import devicesSlice from './devicesSlice';
@@ -90,6 +90,144 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   remote.isRemoteSession = false;
   remote.version = undefined;
+});
+
+const tcp = ['192.0.2.1:5200', '192.0.2.2:5200', '192.0.2.3:5200'];
+async function setupKnob(level: number, usbControllers?: string[]) {
+  vi.stubGlobal('nibus', { sendConfig: vi.fn() });
+  const { store, connect } = await setup([
+    { ...screen(1, 60, usbControllers), useExternalKnob: true, addresses: tcp },
+  ]);
+  store.dispatch(setHidProp(['VID', 1]));
+  store.dispatch(setHidProp(['PID', 1]));
+  store.dispatch(setHidProp(['minBrightness', 0]));
+  store.dispatch(setHidProp(['brightness', level]));
+  if (usbControllers) await connect(a);
+  command.mockClear();
+  return store;
+}
+
+const levels = (path: string) =>
+  command.mock.calls.filter(([arg]) => arg.path === path).map(([arg]) => arg.value);
+
+it('sends every HID step at 30 Hz to three independent TCP screens including zero and the final level', async () => {
+  const store = await setupKnob(90);
+  const delayed = Promise.withResolvers<void>();
+  command.mockReturnValueOnce(delayed.promise);
+  for (let i = 0; i < 180; i++) {
+    store.dispatch(i < 90 ? brightnessDown() : brightnessUp());
+    await vi.advanceTimersByTimeAsync(i % 3 === 2 ? 34 : 33);
+  }
+  delayed.resolve();
+  await vi.advanceTimersByTimeAsync(100);
+  for (const path of tcp) {
+    expect(levels(path)).toEqual(Array.from({ length: 180 }, (_, i) => Math.abs(i - 89)));
+  }
+  expect(command.mock.calls.every(([arg]) => arg.screen === -1)).toBe(true);
+});
+
+it('keeps the turning point and final level when a USB write blocks during a fast spin', async () => {
+  const store = await setupKnob(4, [a.path]);
+  const slow = Promise.withResolvers<void>();
+  command.mockImplementation(({ path }) => (path === a.path ? slow.promise : undefined));
+  store.dispatch(brightnessDown());
+  expect(levels(a.path)).toEqual([3]);
+  for (let i = 0; i < 6; i++) {
+    store.dispatch(i < 3 ? brightnessDown() : brightnessUp());
+    await vi.advanceTimersByTimeAsync(5);
+  }
+  await vi.advanceTimersByTimeAsync(100);
+  expect(levels(a.path)).toEqual([3]);
+  expect(levels(tcp[0])).toEqual([3, 0, 3]);
+  slow.resolve();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(levels(a.path)).toEqual([3, 0, 3]);
+});
+
+it('drops a queued brightness peak when a new overheat limit arrives', async () => {
+  const { store, connect } = await setup([screen(1, 50, [a.path])], false, undefined, true);
+  let maxBrightness = 100;
+  vi.stubGlobal('config', {
+    get: async () => ({
+      screens: { 1: { aggregations: [90, 90, 90], maxBrightness, timestamp: Date.now() } },
+    }),
+  });
+  await connect(a);
+  command.mockClear();
+  const send = async (limit: number) => {
+    maxBrightness = limit;
+    void store.dispatch(updateBrightness());
+    await vi.advanceTimersByTimeAsync(1);
+  };
+  await send(20);
+  await send(50);
+  await send(45);
+  await send(10);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(levels(a.path)).toEqual([20, 10]);
+});
+
+it('keeps the newest thermal limit across late reads and equivalent TCP addresses', async () => {
+  const { store } = await setup(
+    [
+      { ...screen(1, 80), addresses: ['192.0.2.1'] },
+      { ...screen(2, 70), addresses: [tcp[0]] },
+    ],
+    false,
+    undefined,
+    true,
+  );
+  const reading = (maxBrightness: number) => ({
+    screens: { 1: { aggregations: [90, 90, 90], maxBrightness, timestamp: Date.now() } },
+  });
+  const slow = Promise.withResolvers<ReturnType<typeof reading>>();
+  vi.stubGlobal('config', {
+    get: vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValue(reading(10)),
+  });
+  const first = store.dispatch(updateBrightness(2));
+  await store.dispatch(updateBrightness()).unwrap();
+  expect(command).toHaveBeenCalledExactlyOnceWith({ path: tcp[0], screen: -1, value: 10 });
+  slow.resolve(reading(75));
+  await vi.advanceTimersByTimeAsync(100);
+  await first.unwrap();
+  expect(levels(tcp[0])).toEqual([10, 10]);
+});
+
+it('bounds unanswered TCP writes without slowing other controllers and flushes the latest level', async () => {
+  const store = await setupKnob(60);
+  const stalled = Promise.withResolvers<void>();
+  command.mockImplementation(({ path }) => (path === tcp[0] ? stalled.promise : undefined));
+  for (let i = 0; i < 50; i++) {
+    store.dispatch(brightnessDown());
+    await vi.advanceTimersByTimeAsync(35);
+  }
+  expect(levels(tcp[0])).toHaveLength(30);
+  expect(levels(tcp[1])).toHaveLength(50);
+  stalled.resolve();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(levels(tcp[0])).toHaveLength(31);
+  expect(levels(tcp[0]).at(-1)).toBe(10);
+});
+
+it('discards a delayed USB update when the controller is disconnected', async () => {
+  const store = await setupKnob(4, [a.path]);
+  store.dispatch(brightnessDown());
+  store.dispatch(brightnessDown());
+  store.dispatch(connected([]));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(levels(a.path)).toEqual([3]);
+  expect(levels(tcp[0])).toEqual([3, 2]);
+});
+
+it('surfaces a rejected command without blocking the next update', async () => {
+  const store = await setupKnob(4);
+  command.mockResolvedValueOnce({ error: { message: 'No ACK' } });
+  await expect(store.dispatch(updateBrightness()).unwrap()).rejects.toMatchObject({
+    message: 'No ACK',
+  });
+  store.dispatch(brightnessUp());
+  await vi.advanceTimersByTimeAsync(100);
+  expect(levels(tcp[0])).toEqual([4, 5]);
 });
 
 it('uses only explicitly bound ports with or without network discovery and reconnects only that port', async () => {

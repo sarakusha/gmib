@@ -276,10 +276,12 @@ it('keeps the strictest active limit on a shared Minihost even when only the bri
   expect(command).toHaveBeenCalledWith(first, 'brightness', 15);
   expect(command).toHaveBeenCalledWith(second, 'brightness', 75);
   command.mockClear();
+  await vi.advanceTimersByTimeAsync(34);
   await store.dispatch(updateBrightness(2));
   expect(command).toHaveBeenCalledWith(first, 'brightness', 15);
   expect(command).toHaveBeenCalledWith(second, 'brightness', 75);
   command.mockClear();
+  await vi.advanceTimersByTimeAsync(34);
   await store.dispatch(updateBrightness(1));
   expect(command).toHaveBeenCalledExactlyOnceWith(first, 'brightness', 15);
 });
