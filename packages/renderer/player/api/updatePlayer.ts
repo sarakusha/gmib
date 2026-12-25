@@ -1,8 +1,10 @@
+import { createSelector } from '@reduxjs/toolkit';
 import { setupListeners } from '@reduxjs/toolkit/query';
 import debugFactory from 'debug';
 import type { SetStateAction } from 'react';
 
 import { supportsFeature } from '/@common/capabilities';
+import { getNextPlaylistItemId } from '/@common/playlist';
 import { getUrl, host, isRemoteSession, port, version } from '/@common/remote';
 import type { Player } from '/@common/video';
 
@@ -56,18 +58,16 @@ const getFirstItemFactory =
       : undefined;
   };
 
-const getNextItemFactory =
-  (getState: () => RootState) =>
-  (playlistId?: number | null, current?: string): string | undefined => {
-    const playlistsData = selectPlaylistData(getState()).data;
-    if (!playlistId || !playlistsData) return undefined;
-    const playlist = selectPlaylistById(playlistsData, playlistId);
-    if (!playlist || playlist.items.length === 0) return undefined;
-    if (!current) return playlist.items[0].id;
-    const index = playlist.items.findIndex(item => item.id === current);
-    const next = (index + 1) % playlist.items.length;
-    return playlist.items[next].id;
-  };
+export const selectNextTrack = createSelector(
+  [selectPlayersData, selectPlaylistData],
+  ({ data: players }, { data: playlists }) => {
+    const player = players && selectPlayer(players, sourceId);
+    if (!player?.playlistId || !playlists) return undefined;
+    const playlist = selectPlaylistById(playlists, player.playlistId);
+    const id = playlist && getNextPlaylistItemId(playlist.items, player.current);
+    return id ? { id, restart: id === player.current } : undefined;
+  },
+);
 
 const isValidItemFactory =
   (getState: () => RootState) =>
@@ -106,20 +106,13 @@ const updatePlayer =
 export const playerPlay = () => updatePlayer(sourceId, props => ({ ...props, autoPlay: true }));
 export const playerPause = () => updatePlayer(sourceId, props => ({ ...props, autoPlay: false }));
 export const playerNext = (): AppThunk => (dispatch, getState) => {
-  const playersData = selectPlayersData(getState()).data;
-  const player = playersData && selectPlayer(playersData, sourceId);
-  const next = getNextItemFactory(getState)(player?.playlistId, player?.current);
-  if (next && next === player?.current) {
+  const next = selectNextTrack(getState());
+  if (!next) return;
+  if (next.restart) {
     window.mediaStream.seek?.(0);
     dispatch(setPosition(0));
   }
-  dispatch(
-    updatePlayer(sourceId, props => ({
-      ...props,
-      current: getNextItemFactory(getState)(props.playlistId, props.current),
-      autoPlay: true,
-    })),
-  );
+  dispatch(updatePlayer(sourceId, props => ({ ...props, current: next.id, autoPlay: true })));
   dispatch(setPlaybackState('playing'));
 };
 export const playerStop = (): AppThunk => dispatch => {
