@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import type * as Core from '@nibus/core';
+import { Devices } from '@nibus/core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type Config, configFromClient } from '/@common/config';
@@ -69,6 +70,51 @@ describe('Minihost telemetry', () => {
     vi.restoreAllMocks();
     host.isRemoteSession = true;
   });
+
+  it.each(['minihost_v2.06b', 'minihost3'])(
+    'uses numeric %s dimensions for temperature polls and respects manual coordinates',
+    async mib => {
+      host.isRemoteSession = false;
+      const controller = new Devices().create(id, mib);
+      Object.assign(controller, { hres: 64, vres: 32, moduleHres: 32, moduleVres: 32 });
+      findDeviceById.mockReturnValue(controller);
+      vi.spyOn(controller, 'drain').mockResolvedValue([]);
+      vi.spyOn(controller, 'write').mockResolvedValue([]);
+      const upload = vi.spyOn(controller, 'upload').mockResolvedValue(reading(40));
+      const poll = telemetry(id);
+      const selectors = [Minihost3Selector.Temperature];
+      const modules = await poll.start({ selectors });
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(modules.map(({ x, y }) => [x, y])).toEqual([
+        [0, 0],
+        [1, 0],
+      ]);
+      expect(send).toHaveBeenCalledTimes(2);
+
+      // Re-read the current device limits on each poll, including wider controllers.
+      controller.hres = 960;
+      controller.vres = 97;
+      controller.setRawValue('maxModulesH', 32, false);
+      controller.setRawValue('maxModulesV', 2, false);
+      upload.mockClear();
+      const wide = await poll.start({ selectors });
+      expect(upload).toHaveBeenCalledTimes(60);
+      expect(wide).toContainEqual(expect.objectContaining({ x: 29, y: 1 }));
+
+      controller.hres = 32;
+      controller.vres = 1280;
+      controller.setRawValue('maxModulesV', 40, false);
+      upload.mockClear();
+      const tall = await poll.start({ selectors });
+      expect(upload).toHaveBeenCalledTimes(40);
+      expect(tall).toContainEqual(expect.objectContaining({ x: 0, y: 39 }));
+
+      upload.mockClear();
+      const manual = await poll.start({ selectors, xMin: 31, xMax: 31, yMin: 0, yMax: 0 });
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(manual).toMatchObject([{ x: 31, y: 0 }]);
+    },
+  );
 
   it('reserves one timestamp per poll and address even in the same millisecond', async () => {
     const now = 1_800_000_000_000;

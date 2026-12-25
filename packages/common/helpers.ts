@@ -264,13 +264,43 @@ export type ValueState<T extends ValueType = ValueType> = {
   raw: T;
   error?: string;
 };
-export const isPositiveNumber = (state?: ValueState): state is ValueState<number> =>
-  typeof state?.value === 'number' && state.value > 0;
 
-export const calcMaxValue = (screen: ValueState, module: ValueState, max: number): number => {
-  if (!isPositiveNumber(screen) || !isPositiveNumber(module)) return max;
-  return Math.min(Math.ceil(screen.value / module.value), max);
+// NiBUS exposes scalar properties. The diagnostics tab stores them in ValueState.
+type MinihostDimension = ValueType | ValueState | undefined;
+
+const readDimension = (property: MinihostDimension): number | undefined => {
+  const value = typeof property === 'object' ? property?.value : property;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 };
+
+// Both Minihost 2.06b and 3 report max_modules_h and max_modules_v as unsigned bytes.
+const MAX_MODULE_COUNT = 0xff;
+const moduleLimit = (property: MinihostDimension, fallback: number): number => {
+  const limit = readDimension(property);
+  return limit !== undefined && limit <= MAX_MODULE_COUNT ? limit : fallback;
+};
+
+export const calcMaxValue = (
+  screen: MinihostDimension,
+  module: MinihostDimension,
+  max: number,
+): number => {
+  const size = readDimension(screen);
+  const unit = readDimension(module);
+  return size && unit ? Math.min(Math.ceil(size / unit), max) : max;
+};
+
+export const getMinihostGrid = (device: Record<string, MinihostDimension>) => {
+  const maxColumns = moduleLimit(device.maxModulesH, XMAX);
+  const maxRows = moduleLimit(device.maxModulesV, YMAX);
+  return {
+    columns: calcMaxValue(device.hres, device.moduleHres, maxColumns),
+    rows: calcMaxValue(device.vres, device.moduleVres, maxRows),
+    maxColumns,
+    maxRows,
+  };
+};
+
 export type IModuleInfo<T> = {
   x: number;
   y: number;

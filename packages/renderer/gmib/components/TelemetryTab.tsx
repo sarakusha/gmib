@@ -7,14 +7,11 @@ import { useDevice, useSelector } from '../store';
 
 import type { IModuleInfo, Minihost2Info, Minihost3Info } from '/@common/helpers';
 import {
-  calcMaxValue,
   getEnumValues,
+  getMinihostGrid,
   getStatesAsync,
-  isPositiveNumber,
   Minihost3Selector,
   noop,
-  XMAX,
-  YMAX,
 } from '/@common/helpers';
 
 import { selectCurrentDeviceId, selectCurrentTab } from '../store/selectors';
@@ -42,22 +39,18 @@ const VRange = styled(Range)(({ theme }) => ({
 
 const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
   const { mib, props = {}, isBusy = 0 } = useDevice(id) ?? {};
-  const { hres, vres, moduleHres, moduleVres, maxModulesH, maxModulesV } = props ?? {};
-  const [[xMin, xMax], setX] = useState([0, XMAX - 1]);
-  const [[yMin, yMax], setY] = useState([0, YMAX - 1]);
+  const { columns, rows, maxColumns, maxRows } = getMinihostGrid(props);
+  const [[xMin, xMax], setX] = useState([0, columns - 1]);
+  const [[yMin, yMax], setY] = useState([0, rows - 1]);
   const [selectors, setSelectors] = useState(new Set(getEnumValues(Minihost3Selector)));
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    setX([
-      0,
-      calcMaxValue(hres, moduleHres, isPositiveNumber(maxModulesH) ? maxModulesH.value : XMAX) - 1,
-    ]);
-    setY([
-      0,
-      calcMaxValue(vres, moduleVres, isPositiveNumber(maxModulesV) ? maxModulesV.value : YMAX) - 1,
-    ]);
-  }, [hres, vres, moduleHres, moduleVres, maxModulesH, maxModulesV]);
+    setX([0, columns - 1]);
+  }, [id, columns, maxColumns]);
+  useEffect(() => {
+    setY([0, rows - 1]);
+  }, [id, rows, maxRows]);
 
   const [dirv, dirh] =
     mib === 'minihost3'
@@ -172,7 +165,7 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
       </Paper>
       <HRange
         min={0}
-        max={((maxModulesH?.value as number) ?? XMAX) - 1}
+        max={maxColumns - 1}
         value={[xMin, xMax]}
         valueLabelDisplay="auto"
         onChange={(_, x) => setX(x as [number, number])}
@@ -181,7 +174,7 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
       />
       <VRange
         min={0}
-        max={YMAX - 1}
+        max={maxRows - 1}
         value={[yMin, yMax]}
         valueLabelDisplay="auto"
         onChange={(_, y) => setY(y as [number, number])}

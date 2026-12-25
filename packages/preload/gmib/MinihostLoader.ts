@@ -3,7 +3,7 @@ import type { IDevice, NibusError } from '@nibus/core';
 import type { RunnableEvents } from '/@common/Runnable';
 import Runnable from '/@common/Runnable';
 import type { IModuleInfo, LoaderOptions } from '/@common/helpers';
-import { calcMaxValue, isPositiveNumber, XMAX, YMAX } from '/@common/helpers';
+import { getMinihostGrid } from '/@common/helpers';
 
 interface MinihostPollOptions<T> extends LoaderOptions {
   onColumn?: (column: IModuleInfo<T>[]) => void;
@@ -74,20 +74,12 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
   }
 
   async runImpl(options: MinihostPollOptions<T>): Promise<IModuleInfo<T>[]> {
-    const { hres, vres, moduleHres, moduleVres, maxModulesH, maxModulesV } = this.device;
+    const { columns, rows } = getMinihostGrid(this.device);
     const {
       xMin = 0,
-      xMax = calcMaxValue(
-        hres,
-        moduleHres,
-        isPositiveNumber(maxModulesH) ? maxModulesH.value : XMAX,
-      ) - 1,
+      xMax = columns - 1,
       yMin = 0,
-      yMax = calcMaxValue(
-        vres,
-        moduleVres,
-        isPositiveNumber(maxModulesV) ? maxModulesV.value : YMAX,
-      ) - 1,
+      yMax = rows - 1,
       selectors,
       onColumn,
     } = options;
