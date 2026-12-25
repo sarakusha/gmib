@@ -86,6 +86,8 @@ class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
       if (this.#advertisements.has(responder)) continue;
       const { instance, address } = responder;
       const advertisement = instance.publish({
+        // Without probing, the registry snapshots records synchronously on start.
+        autoStart: false,
         name: options.name,
         host: options.host,
         type: options.type,
@@ -103,6 +105,7 @@ class CombinedAdvertisement extends EventEmitter<AdvertisementEvents> {
         this.#announced = true;
         this.emit('up');
       });
+      advertisement.start();
     }
   };
 

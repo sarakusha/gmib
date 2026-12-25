@@ -18,16 +18,21 @@ class Responder {
   readonly find = vi.fn(() =>
     Object.assign(new EventEmitter(), { stop: vi.fn(), update: vi.fn(), expire: vi.fn() }),
   );
-  readonly publish = vi.fn((options: ServiceOptions) =>
-    Object.assign(new EventEmitter(), {
+  readonly packets: { type: string; data: string }[][] = [];
+  readonly publish = vi.fn((options: ServiceOptions & { autoStart?: boolean }) => {
+    const advertisement = Object.assign(new EventEmitter(), {
       txt: options.txt,
       records: () => addresses.map(data => ({ type: 'A', data })),
       activated: true,
       published: true,
       stop: vi.fn((done?: () => void) => done?.()),
-      start: vi.fn(),
-    }),
-  );
+      start: vi.fn(() => {
+        this.packets.push(advertisement.records());
+      }),
+    });
+    if (options.autoStart !== false) advertisement.start();
+    return advertisement;
+  });
 
   constructor(readonly options: { interface?: string }) {
     responders.push(this);
@@ -81,6 +86,10 @@ it('elects from the newest announcement of each name, falling back only when tha
 it('moves active and new publications and browsers together while reusing unchanged sockets', () => {
   const browser = bonjour.find({ type: 'novastar' });
   const publication = bonjour.publish(service);
+  expect(responders.map(item => item.packets[0])).toEqual([
+    [{ type: 'A', data: first }],
+    [{ type: 'A', data: second }],
+  ]);
   publication.updateTxt({ role: 'master' });
   const [a, b] = responders.map(responder => responder.find.mock.results[0].value);
   const old = responders[0].publish.mock.results[0].value;
@@ -126,7 +135,7 @@ it('never revives a detached TXT restart, stopped browser or withdrawn publicati
   addresses = [];
   browser.update();
   finish();
-  expect(ad.start).not.toHaveBeenCalled();
+  expect(ad.start).toHaveBeenCalledOnce();
   expect(responders[1].options.interface).toBeUndefined();
   expect(responders[1].find).toHaveBeenCalledOnce();
   browser.stop();

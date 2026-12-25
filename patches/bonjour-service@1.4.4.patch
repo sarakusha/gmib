@@ -48,3 +48,84 @@ index d49e32b..7d4b2f7 100644
              data: service.fqdn
          };
      }
+diff --git a/dist/lib/service.d.ts b/dist/lib/service.d.ts
+--- a/dist/lib/service.d.ts
++++ b/dist/lib/service.d.ts
+@@ -11,4 +11,5 @@
+     txt?: KeyValue;
+     probe?: boolean;
++    autoStart?: boolean;
+     disableIPv6?: boolean;
+ }
+diff --git a/dist/lib/registry.js b/dist/lib/registry.js
+--- a/dist/lib/registry.js
++++ b/dist/lib/registry.js
+@@ -22,4 +22,5 @@
+                 return;
+             service.activated = true;
++            const publication = service.publication = {};
+             registry.services.push(service);
+             if (!(service instanceof service_1.default))
+@@ -27,4 +28,6 @@
+             if (probe) {
+                 registry.probe(registry.server.mdns, service, (exists) => {
++                    if (service.publication !== publication || service.destroyed)
++                        return;
+                     if (exists) {
+                         if (service.stop !== undefined)
+@@ -52,5 +55,6 @@
+                 registry.services.splice(index, 1);
+         }
+-        service.start();
++        if (config.autoStart !== false)
++            service.start();
+         return service;
+     }
+@@ -63,10 +67,11 @@
+     }
+     probe(mdns, service, callback) {
++        const publication = service.publication;
+         var sent = false;
+         var retries = 0;
+         var timer;
+         const send = () => {
+-            if (!service.activated || service.destroyed)
+-                return;
++            if (!service.activated || service.destroyed || publication !== service.publication)
++                return done(false);
+             mdns.query(service.fqdn, 'ANY', function () {
+                 sent = true;
+@@ -94,10 +99,14 @@
+     announce(server, service) {
+         var delay = 1000;
+-        var packet = service.records();
++        const publication = service.publication;
++        const packet = publication.records = service.records();
++        const active = () => service.activated && !service.destroyed && service.publication === publication;
+         server.register(packet);
+         const broadcast = () => {
+-            if (!service.activated || service.destroyed)
++            if (!active())
+                 return;
+             server.mdns.respond(packet, function () {
++                if (!active())
++                    return;
+                 if (!service.published) {
+                     service.activated = true;
+@@ -119,5 +128,7 @@
+         var records = services.flatMap(function (service) {
+             service.activated = false;
+-            var records = service.records();
++            const announced = service.publication && service.publication.records;
++            service.publication = undefined;
++            var records = announced ? announced.map(record => ({ ...record })) : service.records();
+             records.forEach((record) => {
+                 record.ttl = 0;
+@@ -130,5 +141,6 @@
+         server.mdns.respond(records, function () {
+             services.forEach(function (service) {
+-                service.published = false;
++                if (!service.publication)
++                    service.published = false;
+             });
+             if (typeof callback === "function") {

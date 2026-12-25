@@ -14,7 +14,7 @@ patchedDependencies:
   '@nibus/service@6.1.1': 7acb146e52b45b6e7a2e75b47511b972408ebcad0a1db89ec68de8ec61d5f795
   '@novastar/codec@3.0.0': c66389faa133932efdbfa8364e8cf1350c17af9e2b90541d5b3fb9bd6703556c
   '@novastar/screen@3.4.0': f7bf08c92b1308e7b22b7134c4fc463a272577df1ce8e1743b21e83cd38454e8
-  bonjour-service@1.4.4: 51b83af7fd74c8e4ef17cb25b0a16b6957fdd7071a203e88a0a6ac9f46b6200f
+  bonjour-service@1.4.4: 72081aa753c9e2de9fa314e747ebb50b22c23ee732ddf225b39fcc95e065834c
 
 importers:
 
@@ -103,7 +103,7 @@ importers:
         version: 2.4.0
       bonjour-service:
         specifier: 1.4.4
-        version: 1.4.4(patch_hash=51b83af7fd74c8e4ef17cb25b0a16b6957fdd7071a203e88a0a6ac9f46b6200f)
+        version: 1.4.4(patch_hash=72081aa753c9e2de9fa314e747ebb50b22c23ee732ddf225b39fcc95e065834c)
       call-bind-apply-helpers:
         specifier: ^1.0.2
         version: 1.0.2
@@ -7963,7 +7963,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  bonjour-service@1.4.4(patch_hash=51b83af7fd74c8e4ef17cb25b0a16b6957fdd7071a203e88a0a6ac9f46b6200f):
+  bonjour-service@1.4.4(patch_hash=72081aa753c9e2de9fa314e747ebb50b22c23ee732ddf225b39fcc95e065834c):
     dependencies:
       fast-deep-equal: 3.1.3
       multicast-dns: 7.2.5
