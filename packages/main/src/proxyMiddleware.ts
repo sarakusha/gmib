@@ -38,17 +38,27 @@ import { getOutgoingSecret } from './secret';
 type ProxyOptions = {
   readonly fqdn: string;
   readonly host: string;
+  hosts: string[];
   readonly port: number;
   readonly identifier: string;
   readonly version?: string;
+  readonly credentialsReady: Promise<void>;
+  getKey(): Buffer | undefined;
+  secret(value: bigint): void;
 };
 
-type Proxy = RequestHandler<Request, Response> &
-  ProxyOptions & {
-    readonly credentialsReady: Promise<void>;
-    getKey(): Buffer | undefined;
-    secret(value: bigint): void;
-  };
+type Proxy = ProxyOptions & {
+  readonly forward: RequestHandler<Request, Response>;
+  unavailable: boolean;
+};
+
+type MasterSnapshot = {
+  proxy: Proxy;
+  network: Novastar[];
+  issue?: 'auth' | 'unavailable';
+};
+
+const pendingLists = new WeakMap<Proxy, Promise<MasterSnapshot>>();
 
 const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:proxy`);
 
@@ -163,10 +173,11 @@ const getLocalPeer = (): MasterElectionPeer => ({
   version,
 });
 
-const getMasterHost = (remote: RemoteService): string => getServiceHosts(remote)[0];
+const getMasterHosts = (remote: RemoteService): string[] =>
+  getServiceHosts(remote).filter(address => isIPv4(address) && !isLocalhost(address));
 
 const isLocalService = (remote: RemoteService): boolean =>
-  remote.txt.identifier === identifier || isLocalhost(getMasterHost(remote));
+  remote.txt.identifier === identifier || !getMasterHosts(remote).length;
 
 const rememberRemoteGmib = (remote: RemoteService): void => {
   const addresses = remote.addresses.filter(isIPv4);
@@ -220,9 +231,7 @@ const tryCreateMasterBrowser = () => {
         strongest = selectStrongest(browser.services, 'master');
       }
       if (strongest && shouldYieldMasterRole(getLocalPeer(), getRemotePeer(strongest))) {
-        debug(
-          `yield to ${getRemotePeer(strongest).role} ${getMasterHost(strongest)}:${strongest.port}`,
-        );
+        debug(`yield to ${getRemotePeer(strongest).role} ${strongest.fqdn}:${strongest.port}`);
         // A stronger candidate may still be settling. Only proxy to a promoted host.
         void stopMasterService();
         if (getRemotePeer(strongest).role === 'master') createProxy(strongest);
@@ -290,19 +299,9 @@ function signedHeaders(secret: Buffer | undefined, method: string, url: string, 
   return headers;
 }
 
-const createProxy = (remote: RemoteService) => {
-  rememberRemoteGmib(remote);
-  const host = getMasterHost(remote);
-  const { port } = remote;
-  const { identifier } = remote.txt;
+const bindProxy = (options: ProxyOptions): Proxy => {
+  const { host, port, identifier, getKey } = options;
   const remoteTarget = `${host}:${port}`;
-  let secret: Buffer | undefined;
-  const credentialsReady = getOutgoingSecret(identifier)
-    .then(value => {
-      // A login can complete while the initial database lookup is pending.
-      secret ??= value;
-    })
-    .catch(() => debug('Cannot load NovaStar master credentials'));
   const handler = createProxyMiddleware<Request, Response>({
     target: `http://${remoteTarget}${remotePath}`,
     changeOrigin: true,
@@ -323,7 +322,7 @@ const createProxy = (remote: RemoteService) => {
         for (const header of ['X-NI-Identifier', 'X-NI-Timestamp', 'X-NI-Signature']) {
           proxyReq.removeHeader(header);
         }
-        const signed = signedHeaders(secret, req.method, remotePath + req.url, req.body);
+        const signed = signedHeaders(getKey(), req.method, remotePath + req.url, req.body);
         for (const [name, value] of Object.entries(signed)) proxyReq.setHeader(name, value);
         /**
          * https://github.com/chimurai/http-proxy-middleware/issues/40#issuecomment-249430255
@@ -354,17 +353,38 @@ const createProxy = (remote: RemoteService) => {
           }
         }
         // A failed request to the previous master must not reset its replacement.
-        if (masterProxy !== handler || isClosing) return;
+        if (masterProxy?.forward !== handler || isClosing) return;
+        // A command may already have reached the controller. Only refresh the
+        // list, which can select a different address for future commands.
+        if (masterProxy.hosts.length > 1) {
+          master.emit('novastarSourceChanged');
+          return;
+        }
         releaseProxy();
         clearTimeout(timeout);
         timeout = setTimeout(tryCreateMasterBrowser, MASTER_ELECTION_SETTLE_MS).unref();
       },
     },
   });
-  masterProxy = Object.assign(handler, {
+  return { ...options, forward: handler, unavailable: false };
+};
+
+const createProxy = (remote: RemoteService, hosts = getMasterHosts(remote)) => {
+  if (!hosts.length) return;
+  rememberRemoteGmib(remote);
+  const { identifier } = remote.txt;
+  let secret: Buffer | undefined;
+  const credentialsReady = getOutgoingSecret(identifier)
+    .then(value => {
+      // A login can complete while the initial database lookup is pending.
+      secret ??= value;
+    })
+    .catch(() => debug('Cannot load NovaStar master credentials'));
+  masterProxy = bindProxy({
     fqdn: remote.fqdn,
-    host,
-    port,
+    host: hosts[0],
+    hosts,
+    port: remote.port,
     identifier,
     version: getRemotePeer(remote).version,
     credentialsReady,
@@ -417,20 +437,28 @@ const reconcileMasters = (announcement?: RemoteService): void => {
       void master.closeNetwork();
     }
   }
+  const hosts = getMasterHosts(strongest);
+  const current = masterProxy;
   if (
-    masterProxy?.fqdn === strongest.fqdn &&
-    masterProxy.identifier === peer.identifier &&
-    masterProxy.port === strongest.port &&
-    masterProxy.version === peer.version &&
-    masterProxy.host === getMasterHost(strongest)
-  )
+    current?.fqdn === strongest.fqdn &&
+    current.identifier === peer.identifier &&
+    current.port === strongest.port &&
+    current.version === peer.version &&
+    hosts.includes(current.host)
+  ) {
+    // Keep the selected route when the same master reorders its A records.
+    const added = hosts.some(host => !current.hosts.includes(host));
+    current.hosts = hosts;
+    if (added && (current.unavailable || pendingLists.has(current)))
+      master.emit('novastarSourceChanged');
     return;
-  createProxy(strongest);
+  }
+  createProxy(strongest, hosts);
 };
 
 const handleRemoteService = (remote: RemoteService): void => {
   rememberRemoteGmib(remote);
-  if (isLocalService(remote)) return;
+  if (isLocalService(remote) && masterProxy?.fqdn !== remote.fqdn) return;
   // Keep the old master serving until the winning candidate announces its promotion.
   if (getRemotePeer(remote).role === 'master' || masterProxy?.fqdn === remote.fqdn)
     reconcileMasters(remote);
@@ -439,7 +467,7 @@ const handleRemoteService = (remote: RemoteService): void => {
 browser.on('up', handleRemoteService);
 browser.on('update', handleRemoteService);
 browser.on('down', remote => {
-  debug(`master service down ${getMasterHost(remote)}:${remote.port}`);
+  debug(`master service down ${remote.fqdn}:${remote.port}`);
   forgetRemoteGmib(remote);
   if (isLocalService(remote) || isMaster || (masterProxy && masterProxy.fqdn !== remote.fqdn))
     return;
@@ -542,6 +570,7 @@ ipcMain.handle('openNovastarMaster', (event, address: unknown) => {
 ipcMain.on('setRemoteSecret', (_, identifier: string, secret: bigint | null) => {
   if (masterProxy && masterProxy.identifier === identifier && secret) {
     masterProxy.secret(secret);
+    pendingLists.delete(masterProxy);
     master.emit('novastarSourceChanged');
   }
 });
@@ -563,42 +592,111 @@ function novastarFeature(method: string, path: string) {
 const isSerialPath = (path: unknown): boolean =>
   typeof path === 'string' && (path.includes('/') || /^COM\d+$/i.test(path));
 
-const getProxiedList = async (proxy: Proxy, res: Response): Promise<void> => {
-  const address = proxy.host + ':' + proxy.port;
-  let network: Novastar[] = [];
-  let issue: 'auth' | 'unavailable' | undefined;
-  try {
-    await proxy.credentialsReady;
-    if (proxy === masterProxy) {
-      const response = await fetch('http://' + address + remotePath, {
-        headers: signedHeaders(proxy.getKey(), 'GET', remotePath),
-        redirect: 'error',
-        signal: AbortSignal.timeout(MASTER_CONNECT_TIMEOUT_MS),
-      });
-      if (!response.ok) {
-        issue = response.status === 401 ? 'auth' : 'unavailable';
-        await response.body?.cancel();
-      } else {
-        const devices: Novastar[] = await response.json();
-        network = devices.filter(device => !device.isSerial && !isSerialPath(device.path));
+// HTTP errors are final, even if discarding the error body fails.
+const getMasterResource = async (
+  url: string,
+  signal: AbortSignal,
+  headers?: Record<string, string>,
+) => {
+  const response = await fetch(url, { headers, redirect: 'manual', signal });
+  if (response.ok) return { status: response.status, body: await response.text() };
+  await response.body?.cancel().catch(error => debug('Discarding %s: %s', url, error));
+  return { status: response.status, body: undefined };
+};
+
+const canReadMaster = (proxy: Proxy) =>
+  proxy === masterProxy && !isClosing && !switchingTransport && !useLocalNovastar;
+
+const readMasterList = async (proxy: Proxy): Promise<MasterSnapshot> => {
+  const hosts = [proxy.host, ...proxy.hosts.filter(host => host !== proxy.host)];
+  const key = proxy.getKey();
+  const current = (host: string) =>
+    canReadMaster(proxy) && proxy.getKey() === key && proxy.hosts.includes(host);
+  const deadline = performance.now() + MASTER_CONNECT_TIMEOUT_MS;
+  for (const [index, host] of hosts.entries()) {
+    if (!current(host)) continue;
+    // Share one deadline. Unused time from a fast failure goes to the remaining routes.
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    const signal = AbortSignal.timeout(Math.ceil(remaining / (hosts.length - index)));
+    const origin = `http://${host}:${proxy.port}`;
+    let result;
+    try {
+      if (host !== proxy.host) {
+        // An old DHCP lease may already belong to another GMIB. Check its
+        // public identifier before sending a signed request or switching.
+        if (!proxy.identifier) break;
+        const identity = await getMasterResource(origin + '/api/identifier', signal);
+        if (identity.body === undefined) break;
+        if (identity.body.trim() !== proxy.identifier) {
+          debug('Ignoring a different GMIB at %s', origin);
+          continue;
+        }
+        if (!current(host)) continue;
       }
+      result = await getMasterResource(
+        origin + remotePath,
+        signal,
+        signedHeaders(key, 'GET', remotePath),
+      );
+    } catch (error) {
+      debug('Cannot read NovaStar master list from %s: %O', origin, error);
+      continue;
     }
-  } catch (error) {
-    debug('Cannot read NovaStar master list: %s', error);
-    issue = 'unavailable';
-    // Do not restart the election on a list failure. The same advertised master
-    // would otherwise trigger another automatic snapshot and repeat indefinitely.
+    if (!current(host)) continue;
+    let network: Novastar[] = [];
+    if (result.body !== undefined) {
+      try {
+        const devices: Novastar[] = JSON.parse(result.body);
+        if (!Array.isArray(devices) || devices.some(device => typeof device?.path !== 'string'))
+          break;
+        network = devices.filter(device => !device.isSerial && !isSerialPath(device.path));
+      } catch (error) {
+        debug('Invalid NovaStar master list from %s: %s', origin, error);
+        break;
+      }
+    } else if (result.status !== 401) break;
+
+    // A 401 is a reachable route for sign-in. Commands and the sign-in link
+    // must use the same address the renderer gets in x-from for its socket.
+    const selected = host === proxy.host ? proxy : bindProxy({ ...proxy, host });
+    if (selected !== proxy) {
+      debug('NovaStar master %s switched from %s to %s', proxy.fqdn, proxy.host, host);
+      masterProxy = selected;
+      master.emit('novastarSourceChanged');
+    }
+    return { proxy: selected, network, issue: result.status === 401 ? 'auth' : undefined };
   }
-  // Sample USB last so a hot-plug during a slow network read is not lost.
+  // Do not restart the election on failure: it would trigger the same read again.
+  return { proxy, network: [], issue: 'unavailable' };
+};
+
+// Multiple windows can request the same snapshot at once. Let one read decide
+// the route, but sample local USB separately for each caller after it finishes.
+const getProxiedList = async (proxy: Proxy, res: Response): Promise<void> => {
+  await proxy.credentialsReady;
+  const key = proxy.getKey();
+  let snapshot: MasterSnapshot | undefined;
+  if (canReadMaster(proxy)) {
+    let pending = pendingLists.get(proxy);
+    if (!pending) {
+      pending = readMasterList(proxy).finally(() => {
+        if (pendingLists.get(proxy) === pending) pendingLists.delete(proxy);
+      });
+      pendingLists.set(proxy, pending);
+    }
+    snapshot = await pending;
+  }
   const local = await master.getLocalSerials();
   if (res.destroyed) return;
-  if (proxy !== masterProxy) {
+  if (!snapshot || !canReadMaster(snapshot.proxy) || snapshot.proxy.getKey() !== key) {
     res.json(local);
     return;
   }
-  res.setHeader('x-from', address);
-  if (issue) res.setHeader('x-novastar-status', issue);
-  res.json([...local, ...network]);
+  snapshot.proxy.unavailable = snapshot.issue === 'unavailable';
+  res.setHeader('x-from', snapshot.proxy.host + ':' + snapshot.proxy.port);
+  if (snapshot.issue) res.setHeader('x-novastar-status', snapshot.issue);
+  res.json([...local, ...snapshot.network]);
 };
 
 const middleware = express.Router();
@@ -644,7 +742,7 @@ middleware.use('/novastar', async (req, res, next) => {
       res.sendStatus(404);
       return;
     }
-    void proxy(req, res, next);
+    void proxy.forward(req, res, next);
   } else {
     next();
   }

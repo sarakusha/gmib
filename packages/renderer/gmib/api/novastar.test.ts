@@ -203,6 +203,28 @@ describe('NovaStar local USB and network master', () => {
     },
   );
 
+  it('moves the event socket to the new master IP even with an unchanged device list', async () => {
+    const { api, store } = await load();
+    const { connectEvents } = await import('../../common/eventConnection');
+    const sockets = vi.mocked(connectEvents);
+    transport.baseQuery
+      .mockResolvedValueOnce(authorized())
+      .mockResolvedValue(authorized('192.168.10.2:9002'));
+    const list = store.dispatch(api.endpoints.getNovastars.initiate());
+    await list.unwrap();
+    const previous = sockets.mock.calls[1][1];
+    await list.refetch().unwrap();
+    expect(sockets.mock.results[1].value).toHaveBeenCalledOnce();
+    expect(sockets.mock.calls[2][0]).toBe('ws://192.168.10.2:9002');
+    previous.onMessage(event('add', { path: 'taurus:stale' }));
+    sockets.mock.calls[2][1].onMessage(event('add', remote));
+    const snapshot = () => api.endpoints.getNovastars.select()(store.getState()).data;
+    await vi.waitFor(() => expect(snapshot()?.ids).toEqual([local.path, remote.path]));
+    await list.refetch().unwrap();
+    expect(sockets).toHaveBeenCalledTimes(3);
+    store.dispatch(api.util.resetApiState());
+  });
+
   it('follows late network discovery after sign-in and ignores unrelated events and stale masters', async () => {
     const { api, store } = await load();
     const { connectEvents } = await import('../../common/eventConnection');

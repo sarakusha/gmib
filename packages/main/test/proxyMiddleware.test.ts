@@ -44,7 +44,7 @@ const master = {
   rank: 0.1,
   emit: vi.fn(),
   discoverSerial: vi.fn(async () => {}),
-  getLocalSerials: vi.fn(async () => [usb]),
+  getLocalSerials: vi.fn(() => Promise.resolve([usb])),
   closeNetwork: vi.fn(),
   registerGmibAddresses: vi.fn(),
   unregisterGmibAddresses: vi.fn(),
@@ -95,6 +95,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   app.emit('before-quit');
   ipc.removeAllListeners();
   app.removeAllListeners();
@@ -494,9 +495,11 @@ it.each([false, true])(
 
 async function withFollower(
   action: (url: string, upstream: express.Express, announce: () => void) => Promise<void>,
+  onRequest?: express.RequestHandler,
 ) {
   const { default: router } = await import('../src/proxyMiddleware');
   const app = express();
+  if (onRequest) app.use('/novastar', onRequest);
   app.use(express.json(), router);
   app.use('/novastar', (_req, res) => res.status(200).send('local'));
   const server = app.listen(0, '127.0.0.1');
@@ -510,6 +513,287 @@ async function withFollower(
     server.close();
   }
 }
+
+// Route the second loopback address to a separate endpoint on the test server.
+// This works on hosts where only 127.0.0.1 is bound. Both reads use real HTTP.
+const otherIp = '127.0.0.2';
+const localIp = '127.0.0.1';
+const announceRoutes = (url: string, addresses = [otherIp, localIp]) => {
+  const { port } = new URL(url);
+  const remote = { ...service, addresses, port: Number(port) };
+  const request = globalThis.fetch;
+  const attempts: string[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input, options) => {
+    const target = new URL(input instanceof Request ? input.url : input);
+    if (target.pathname.startsWith('/api/')) {
+      attempts.push(target.hostname + target.pathname);
+      if (target.hostname === otherIp)
+        return request(`http://${localIp}:${port}/other${target.pathname}`, options);
+      if (target.hostname !== localIp) throw new Error('Unexpected master ' + target.hostname);
+    }
+    return request(input, options);
+  });
+  const update = (next: string[]) => browser.emit('update', { ...remote, addresses: next });
+  browser.emit('up', remote);
+  return { attempts, update };
+};
+
+it('switches on a dropped connection, retains credentials and sends future commands only to the new route', async () => {
+  await withFollower(async (url, upstream) => {
+    const { host, port } = new URL(url);
+    const writes: unknown[] = [];
+    upstream.get('/other/api/novastar', req => req.socket.destroy());
+    upstream.get('/api/identifier', (req, res) => {
+      expect(req.headers['x-ni-signature']).toBeUndefined();
+      res.send('remote');
+    });
+    upstream.get('/api/novastar', (req, res) => {
+      if (!req.headers['x-ni-signature']) res.sendStatus(401);
+      else res.json([usb, { path: 'remote/COM2' }, t60]);
+    });
+    upstream.put('/api/novastar/brightness', (req, res) => {
+      writes.push({ body: req.body, signed: !!req.headers['x-ni-signature'] });
+      res.sendStatus(204);
+    });
+    const { attempts, update } = announceRoutes(url, [otherIp]);
+    update([otherIp, otherIp, '192.168.23.24', localIp]);
+    ipc.emit('setRemoteSecret', {}, 'remote', 0x1234n);
+    const result = await fetch(url);
+    expect(await result.json()).toEqual([usb, t60]);
+    expect(result.headers.get('x-from')).toBe(host);
+    expect(result.headers.get('x-novastar-status')).toBeNull();
+    expect(attempts).toEqual([
+      otherIp + '/api/novastar',
+      localIp + '/api/identifier',
+      localIp + '/api/novastar',
+    ]);
+    update([localIp, otherIp]);
+    update([otherIp, localIp]);
+    expect(await (await fetch(url)).json()).toEqual([usb, t60]);
+    expect(attempts.slice(3)).toEqual([localIp + '/api/novastar']);
+    expect(getOutgoingSecret).toHaveBeenCalledOnce();
+    const body = { path: t60.path, value: 42 };
+    const command = await fetch(url + '/brightness', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    expect(command.status).toBe(204);
+    expect(command.headers.get('x-from')).toBe(host);
+    expect(writes).toEqual([{ body, signed: true }]);
+    expect(createProxy).toHaveBeenCalledTimes(2);
+    update([otherIp]);
+    expect(createProxy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ target: `http://${otherIp}:${port}/api/novastar` }),
+    );
+  });
+});
+
+it('offers sign-in at the reachable address and keeps it after login', async () => {
+  await withFollower(async (url, upstream) => {
+    const { host, port } = new URL(url);
+    upstream.get('/other/api/novastar', req => req.socket.destroy());
+    upstream.get('/api/identifier', (_req, res) => res.send('remote'));
+    upstream.get('/api/novastar', (req, res) => {
+      if (req.headers['x-ni-signature']) res.json([t60]);
+      else res.sendStatus(401);
+    });
+    const { attempts } = announceRoutes(url);
+    const first = await fetch(url);
+    expect(first.headers.get('x-novastar-status')).toBe('auth');
+    expect(first.headers.get('x-from')).toBe(host);
+    expect(await first.json()).toEqual([usb]);
+    const open = ipc.handle.mock.calls.find(([key]) => key === 'openNovastarMaster')![1];
+    expect(open({}, otherIp + ':' + port)).toBe(false);
+    expect(open({}, host)).toBe(true);
+    expect(openGmibLink).toHaveBeenCalledExactlyOnceWith({ host: localIp, port: Number(port) - 1 });
+    ipc.emit('setRemoteSecret', {}, 'remote', 0x1234n);
+    expect(await (await fetch(url)).json()).toEqual([usb, t60]);
+    expect(attempts.slice(3)).toEqual([localIp + '/api/novastar']);
+  });
+});
+
+it('shares one failover across two windows while sampling local USB for each', async () => {
+  const arrived = Promise.withResolvers<void>();
+  let count = 0;
+  await withFollower(
+    async (url, upstream) => {
+      upstream.get('/other/api/novastar', async req => {
+        await arrived.promise;
+        req.socket.destroy();
+      });
+      upstream.get('/api/identifier', (_req, res) => res.send('remote'));
+      upstream.get('/api/novastar', (_req, res) => res.json([t60]));
+      const { attempts, update } = announceRoutes(url);
+      const responses = await Promise.all([fetch(url), fetch(url)]);
+      for (const response of responses) {
+        expect(response.headers.get('x-from')).toBe(new URL(url).host);
+        expect(await response.json()).toEqual([usb, t60]);
+      }
+      expect(master.getLocalSerials).toHaveBeenCalledTimes(2);
+      expect(attempts).toHaveLength(3);
+      expect(createProxy).toHaveBeenCalledTimes(2);
+      master.emit.mockClear();
+      update([localIp]);
+      update([otherIp, localIp]);
+      expect(master.emit).not.toHaveBeenCalled();
+    },
+    (_req, _res, next) => {
+      count += 1;
+      if (count === 2) arrived.resolve();
+      next();
+    },
+  );
+});
+
+it('does not reuse or publish a stale unauthorized read after login', async () => {
+  await withFollower(async (url, upstream) => {
+    const pending = Promise.withResolvers<express.Response>();
+    upstream.get('/api/novastar', (req, res) => {
+      if (req.headers['x-ni-signature']) res.json([t60]);
+      else pending.resolve(res);
+    });
+    const { attempts } = announceRoutes(url, [localIp, otherIp]);
+    const before = fetch(url);
+    const answer = await pending.promise;
+    ipc.emit('setRemoteSecret', {}, 'remote', 0x1234n);
+    expect(await (await fetch(url)).json()).toEqual([usb, t60]);
+    answer.sendStatus(401);
+    const stale = await before;
+    expect(stale.headers.has('x-novastar-status')).toBe(false);
+    expect(await stale.json()).toEqual([usb]);
+    expect(attempts).toEqual([localIp + '/api/novastar', localIp + '/api/novastar']);
+  });
+});
+
+it('refreshes an unavailable list once when a new route appears', async () => {
+  await withFollower(async (url, upstream) => {
+    upstream.get('/other/api/novastar', req => req.socket.destroy());
+    upstream.get('/api/identifier', (_req, res) => res.send('remote'));
+    upstream.get('/api/novastar', (_req, res) => res.json([t60]));
+    const { update } = announceRoutes(url, [otherIp]);
+    expect((await fetch(url)).headers.get('x-novastar-status')).toBe('unavailable');
+    master.emit.mockClear();
+    update([otherIp, localIp]);
+    update([localIp, otherIp]);
+    expect(master.emit).toHaveBeenCalledExactlyOnceWith('novastarSourceChanged');
+    expect(await (await fetch(url)).json()).toEqual([usb, t60]);
+  });
+});
+
+it.each([401, 403, 503, 302, 200])(
+  'does not retry HTTP %i or invalid JSON on another IP',
+  async status => {
+    await withFollower(async (url, upstream) => {
+      upstream.get('/api/novastar', (_req, res) => {
+        res.status(status).set('Location', '/api/identifier').send('invalid');
+      });
+      const { attempts } = announceRoutes(url, [localIp, otherIp]);
+      const response = await fetch(url);
+      expect(response.headers.get('x-novastar-status')).toBe(
+        status === 401 ? 'auth' : 'unavailable',
+      );
+      expect(await response.json()).toEqual([usb]);
+      expect(attempts).toEqual([localIp + '/api/novastar']);
+      expect(createProxy).toHaveBeenCalledOnce();
+    });
+  },
+);
+
+it.each(['offline', 'wrong master'])(
+  'preserves local USB when the alternate IP is %s',
+  async reason => {
+    await withFollower(async (url, upstream) => {
+      upstream.get('/other/api/novastar', req => req.socket.destroy());
+      upstream.get('/api/identifier', (req, res) => {
+        if (reason === 'offline') req.socket.destroy();
+        else res.send('different');
+      });
+      const { attempts } = announceRoutes(url);
+      const response = await fetch(url);
+      expect(response.headers.get('x-novastar-status')).toBe('unavailable');
+      expect(await response.json()).toEqual([usb]);
+      expect(attempts).toEqual([otherIp + '/api/novastar', localIp + '/api/identifier']);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(master.emit).toHaveBeenCalledOnce();
+      expect(createProxy).toHaveBeenCalledOnce();
+      expect(publish).not.toHaveBeenCalled();
+    });
+  },
+);
+
+it('shares a five-second deadline across a stalled address, identity check and list read', async () => {
+  await withFollower(async (url, upstream) => {
+    upstream.get('/other/api/novastar', () => {});
+    upstream.get('/api/identifier', (_req, res) => res.send('remote'));
+    upstream.get('/api/novastar', (_req, res) => res.json([t60]));
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    announceRoutes(url);
+    expect(await (await fetch(url)).json()).toEqual([usb, t60]);
+    const [first, second] = timeout.mock.calls.map(([ms]) => ms);
+    expect(first).toBeGreaterThan(2400);
+    expect(first).toBeLessThanOrEqual(2500);
+    expect(second).toBeGreaterThan(0);
+    // Allow for rounding and the platform firing the first timer slightly early.
+    expect(first + second).toBeLessThanOrEqual(5010);
+    expect(timeout).toHaveBeenCalledTimes(2);
+  });
+});
+
+it.each(['master', 'address', 'transport', 'shutdown'])(
+  'ignores a late alternative after a change of %s',
+  async change => {
+    await withFollower(async (url, upstream) => {
+      const pending = Promise.withResolvers<express.Response>();
+      upstream.get('/other/api/novastar', req => req.socket.destroy());
+      upstream.get('/api/identifier', (_req, res) => res.send('remote'));
+      upstream.get('/api/novastar', (_req, res) => pending.resolve(res));
+      const { update } = announceRoutes(url);
+      const result = fetch(url);
+      const answer = await pending.promise;
+      if (change === 'address') update([otherIp]);
+      if (change === 'master') browser.emit('down', service);
+      if (change === 'shutdown') app.emit('before-quit');
+      if (change === 'transport') {
+        localTransport = true;
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      answer.json([t60]);
+      const response = await result;
+      expect(await response.json()).toEqual([usb]);
+      expect(response.headers.get('x-from')).not.toBe(new URL(url).host);
+      expect(createProxy).toHaveBeenCalledOnce();
+    });
+  },
+);
+
+it.each(['POST', 'PUT'])(
+  'never replays a lost %s even with another master address',
+  async method => {
+    await withFollower(async (url, upstream) => {
+      const commands: string[] = [];
+      upstream.use('/api/novastar', req => {
+        commands.push(req.method);
+        req.socket.destroy();
+      });
+      upstream.get('/other/api/identifier', (_req, res) => res.send('remote'));
+      upstream.get('/other/api/novastar', (_req, res) => res.json([t60]));
+      const { attempts } = announceRoutes(url, [localIp, otherIp]);
+      const command = await fetch(url + (method === 'POST' ? '/discover' : '/brightness'), {
+        method,
+      });
+      expect(command.status).toBe(502);
+      expect(commands).toEqual([method]);
+      expect(createProxy).toHaveBeenCalledOnce();
+      expect(attempts).toEqual([]);
+      const list = await fetch(url);
+      expect(await list.json()).toEqual([usb, t60]);
+      expect(list.headers.get('x-from')).toBe(otherIp + ':' + new URL(url).port);
+      expect(commands).toEqual([method, 'GET']);
+      expect(publish).not.toHaveBeenCalled();
+    });
+  },
+);
 
 it('keeps USB usable and rejects network writes during handoff without replaying them', async () => {
   localTransport = true;
