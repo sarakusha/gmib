@@ -1,0 +1,195 @@
+import { EventEmitter, once } from 'node:events';
+import fs from 'node:fs/promises';
+
+import express from 'express';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+
+// Exercise the real HTTP routes, SQLite database and WebSocket delivery filter.
+// Keep Electron and the unrelated services mounted by api.ts out of the test.
+const root = await vi.hoisted(async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  return mkdtemp(join(tmpdir(), 'gmib-playlist-events-'));
+});
+vi.mock('electron', () => ({ app: { getPath: () => root, on: vi.fn(), quit: vi.fn() } }));
+vi.mock('electron-log', () => ({
+  default: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), log: vi.fn(), warn: vi.fn() },
+}));
+vi.mock('../src/config', () => ({ port: { host: '127.0.0.1', port: 0 } }));
+vi.mock('../src/localConfig', () => ({ default: { get: vi.fn() } }));
+vi.mock('../src/auth', () => ({ default: vi.fn() }));
+vi.mock('../src/apiAuth', () => ({ mountApiAuth: vi.fn() }));
+vi.mock('../src/managementApi', () => ({ mountManagementSettingsApi: vi.fn() }));
+vi.mock('../src/managementHostsApi', () => ({ mountManagementHostsApi: vi.fn() }));
+vi.mock('../src/playerConfigurationApi', () => ({ mountPlayerConfigurationApi: vi.fn() }));
+vi.mock('../src/charonApi', () => ({ mountCharonApi: vi.fn() }));
+vi.mock('../src/MasterBrowser', () => ({ default: {} }));
+vi.mock('../src/pluginManagementRouter', () => ({ pluginManagementRouter: vi.fn() }));
+vi.mock('../src/pluginApiMount', () => ({
+  mountAuthenticatedPluginApi: vi.fn(),
+  mountRemotePluginControlGateway: vi.fn(),
+}));
+vi.mock('../src/mediaUpload', () => ({ createMediaUploadHandler: () => vi.fn() }));
+vi.mock('../src/playbackStatisticsApi', () => ({ mountPlaybackStatisticsApi: vi.fn() }));
+vi.mock('../src/playbackStatisticsDatabase', () => ({ getPlaybackStatisticsStore: vi.fn() }));
+vi.mock('../src/srpAuthRuntime', () => ({ srpAuthRouter: vi.fn() }));
+vi.mock('../src/windowStore', () => ({ findPlayerWindow: vi.fn() }));
+vi.mock('../src/finitePlaybackRegistry', () => ({}));
+vi.mock('../src/playbackOutputState', () => ({}));
+vi.mock('../src/getAllDisplays', () => ({}));
+vi.mock('../src/gmibScheduler', () => ({}));
+vi.mock('../src/history', () => ({}));
+vi.mock('../src/kioskMode', () => ({}));
+vi.mock('../src/operatingSystem', () => ({}));
+vi.mock('../src/licenseState', () => ({}));
+vi.mock('../src/licenseSessionAssertion', () => ({}));
+vi.mock('../src/manualLicenseActivation', () => ({}));
+vi.mock('../src/machineId', () => ({}));
+vi.mock('../src/mainMenu', () => ({}));
+vi.mock('../src/playerScheduler', () => ({}));
+vi.mock('../src/playerWindow', () => ({}));
+vi.mock('../src/playbackEvents', () => ({}));
+vi.mock('../src/openHandler', () => ({}));
+vi.mock('../src/relaunch', () => ({}));
+vi.mock('../src/secret', () => ({}));
+vi.mock('../src/screenOutput', () => ({}));
+vi.mock('../src/updater', () => ({}));
+
+import api from '../src/api';
+import { closeDatabase, dbReady } from '../src/db';
+import { insertMedia } from '../src/media';
+import { getPlaylistItems, insertPlaylist } from '../src/playlist';
+import { getPlayer, insertPlayer } from '../src/screen';
+import server, { app, broadcast, wss } from '../src/server';
+
+const connect = (remoteAddress: string, sourceId: number, readyState: number = WebSocket.OPEN) => {
+  const events: unknown[] = [];
+  const socket = Object.assign(new EventEmitter(), {
+    _socket: { remoteAddress },
+    readyState,
+    send: (text: string) => events.push(JSON.parse(text)),
+  });
+  wss.clients.add(socket as unknown as WebSocket);
+  wss.emit('connection', socket, { headers: {} });
+  socket.emit('message', Buffer.from(JSON.stringify({ sourceId })));
+  return events;
+};
+
+const local = '127.0.0.1';
+const sender = connect(local, 1);
+const samePlayer = connect(local, 1);
+const otherPlayer = connect(local, 2);
+const remote = connect('192.0.2.1', 1);
+const closed = connect(local, 2, WebSocket.CLOSED);
+const recipients = [sender, samePlayer, otherPlayer, remote];
+let url: string;
+beforeAll(async () => {
+  app.use('/api', express.json(), api);
+  await dbReady;
+  if (!server.listening) await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('test server did not start');
+  url = `http://127.0.0.1:${address.port}/api/playlist`;
+});
+
+beforeEach(() => {
+  for (const events of [...recipients, closed]) events.length = 0;
+});
+
+afterAll(async () => {
+  wss.clients.clear();
+  wss.close();
+  server.closeAllConnections();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  await closeDatabase();
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+const write = (method: string, id?: number, body?: unknown) =>
+  fetch(id === undefined ? url : `${url}/${id}`, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-ni-source-id': '1' },
+    body: JSON.stringify(body),
+  });
+
+const expectDelivered = (...events: string[]) => {
+  for (const received of recipients)
+    expect(received).toEqual(events.map(event => ({ event, data: [0] })));
+  expect(closed).toEqual([]);
+};
+
+it('notifies every open connection when creating a playlist', async () => {
+  const result = await write('POST', undefined, { name: 'new', flags: 0 });
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ name: 'new' });
+  expectDelivered('playlist');
+});
+
+it('also notifies clients sharing an address with a caller without a player ID', async () => {
+  const result = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'external', flags: 0 }),
+  });
+  expect(result.status).toBe(200);
+  expectDelivered('playlist');
+});
+
+it('notifies every open connection after a PUT', async () => {
+  const { lastID: id } = await insertPlaylist({ name: 'old', flags: 0 });
+  const result = await write('PUT', undefined, { id, name: 'renamed', flags: 0, items: [] });
+  expect(result.status).toBe(200);
+  expectDelivered('playlist');
+});
+
+it('notifies every open connection after inserting and removing media', async () => {
+  const { lastID: id } = await insertPlaylist({ name: 'items', flags: 0 });
+  const original = { md5: 'abc', filename: 'test.mp4' };
+  await insertMedia({
+    ...original,
+    original,
+    duration: 10,
+    size: 12,
+    streams: 1,
+    width: 64,
+    height: 64,
+  });
+  expect((await write('PATCH', id, { insert: [original.md5] })).status).toBe(200);
+  expectDelivered('playlist');
+  const [item] = await getPlaylistItems(id);
+  expect((await write('PATCH', id, { remove: item.id })).status).toBe(200);
+  expectDelivered('playlist', 'playlist');
+});
+
+it('only announces the playlist when no player was assigned', async () => {
+  const { lastID: id } = await insertPlaylist({ name: 'unassigned', flags: 0 });
+  expect((await write('DELETE', id)).status).toBe(204);
+  expectDelivered('playlist');
+});
+
+it('refreshes player assignments as well when deleting an assigned playlist', async () => {
+  const { lastID: id } = await insertPlaylist({ name: 'assigned', flags: 0 });
+  const player = await insertPlayer({ name: 'player', playlistId: id, current: 'item' });
+  expect((await write('DELETE', id)).status).toBe(204);
+  const updated = await getPlayer(player.lastID);
+  expect(updated).toBeDefined();
+  expect(updated?.playlistId).toBeUndefined();
+  expect(updated?.current).toBeUndefined();
+  expectDelivered('playlist', 'player');
+});
+
+it('does not announce a missing playlist', async () => {
+  expect((await write('DELETE', 9999)).status).toBe(404);
+  expectDelivered();
+});
+
+it('keeps sender filtering for ordinary player events', () => {
+  broadcast({ event: 'player', remote: local, sourceId: 1 });
+  expect(sender).toEqual([]);
+  expect(samePlayer).toEqual([]);
+  expect(otherPlayer).toEqual([{ event: 'player', data: [0] }]);
+  expect(remote).toEqual(otherPlayer);
+  expect(closed).toEqual([]);
+});

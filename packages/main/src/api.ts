@@ -326,6 +326,9 @@ api.get('/playlist/:id', async (req, res, next) => {
   }
 });
 
+// sourceId identifies a player, not a connection. Multiple editors can also share an IP.
+const notifyPlaylistChanged = () => broadcast({ event: 'playlist', all: true });
+
 api.delete('/playlist/:id', async (req, res) => {
   let transaction = false;
   try {
@@ -337,11 +340,8 @@ api.delete('/playlist/:id', async (req, res) => {
     const { changes } = await deletePlaylist(id);
     transaction = await commitTransaction();
     res.sendStatus(changes ? 204 : 404);
-    const sourceId = req.headers['x-ni-source-id'];
-    broadcast({ event: 'playlist', remote: req.ip, ...(sourceId && { sourceId: +sourceId }) });
-    if (players.length > 0) {
-      broadcast({ event: 'player', remote: req.ip, ...(sourceId && { sourceId: +sourceId }) });
-    }
+    if (changes) notifyPlaylistChanged();
+    if (players.length > 0) broadcast({ event: 'player', all: true });
   } catch (e) {
     if (transaction) await rollback();
     const message = e instanceof Error ? e.message : String(e);
@@ -363,8 +363,7 @@ api.post('/playlist', async (req, res, next) => {
       items = await getPlaylistItems(lastID);
     }
     res.json({ ...playlist, items });
-    const sourceId = req.headers['x-ni-source-id'];
-    broadcast({ event: 'playlist', remote: req.ip, ...(sourceId && { sourceId: +sourceId }) });
+    notifyPlaylistChanged();
   } catch (e) {
     next(e);
   }
@@ -404,8 +403,7 @@ api.put('/playlist', async (req, res, next) => {
         debug(`error while revalidate playlist ${id}: ${(err as Error).message}`),
       );
     }
-    const sourceId = req.headers['x-ni-source-id'];
-    broadcast({ event: 'playlist', remote: req.ip, ...(sourceId && { sourceId: +sourceId }) });
+    notifyPlaylistChanged();
   } catch (e) {
     if (transaction) await rollback();
     next(e);
@@ -441,8 +439,7 @@ api.patch('/playlist/:id', async (req, res, next) => {
     revalidatePlaylist(fullPlaylist).catch(err =>
       debug(`error while revalidate playlist ${id}: ${(err as Error).message}`),
     );
-    const sourceId = req.headers['x-ni-source-id'];
-    broadcast({ event: 'playlist', remote: req.ip, ...(sourceId && { sourceId: +sourceId }) });
+    notifyPlaylistChanged();
   } catch (err) {
     if (transaction) await rollback();
     next(err);
