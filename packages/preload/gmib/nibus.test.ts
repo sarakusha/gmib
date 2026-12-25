@@ -199,6 +199,19 @@ describe('Minihost telemetry', () => {
     host.isRemoteSession = true;
   });
 
+  it('uses all Minihost 3 selectors only when the selection is omitted', async () => {
+    const { upload, poll } = device();
+    const range = { xMax: 0, yMax: 0 };
+    await poll.start({ ...range, selectors: [] });
+    expect(upload).not.toHaveBeenCalled();
+    await poll.start(options);
+    expect(upload).toHaveBeenCalledTimes(1);
+    upload.mockClear();
+    const modules = await poll.start(range);
+    expect(upload).toHaveBeenCalledTimes(7);
+    expect(modules[0].info).toMatchObject({ t: 20, v1: 40, v2: 40, MCU: '0.40' });
+  });
+
   it.each([false, true])(
     'rejects direct Minihost 2.06 polls before I/O (remote %s)',
     async remote => {

@@ -135,7 +135,7 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
     this.xMax = xMax;
     this.yMin = yMin;
     this.yMax = yMax;
-    this.selectors = new Set(selectors);
+    this.selectors = selectors === undefined ? undefined : new Set(selectors);
     const modules: IModuleInfo<T>[] = [];
     let x: number;
     let step: number;

@@ -12,6 +12,7 @@ const digits = (len: number): ((val: number) => number) => {
 };
 
 const digits3 = digits(3);
+const defaultSelectors = new Set(getEnumValues(Minihost3Selector));
 
 const parseData = (
   acc: Minihost3Info,
@@ -91,7 +92,7 @@ export default class Minihost3Loader extends MinihostLoader<Minihost3Info> {
   }
 
   async getInfo(x: number, y: number): Promise<Minihost3Info> {
-    const { device, selectors = new Set(getEnumValues(Minihost3Selector)) } = this;
+    const { device, selectors = defaultSelectors } = this;
     let info: Minihost3Info = {};
 
     for (const selector of selectors) {
