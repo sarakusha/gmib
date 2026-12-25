@@ -70,6 +70,8 @@ beforeEach(() => {
   mocks.status = 'active';
   mocks.page.mockResolvedValue({ id: 'test' });
   mocks.screen.mockResolvedValue({ id: 1 });
+  mocks.updateScreen.mockResolvedValue({ changes: 1 });
+  mocks.updateTest.mockResolvedValue({ status: 'shown' });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -149,6 +151,18 @@ describe('GMIB scheduler expiry', () => {
     });
     expect(mocks.updateScreen).not.toHaveBeenCalled();
     expect(mocks.updateTest).not.toHaveBeenCalled();
+  });
+  it('does not open a window if the screen disappears before the selection is saved', async () => {
+    const job = makeJob({ expiresAt: undefined });
+    mocks.jobs.set(job.id, job);
+    mocks.updateScreen.mockResolvedValueOnce({ changes: 0 });
+    const { runGmibSchedulerJob } = await import('../src/gmibScheduler');
+    expect(await runGmibSchedulerJob(job.id)).toMatchObject({
+      lastStatus: 'error',
+      lastMessage: 'Экран 1 не найден',
+    });
+    expect(mocks.updateTest).not.toHaveBeenCalled();
+    expect(mocks.broadcast).not.toHaveBeenCalledWith({ event: 'screen', all: true });
   });
   it('still executes before the deadline and excludes boundary next runs', async () => {
     const job = makeJob();

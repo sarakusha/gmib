@@ -1,3 +1,5 @@
+import log from 'electron-log';
+
 import type { Config } from '/@common/config';
 import { DEFAULT_OVERHEAD_PROTECTION } from '/@common/config';
 import type { GmibSchedulerJob, GmibSchedulerJobInput } from '/@common/scheduler';
@@ -6,6 +8,7 @@ import { isSchedulerJobExpired } from '/@common/scheduler';
 import { getPage } from './page';
 import { canRunLicensedGmibAction, licenseConfigDenied } from './licenseConfigPolicy';
 import { getLicenseState } from './licenseState';
+import { formatNetworkError } from './networkError';
 import {
   claimExpiredGmibSchedulerJob,
   createStoredSchedulerJob,
@@ -17,7 +20,7 @@ import {
 import { getScreen, updateScreen } from './screen';
 import { createSchedulerExecutor, SchedulerExpiryError, withNextRunAt } from './schedulerExecution';
 import { enqueueSchedulerJob } from './schedulerQueue';
-import { updateTest } from './screenOutput';
+import { type ScreenOutputResult, updateTest } from './screenOutput';
 import { broadcast } from './server';
 
 export const getGmibSchedulerJobs = async (): Promise<GmibSchedulerJob[]> =>
@@ -60,7 +63,13 @@ const setConfig = async (
   updateConfigStore(update);
 };
 
-const runJob = async (job: GmibSchedulerJob): Promise<void> => {
+const outputError = (job: GmibSchedulerJob, message: string, detail?: unknown): Error => {
+  const reason = detail ? formatNetworkError(detail) : message;
+  log.warn(`[gmibScheduler] Job ${job.id}, screen ${job.screenId}, test ${job.testId}: ${reason}`);
+  return new Error(message);
+};
+
+const runJob = async (job: GmibSchedulerJob): Promise<string | void> => {
   const checkDeadline = (): void => {
     if (isSchedulerJobExpired(job)) throw new SchedulerExpiryError('Срок действия задания истёк');
   };
@@ -74,9 +83,20 @@ const runJob = async (job: GmibSchedulerJob): Promise<void> => {
       if (!screen) throw new Error(`Экран ${job.screenId} не найден`);
       const nextScreen = { ...screen, test: job.testId };
       checkDeadline();
-      await updateScreen(nextScreen);
-      await updateTest(nextScreen, true);
-      broadcast({ event: 'screen', all: true });
+      const { changes } = await updateScreen(nextScreen);
+      if (!changes) throw new Error(`Экран ${job.screenId} не найден`);
+      let output: ScreenOutputResult;
+      try {
+        output = await updateTest(nextScreen, true);
+      } catch (error) {
+        throw outputError(job, 'Не удалось показать тест', error);
+      } finally {
+        // The selected test stays saved even if the window could not show it.
+        broadcast({ event: 'screen', all: true });
+      }
+      if (output.status === 'error') throw outputError(job, output.message, output.detail);
+      if (output.status === 'hidden') return 'Тест загружен, вывод скрыт';
+      if (output.status === 'off') throw outputError(job, 'Тест не включён');
       break;
     }
     case 'hide-test': {
