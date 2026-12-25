@@ -22,17 +22,21 @@ function getFraction(byte: number): number {
 export default class Minihost2Loader extends MinihostLoader<Minihost2Info> {
   static readonly DOMAIN = 'MODUL';
 
+  private readonly coordinateIds: number[];
+
   constructor(deviceId: DeviceId) {
     const device = findDeviceById(deviceId);
     if (!device) throw new Error(`Unknown device2 ${deviceId}`);
     super(device);
+    this.coordinateIds = [device.getId('epcsH'), device.getId('epcsV')];
   }
 
   async getInfo(x: number, y: number): Promise<Minihost2Info> {
     const { device } = this;
     device.epcsH = x;
     device.epcsV = y;
-    await device.drain();
+    const changed = this.coordinateIds.filter(id => device.isDirty(id));
+    await this.writeSelection(x, y, changed);
     const info: Minihost2Info = {};
     const data = await device.upload(Minihost2Loader.DOMAIN, 0, 4);
     let t = data[2];

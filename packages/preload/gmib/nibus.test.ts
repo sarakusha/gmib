@@ -10,6 +10,7 @@ import ipcDispatch from '../common/ipcDispatch';
 import type * as Nibus from './nibus';
 
 const findDeviceById = vi.hoisted(() => vi.fn());
+const warn = vi.hoisted(() => vi.fn());
 const send = vi.hoisted(() => vi.fn<(event: string, data: TelemetryOpts) => void>());
 const session = vi.hoisted(() => ({
   on: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('@nibus/core', async importOriginal => ({
 vi.mock('electron', () => ({ ipcRenderer: { on: vi.fn(), once: vi.fn(), send } }));
 vi.mock('./externalMibs', () => ({ initializeExternalMibs: vi.fn() }));
 vi.mock('../common/identify', () => ({}));
+vi.mock('../common/initlog', () => ({ default: { warn } }));
 vi.mock('../common/ipcDispatch', () => ({ default: vi.fn() }));
 
 let sendConfig: typeof Nibus.sendConfig;
@@ -50,24 +52,21 @@ describe('Minihost telemetry', () => {
   const reading = (value: number) => Buffer.from([0, 0, value, 0, 0, 0]);
   function device(mib = 'minihost3', remote = false, address: string = id) {
     host.isRemoteSession = remote;
-    const upload = vi.fn<() => Promise<Buffer>>();
-    const stub = {
-      address,
-      getId: vi.fn(),
-      getRawValue: () => false,
-      once: vi.fn(),
-      write: vi.fn(),
-      drain: vi.fn(),
-      upload,
-    };
-    Reflect.defineMetadata('mib', mib, stub);
-    findDeviceById.mockReturnValue(stub);
-    return { upload, poll: telemetry(id) };
+    const controller = new Devices().create(address, mib);
+    // Keep the real NiBUS setters, dirty flags and signed write results.
+    const sendDatagram = vi
+      .fn<(datagram: { id: number }) => Promise<{ status: number }>>()
+      .mockResolvedValue({ status: 0 });
+    Object.assign(controller, { connection: { sendDatagram } });
+    const upload = vi.spyOn(controller, 'upload').mockResolvedValue(reading(40));
+    findDeviceById.mockReturnValue(controller);
+    return { controller, sendDatagram, upload, poll: telemetry(id) };
   }
 
   afterEach(() => {
     telemetry.cache.delete(id);
     send.mockClear();
+    warn.mockClear();
     vi.restoreAllMocks();
     host.isRemoteSession = true;
   });
@@ -80,6 +79,7 @@ describe('Minihost telemetry', () => {
       findDeviceById.mockReturnValue(controller);
       const getRawValue = vi.spyOn(controller, 'getRawValue');
       const drain = vi.spyOn(controller, 'drain');
+      const write = vi.spyOn(controller, 'write');
       const upload = vi.spyOn(controller, 'upload');
       const update = vi.fn();
       vi.mocked(ipcDispatch).mockClear();
@@ -87,6 +87,7 @@ describe('Minihost telemetry', () => {
       await expect(poll.start(options, update)).rejects.toThrow('Опрос модулей не поддерживается');
       expect(getRawValue).not.toHaveBeenCalled();
       expect(drain).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
       expect(upload).not.toHaveBeenCalled();
       expect(ipcDispatch).not.toHaveBeenCalled();
       expect(update).not.toHaveBeenCalled();
@@ -97,14 +98,8 @@ describe('Minihost telemetry', () => {
   it.each(['minihost_v2.06b', 'minihost3'])(
     'uses numeric %s dimensions for temperature polls and respects manual coordinates',
     async mib => {
-      host.isRemoteSession = false;
-      const controller = new Devices().create(id, mib);
+      const { controller, upload, poll } = device(mib);
       Object.assign(controller, { hres: 64, vres: 32, moduleHres: 32, moduleVres: 32 });
-      findDeviceById.mockReturnValue(controller);
-      vi.spyOn(controller, 'drain').mockResolvedValue([]);
-      vi.spyOn(controller, 'write').mockResolvedValue([]);
-      const upload = vi.spyOn(controller, 'upload').mockResolvedValue(reading(40));
-      const poll = telemetry(id);
       const selectors = [Minihost3Selector.Temperature];
       const modules = await poll.start({ selectors });
       expect(upload).toHaveBeenCalledTimes(2);
@@ -136,6 +131,89 @@ describe('Minihost telemetry', () => {
       const manual = await poll.start({ selectors, xMin: 31, xMax: 31, yMin: 0, yMax: 0 });
       expect(upload).toHaveBeenCalledTimes(1);
       expect(manual).toMatchObject([{ x: 31, y: 0 }]);
+    },
+  );
+
+  it.each([
+    ['minihost_v2.06b', 'epcsV', 40],
+    ['minihost3', 'moduleSelect', 20],
+  ] as const)('skips only the unconfirmed row on %s', async (mib, property, t) => {
+    const { controller, sendDatagram, upload, poll } = device(mib);
+    const coordinate = controller.getId(property);
+    sendDatagram.mockImplementation(datagram => {
+      const failed = datagram.id === coordinate && controller.getRawValue(coordinate) === 1;
+      return Promise.resolve({ status: failed ? 1 : 0 });
+    });
+    let rows: Modules = [];
+    const result = await poll.start({ ...options, yMax: 2 }, update => {
+      rows = typeof update === 'function' ? update(rows) : update;
+    });
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(result).toEqual(rows);
+    expect(rows).toContainEqual({ x: 0, y: 1, error: 'Не удалось выбрать модуль' });
+    expect(
+      send.mock.calls.map(([, data]) => [data.y, data.temperature]).sort(([a], [b]) => a - b),
+    ).toEqual([
+      [0, t],
+      [2, t],
+    ]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0].join(' ')).toContain(property);
+  });
+
+  it('only writes dirty Minihost 2.06b coordinates and retries failed ones', async () => {
+    const { controller, sendDatagram, upload, poll } = device('minihost_v2.06b');
+    controller.hres = 64;
+    sendDatagram.mockRejectedValueOnce(new Error('send failed'));
+    await expect(poll.start(options)).resolves.toEqual([
+      { x: 0, y: 0, error: 'Не удалось выбрать модуль' },
+    ]);
+    expect(upload).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(warn.mock.calls[0].join(' ')).toContain('send failed');
+    await poll.start(options);
+    await poll.start(options);
+    expect(sendDatagram.mock.calls.map(([packet]) => controller.getName(packet.id))).toEqual([
+      'epcsH',
+      'epcsV',
+      'epcsH',
+    ]);
+    expect(controller.isDirty('hres')).toBe(true);
+    expect(upload).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards earlier values if the next Minihost 3 selector fails', async () => {
+    const { controller, sendDatagram, upload, poll } = device();
+    const { Temperature, Voltage1, Voltage2 } = Minihost3Selector;
+    const selector = controller.getId('selector');
+    sendDatagram.mockImplementation(datagram => {
+      const failed = datagram.id === selector && controller.getRawValue(selector) === Voltage1;
+      return Promise.resolve({ status: failed ? 1 : 0 });
+    });
+    const modules = await poll.start({ ...options, selectors: [Temperature, Voltage1, Voltage2] });
+    expect(modules).toEqual([{ x: 0, y: 0, error: 'Не удалось выбрать параметр' }]);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(`${id} (0, 0), selector=${Voltage1}`),
+    );
+  });
+
+  it.each(['minihost_v2.06b', 'minihost3'])(
+    'does not read MODUL after missing confirmation or rejected writes on %s',
+    async mib => {
+      const { controller, upload, poll } = device(mib);
+      vi.spyOn(controller, 'write')
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('disconnected'));
+      for (let i = 0; i < 2; i += 1) {
+        await expect(poll.start(options)).resolves.toEqual([
+          { x: 0, y: 0, error: 'Не удалось выбрать модуль' },
+        ]);
+      }
+      expect(upload).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(warn.mock.calls[1].join(' ')).toContain('disconnected');
     },
   );
 

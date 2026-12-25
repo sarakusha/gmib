@@ -6,6 +6,7 @@ import Minihost3Loader from './Minihost3Loader';
 
 const findDeviceById = vi.hoisted(() => vi.fn());
 vi.mock('@nibus/core', () => ({ findDeviceById }));
+vi.mock('../common/initlog', () => ({ default: { warn: vi.fn() } }));
 
 it('keeps at most one upload in flight across three overlapping Minihost polls', async () => {
   const firstRead = Promise.withResolvers<void>();
@@ -21,9 +22,9 @@ it('keeps at most one upload in flight across three overlapping Minihost polls',
     return Buffer.alloc(6);
   });
   findDeviceById.mockReturnValue({
-    getId: vi.fn(),
+    getId: (name: string) => (name === 'selector' ? 1 : 2),
     getRawValue: () => false,
-    write: vi.fn().mockResolvedValue(undefined),
+    write: (...ids: number[]) => Promise.resolve(ids),
     upload,
   });
   const loader = new Minihost3Loader('test-device' as DeviceId);

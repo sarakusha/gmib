@@ -98,7 +98,7 @@ export default class Minihost3Loader extends MinihostLoader<Minihost3Info> {
       device.selector = selector;
       device.moduleSelect = ((x & 0xff) << 8) + (y & 0xff);
 
-      await device.write(this.selectorId, this.moduleSelectId);
+      await this.writeSelection(x, y, [this.selectorId, this.moduleSelectId], selector);
 
       const data = await device.upload(Minihost3Loader.DOMAIN, 0, 6);
       info = parseData(info, selector, data);

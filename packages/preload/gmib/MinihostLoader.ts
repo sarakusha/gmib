@@ -3,7 +3,10 @@ import type { IDevice, NibusError } from '@nibus/core';
 import type { RunnableEvents } from '/@common/Runnable';
 import Runnable from '/@common/Runnable';
 import type { IModuleInfo, LoaderOptions } from '/@common/helpers';
-import { getMinihostGrid } from '/@common/helpers';
+import { getMinihostGrid, toErrorMessage } from '/@common/helpers';
+import log from '../common/initlog';
+
+class MinihostSelectionError extends Error {}
 
 interface MinihostPollOptions<T> extends LoaderOptions {
   onColumn?: (column: IModuleInfo<T>[]) => void;
@@ -43,31 +46,50 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
 
   abstract isInvertV(): boolean;
 
+  protected async writeSelection(x: number, y: number, ids: number[], selector?: number) {
+    // On Minihost 2.06b the coordinates may be unchanged. An empty write would write all properties.
+    if (!ids.length) return;
+    const { device } = this;
+    let written: number[] = [];
+    let writeError: unknown;
+    try {
+      written = await device.write(...ids);
+    } catch (error) {
+      writeError = error;
+    }
+
+    // NiBUS also reports individual write failures as negative IDs in a resolved promise.
+    const failed = ids.filter(id => !written.includes(id) || written.includes(-id));
+    if (!failed.length) return;
+    const details = failed.map(id => {
+      const reason = writeError ?? device.getError(id) ?? 'нет подтверждения';
+      return `${device.getName(id)} (${id}): ${toErrorMessage(reason)}`;
+    });
+    const parameter = selector === undefined ? '' : `, selector=${selector}`;
+    log.warn(`Minihost ${device.address} (${x}, ${y})${parameter}: ${details.join(', ')}`);
+    const selectorFailed = failed.length === 1 && device.getName(failed[0]) === 'selector';
+    throw new MinihostSelectionError(
+      selectorFailed ? 'Не удалось выбрать параметр' : 'Не удалось выбрать модуль',
+    );
+  }
+
   private async readColumn(x: number): Promise<IModuleInfo<T>[]> {
     const { yMin = 0, yMax = 0 } = this;
     const columnInfo: IModuleInfo<T>[] = [];
-    let y = yMin;
-    try {
-      while (y <= yMax && !this.isCanceled) {
+    for (let y = yMin; y <= yMax && !this.isCanceled; y += 1) {
+      try {
         const info = await this.getInfo(x, y);
-        const module: IModuleInfo<T> = {
-          x,
-          y,
-          info,
-        };
-        columnInfo.push(module);
-        y += 1;
-      }
-    } catch (error) {
-      if (!isNibusError(error)) throw error;
-      while (y <= yMax) {
-        const module: IModuleInfo<T> = {
-          x,
-          y,
-          error: error.message,
-        };
-        columnInfo.push(module);
-        y += 1;
+        columnInfo.push({ x, y, info });
+      } catch (error) {
+        if (error instanceof MinihostSelectionError) {
+          columnInfo.push({ x, y, error: error.message });
+          continue;
+        }
+        if (!isNibusError(error)) throw error;
+        for (let row = y; row <= yMax; row += 1) {
+          columnInfo.push({ x, y: row, error: error.message });
+        }
+        break;
       }
     }
     return columnInfo;
