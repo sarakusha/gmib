@@ -1,5 +1,6 @@
 import { Box, Paper, Typography } from '@mui/material';
 import { styled } from '@mui/material/styles';
+import { useSnackbar } from 'notistack';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { useToolbar } from '../providers/ToolbarProvider';
@@ -9,9 +10,9 @@ import type { IModuleInfo, Minihost2Info, Minihost3Info } from '/@common/helpers
 import {
   getEnumValues,
   getMinihostGrid,
-  getStatesAsync,
   Minihost3Selector,
   noop,
+  toErrorMessage,
 } from '/@common/helpers';
 
 import { selectCurrentDeviceId, selectCurrentTab } from '../store/selectors';
@@ -44,6 +45,7 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
   const [[yMin, yMax], setY] = useState([0, rows - 1]);
   const [selectors, setSelectors] = useState(new Set(getEnumValues(Minihost3Selector)));
   const [loading, setLoading] = useState(false);
+  const { enqueueSnackbar } = useSnackbar();
 
   useEffect(() => {
     setX([0, columns - 1]);
@@ -59,20 +61,16 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
   const [modules, setModules] = useState<IModuleInfo<Minihost2Info | Minihost3Info>[]>([]);
   const telemetry = useMemo(() => window.nibus.telemetry(id), [id]);
   const start = useCallback(async () => {
-    const [[xMin, xMax], [yMin, yMax], selectors] = await getStatesAsync(setX, setY, setSelectors);
     setLoading(true);
-    await telemetry.start(
-      {
-        xMin,
-        yMin,
-        xMax,
-        yMax,
-        selectors: [...selectors],
-      },
-      setModules,
-    );
-    setLoading(false);
-  }, [telemetry]);
+    try {
+      await telemetry.start({ xMin, yMin, xMax, yMax, selectors: [...selectors] }, setModules);
+    } catch (error) {
+      window.log(`Minihost ${id}: ошибка опроса модулей`, toErrorMessage(error));
+      enqueueSnackbar('Не удалось опросить модули', { variant: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  }, [telemetry, xMin, yMin, xMax, yMax, selectors, id, enqueueSnackbar]);
   const [, setToolbar] = useToolbar();
   const tab = useSelector(selectCurrentTab);
   const active = useSelector(selectCurrentDeviceId) === id && selected && tab === 'devices';
@@ -88,11 +86,14 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
           void start();
         }}
         cancel={() => {
-          void telemetry.cancel();
+          void telemetry.cancel().catch(error => {
+            window.log(`Minihost ${id}: ошибка отмены опроса`, toErrorMessage(error));
+            enqueueSnackbar('Не удалось отменить опрос', { variant: 'error' });
+          });
         }}
       />
     ),
-    [mib, selectors, loading, isBusy, start, telemetry],
+    [mib, selectors, loading, isBusy, start, telemetry, id, enqueueSnackbar],
   );
   useEffect(() => {
     if (active) {

@@ -7,8 +7,17 @@ import TelemetryTab from './TelemetryTab';
 
 const mock = vi.hoisted(() => ({
   id: '1.2.3' as DeviceId,
-  setToolbar: vi.fn<(toolbar: React.ReactElement<{ start: () => void }> | null) => void>(),
+  setToolbar: vi.fn<
+    (
+      toolbar: React.ReactElement<{
+        start: () => void;
+        cancel: () => void;
+        loading: boolean;
+      }> | null,
+    ) => void
+  >(),
   start: vi.fn(),
+  notify: vi.fn(),
   props: {
     dirh: { value: true },
     hres: { value: 65 },
@@ -19,6 +28,7 @@ const mock = vi.hoisted(() => ({
     maxModulesV: { value: 40 },
   },
 }));
+vi.mock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar: mock.notify }) }));
 vi.mock('../providers/ToolbarProvider', () => ({ useToolbar: () => [null, mock.setToolbar] }));
 vi.mock('../store/selectors', () => ({
   selectCurrentTab: () => 'devices',
@@ -29,7 +39,48 @@ vi.mock('../store', () => ({
   useDevice: () => ({ mib: 'minihost3', props: mock.props }),
 }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+it('releases the toolbar after a failed poll and allows another start', async () => {
+  const first = Promise.withResolvers<void>();
+  const cancel = vi.fn().mockRejectedValue(new Error('cancel failed'));
+  const log = vi.fn();
+  mock.start.mockReturnValueOnce(first.promise).mockResolvedValueOnce([]);
+  vi.stubGlobal('log', log);
+  vi.stubGlobal('nibus', { telemetry: () => ({ start: mock.start, cancel }) });
+  const root = createRoot(document.createElement('div'));
+  const toolbar = () => mock.setToolbar.mock.lastCall![0]!.props;
+  try {
+    act(() => root.render(<TelemetryTab id={mock.id} selected />));
+    act(() => toolbar().start());
+    expect(toolbar().loading).toBe(true);
+    await act(async () => {
+      toolbar().cancel();
+      await Promise.resolve();
+    });
+    expect(mock.notify).toHaveBeenCalledWith('Не удалось отменить опрос', { variant: 'error' });
+    expect(toolbar().loading).toBe(true);
+    await act(async () => {
+      first.reject(new Error('upload failed'));
+      await Promise.resolve();
+    });
+    expect(toolbar().loading).toBe(false);
+    expect(mock.notify).toHaveBeenCalledWith('Не удалось опросить модули', { variant: 'error' });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(mock.id), 'upload failed');
+    await act(async () => {
+      toolbar().start();
+      await Promise.resolve();
+    });
+    expect(mock.start).toHaveBeenCalledTimes(2);
+    expect(toolbar().loading).toBe(false);
+    expect(mock.notify).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+  }
+});
 
 it('uses both device limits and preserves a manual range when properties refresh', async () => {
   vi.stubGlobal('nibus', { telemetry: () => ({ start: mock.start }) });
