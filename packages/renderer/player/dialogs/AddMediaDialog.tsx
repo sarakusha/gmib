@@ -57,8 +57,9 @@ const AddMediaDialog: React.FC<Props> = ({ id, open, onClose }) => {
   React.useEffect(() => {
     setSearch('');
   }, [open]);
-  const items = search
-    ? data.filter(media => media.filename.toLocaleLowerCase().includes(search))
+  const query = search.toLocaleLowerCase();
+  const items = query
+    ? data.filter(media => media.filename.toLocaleLowerCase().includes(query))
     : data;
   return (
     <Dialog open={open && !!id} onClose={onClose} fullWidth maxWidth="sm">
