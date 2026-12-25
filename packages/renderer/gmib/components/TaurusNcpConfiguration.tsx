@@ -638,7 +638,7 @@ const TaurusNcpConfiguration: React.FC<{
             </Typography>
           )}
           {availableTargets.length > 0 && (
-            <Stack direction="row" sx={actionSx}>
+            <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
               <Button
                 variant="contained"
                 startIcon={<MemoryIcon />}
@@ -682,7 +682,7 @@ const TaurusNcpConfiguration: React.FC<{
                   </Alert>
                 ) : (
                   availableTargets.length > 0 && (
-                    <Stack direction="row" sx={actionSx}>
+                    <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
                       <Button
                         variant="contained"
                         color="error"

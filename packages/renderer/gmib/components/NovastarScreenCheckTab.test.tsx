@@ -3,14 +3,18 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { Novastar } from '/@common/novastar';
-import type { CabinetTestRequest } from '/@common/novastarScreenCheck';
+import { NovastarSelector } from '/@common/helpers';
+import type { CabinetTestRequest, ScreenScanRequest } from '/@common/novastarScreenCheck';
 import ToolbarProvider, { useToolbar } from '../providers/ToolbarProvider';
 import NovastarTabs from './NovastarTabs';
 
 const mock = vi.hoisted(() => ({
   remote: false,
   tab: 'devices',
-  scan: vi.fn(),
+  scan: vi.fn<(request: ScreenScanRequest) => unknown>(),
+  version: '5.8.5',
+  telemetry: vi.fn(),
+  cancelTelemetry: vi.fn(),
   reset: vi.fn(),
   test: vi.fn<(request: CabinetTestRequest) => unknown>(),
   stop: vi.fn(),
@@ -26,7 +30,8 @@ vi.mock('../api/novastarScreenCheck', () => ({
 vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector() }));
 vi.mock('../store/selectors', () => ({
   selectCurrentTab: () => mock.tab,
-  selectSessionVersion: () => '5.8.5',
+  selectSessionVersion: () => mock.version,
+  selectNovastarTelemetry: () => undefined,
 }));
 vi.mock('/@common/remote', () => ({
   get isRemoteSession() {
@@ -35,7 +40,11 @@ vi.mock('/@common/remote', () => ({
   version: undefined,
 }));
 vi.mock('./NovastarDeviceTab', () => ({ default: () => null }));
-vi.mock('./NovastarTelemetryTab', () => ({ default: () => null }));
+vi.mock('./ClassicEthernetDiagnostics', () => ({ default: () => null }));
+vi.mock('../api/novastar', () => ({
+  useStartTelemetryMutation: () => [mock.telemetry, {}],
+  useCancelTelemetryMutation: () => [mock.cancelTelemetry],
+}));
 vi.mock('./ClassicConfigurationTab', () => ({ default: () => null }));
 vi.mock('./TaurusConfigurationTab', () => ({ default: () => null }));
 
@@ -81,6 +90,7 @@ const report = {
       column: index,
       row: 0,
       screen: 0,
+      modelId: index === 0 ? 0x4508 : undefined,
       status:
         index === 0
           ? {
@@ -120,6 +130,7 @@ const click = async (label: string) =>
 beforeEach(() => {
   vi.resetAllMocks();
   mock.remote = false;
+  mock.version = '5.8.5';
   mock.tab = 'devices';
   mock.scan.mockReturnValue({ unwrap: () => Promise.resolve(report) });
   mock.stop.mockReturnValue({ unwrap: () => Promise.resolve() });
@@ -131,6 +142,53 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
 });
+
+it('enables models by default and allows the operator to disable model reads', async () => {
+  render();
+  await click('Диагностика');
+  await click('Запустить опрос модулей');
+  expect(mock.scan.mock.calls[0][0].selectors).toEqual([
+    NovastarSelector.Temperature,
+    NovastarSelector.Voltage,
+    NovastarSelector.Model,
+  ]);
+  expect(container.textContent).toContain('A5S × 1');
+  await click('Задать переменные');
+  const checkbox = document.querySelector<HTMLInputElement>('input[name="Модель"]');
+  expect(checkbox?.checked).toBe(true);
+  act(() => checkbox?.click());
+  await click('Сохранить');
+  expect(container.textContent).not.toContain('A5S');
+  await click('Запустить опрос модулей');
+  expect(mock.scan.mock.calls[1][0].selectors).toEqual([
+    NovastarSelector.Temperature,
+    NovastarSelector.Voltage,
+  ]);
+});
+
+it.each([
+  [false, undefined, true],
+  [true, undefined, false],
+  [true, '5.8.5', false],
+  [true, '5.9.0', true],
+  [true, '6.0.0', true],
+] as const)(
+  'gates telemetry models for remote=%s and host %s',
+  async (remote, version, supported) => {
+    mock.remote = remote;
+    mock.version = version ?? '';
+    render({ screenCheckAvailable: false });
+    await click('Диагностика');
+    await click('Запустить опрос модулей');
+    const selectors = [NovastarSelector.Temperature, NovastarSelector.Voltage];
+    if (supported) selectors.push(NovastarSelector.Model);
+    expect(mock.telemetry).toHaveBeenCalledExactlyOnceWith({ path: device.path, selectors });
+    await click('Задать переменные');
+    const model = document.querySelector<HTMLInputElement>('input[name="Модель"]');
+    if (supported) expect(model?.checked).toBe(true);
+    else expect(model).toBeNull();
+  },
+);
 
 it('limits tests to connected Classic devices in a local session with the preview API', async () => {
   render();

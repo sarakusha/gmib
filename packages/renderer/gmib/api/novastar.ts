@@ -285,19 +285,33 @@ const novastarApi = createApi({
       }),
     }),
     startTelemetry: build.mutation<void, { path: string; selectors?: NovastarSelector[] }>({
-      query: ({
-        path,
-        selectors = [
-          NovastarSelector.Temperature,
-          NovastarSelector.Voltage,
-          NovastarSelector.FPGA_Version,
-          NovastarSelector.MCU_Version,
-        ],
-      }) => ({
-        url: 'novastar/telemetry/start',
-        method: 'POST',
-        body: { path, selectors },
-      }),
+      queryFn: async (
+        {
+          path,
+          selectors = [
+            NovastarSelector.Temperature,
+            NovastarSelector.Voltage,
+            NovastarSelector.FPGA_Version,
+            NovastarSelector.MCU_Version,
+            NovastarSelector.Model,
+          ],
+        },
+        api,
+        _extraOptions,
+        query,
+      ) => {
+        const version = (api.getState() as RootState).config?.version ?? remoteVersion;
+        const allowed = supportsFeature('novastarCardModels', version, isRemoteSession)
+          ? selectors
+          : selectors.filter(item => item !== NovastarSelector.Model);
+        if (selectors.length && !allowed.length) return { error: { status: 404, data: undefined } };
+        const { error } = await query({
+          url: 'novastar/telemetry/start',
+          method: 'POST',
+          body: { path, selectors: allowed },
+        });
+        return error ? { error } : { data: undefined };
+      },
     }),
     cancelTelemetry: build.mutation<void, string>({
       query: path => ({

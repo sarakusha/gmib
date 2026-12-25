@@ -20,6 +20,7 @@ export type FeatureName =
   | 'novastarSaveAppliedCards'
   | 'novastarCardBackup'
   | 'novastarEthernetDiagnostics'
+  | 'novastarCardModels'
   | 'novastarScreenCheck'
   | 'gmibScheduler'
   | 'gmibSchedulerExpiry'
@@ -71,6 +72,7 @@ const minimumVersions: Record<FeatureName, string | null> = {
   novastarCardBackup: '5.8.1',
   // Same endpoints and first release for Classic controllers and authenticated Taurus players.
   novastarEthernetDiagnostics: '5.8.1',
+  novastarCardModels: '5.9.0',
   // Cabinet tests are local until a GMIB host release supports remote commands.
   novastarScreenCheck: null,
   gmibScheduler: '5.0.1',
@@ -130,12 +132,13 @@ export const supportsFeature = (
   const minimum = minimumVersions[feature];
   if (minimum === null) return false;
   const comparison = compareVersions(version, minimum);
-  // A full configuration write and a kiosk-specific UI both require a known host version.
+  // These features require a known host version.
   if (comparison === undefined)
     return (
       feature !== 'novastarMasterPriority' &&
       feature !== 'kioskMode' &&
-      feature !== 'novastarUsbBrightness'
+      feature !== 'novastarUsbBrightness' &&
+      feature !== 'novastarCardModels'
     );
   return comparison >= 0;
 };

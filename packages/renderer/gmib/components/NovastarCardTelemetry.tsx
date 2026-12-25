@@ -3,6 +3,7 @@ import { Alert, LinearProgress, Stack, Typography } from '@mui/material';
 import React from 'react';
 
 import { type CabinetInfo, NovastarSelector } from '/@common/helpers';
+import { describeReceivingCardModel } from '/@common/receivingCardModel';
 
 import { ConfigurationSection } from './ConfigurationSection';
 import NovastarCardGrid from './NovastarCardGrid';
@@ -70,6 +71,16 @@ export default function NovastarCardTelemetry({
     : input.map(([id, items]): [string, CabinetInfo[]] => [id, items.map(classicReadings)]);
   const cards = screens.flatMap(([, items]) => items);
   const known = cards.length > 0 && cards.every(c => c.working != null);
+  const models = new Map<CabinetInfo, ReturnType<typeof describeReceivingCardModel>>();
+  const counts = new Map<string, number>();
+  if (selectors.has(NovastarSelector.Model)) {
+    for (const card of cards) {
+      if (card.modelId == null || card.working === false) continue;
+      const model = describeReceivingCardModel(card.modelId, card.hardwareId);
+      models.set(card, model);
+      counts.set(model.label, (counts.get(model.label) ?? 0) + 1);
+    }
+  }
   return (
     <ConfigurationSection
       title="Приёмные карты"
@@ -106,6 +117,22 @@ export default function NovastarCardTelemetry({
               на панели инструментов.
             </Typography>
           )}
+          {counts.size > 0 && (
+            <Stack
+              direction="row"
+              useFlexGap
+              sx={{ gap: 2, flexWrap: 'wrap', alignItems: 'baseline' }}
+            >
+              <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                Модели карт
+              </Typography>
+              {Array.from(counts, ([name, count]) => (
+                <Typography key={name} variant="body2">
+                  <strong style={{ fontWeight: 500 }}>{name}</strong> × {count}
+                </Typography>
+              ))}
+            </Stack>
+          )}
           {screens.map(([screen, items]) => (
             <Stack key={screen} spacing={1}>
               {screens.length > 1 && (
@@ -113,6 +140,7 @@ export default function NovastarCardTelemetry({
               )}
               <NovastarCardGrid
                 cards={items}
+                model={card => models.get(card)}
                 onSelect={diagnostics?.onSelect}
                 isSelected={diagnostics?.isSelected}
                 actionLabel={diagnostics?.actionLabel}

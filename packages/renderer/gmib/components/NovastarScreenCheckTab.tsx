@@ -27,7 +27,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClassicConfigurationDevice } from '/@common/classicConfiguration';
 import { canStartMeasurement } from '/@common/classicEthernet';
 import { classicCardKey } from '/@common/classicReceivingCard';
-import { type CabinetInfo, NovastarSelector } from '/@common/helpers';
+import type { CabinetInfo } from '/@common/helpers';
 import type { CabinetTestRequest, ScreenCheckReport } from '/@common/novastarScreenCheck';
 
 import { useStartClassicEthernetMutation } from '../api/classicConfiguration';
@@ -44,6 +44,7 @@ import NovastarCardTelemetry from './NovastarCardTelemetry';
 import NovastarScreenCheckHelp from './NovastarScreenCheckHelp';
 import ReceivingCardSelection, { receivingCardSelectionKey } from './ReceivingCardSelection';
 import TelemetryToolbar from './TelemetryToolbar';
+import { initialSelectors, telemetryProperties } from './novastarTelemetrySelectors';
 
 type Pattern = CabinetTestRequest['pattern'];
 
@@ -143,9 +144,7 @@ export default function NovastarScreenCheckTab({
   busy,
 }: ClassicConfigurationDevice & { busy: boolean }) {
   const [, setToolbar] = useToolbar();
-  const [selectors, setSelectors] = useState(
-    new Set([NovastarSelector.Temperature, NovastarSelector.Voltage]),
-  );
+  const [selectors, setSelectors] = useState(initialSelectors);
   const [scan, { isLoading: scanning }] = useScanScreenMutation();
   const [test] = useTestCabinetMutation();
   const [stop] = useStopCabinetTestMutation();
@@ -350,7 +349,7 @@ export default function NovastarScreenCheckTab({
     setToolbar(
       <>
         <TelemetryToolbar
-          properties={NovastarSelector}
+          properties={telemetryProperties}
           selectors={selectors}
           onSelectorChanged={setSelectors}
           isBusy={!running && (busy || resetting)}

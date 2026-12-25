@@ -1,5 +1,6 @@
 import { configureStore, type Middleware } from '@reduxjs/toolkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NovastarSelector } from '/@common/helpers';
 
 const transport = vi.hoisted(() => ({
   baseQuery: vi.fn(),
@@ -65,6 +66,36 @@ afterEach(() => {
   vi.clearAllMocks();
   window.history.replaceState({}, '', '/');
 });
+
+it.each([
+  ['', undefined, true],
+  ['?host=remote', undefined, false],
+  ['?host=remote&version=5.8.5', undefined, false],
+  ['?host=remote&version=5.9.0', undefined, true],
+  ['?host=remote&version=5.9.1', undefined, true],
+  ['?host=remote&version=5.9.0', '5.8.5', false],
+] as const)(
+  'sends the model selector only to capable hosts (%s, %s)',
+  async (search, version, supported) => {
+    const { api, store } = await load(true, search, version);
+    const path = 'taurus:serial';
+    const selectors = [NovastarSelector.Voltage, NovastarSelector.Model];
+    const start = api.endpoints.startTelemetry;
+    transport.baseQuery.mockResolvedValue({ data: undefined });
+    await store.dispatch(start.initiate({ path, selectors })).unwrap();
+    expect(transport.baseQuery.mock.calls[0][0].body).toEqual({
+      path,
+      selectors: supported ? selectors : [NovastarSelector.Voltage],
+    });
+    if (!supported) {
+      await expect(
+        store.dispatch(start.initiate({ path, selectors: [NovastarSelector.Model] })).unwrap(),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(transport.baseQuery).toHaveBeenCalledOnce();
+    }
+    store.dispatch(api.util.resetApiState());
+  },
+);
 
 describe('NovaStar local USB and network master', () => {
   const local = { path: '/COM4', isSerial: true, connected: true };

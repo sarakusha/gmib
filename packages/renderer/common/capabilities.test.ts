@@ -189,6 +189,18 @@ describe('GMIB scheduler expiry compatibility', () => {
 });
 
 describe('local NovaStar screen diagnostics', () => {
+  it.each([
+    [undefined, false],
+    ['5.8.5', false],
+    ['5.9.0', true],
+    ['5.10.0', true],
+  ] as const)(
+    'gates card models independently of local cabinet tests for %s',
+    (version, supported) => {
+      expect(supportsFeature('novastarCardModels', version, true)).toBe(supported);
+      expect(supportsFeature('novastarCardModels', version, false)).toBe(true);
+    },
+  );
   it.each(['5.8.4', '5.8.5', '6.0.0', undefined])('disables remote tests for %s', version => {
     expect(supportsFeature('novastarScreenCheck', version, true)).toBe(false);
     expect(supportsFeature('novastarScreenCheck', version, false)).toBe(true);

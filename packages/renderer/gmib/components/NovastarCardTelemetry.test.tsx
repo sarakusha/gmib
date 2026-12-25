@@ -31,6 +31,42 @@ afterEach(() => {
   act(() => root.unmount());
 });
 
+it('shows compact model labels with IDs, counts responding cards and hides both when deselected', () => {
+  const cards = [
+    { ...card, modelId: 0x4508 },
+    { ...card, card: 1, modelId: 0x4508 },
+    { ...card, card: 2, modelId: 0x4106, hardwareId: 0 },
+    { ...card, card: 3, modelId: 0x1234 },
+    { ...card, card: 4, modelId: 0x4301 },
+    { ...card, card: 5, modelId: 0x4508, working: false },
+  ];
+  const render = (show: boolean) =>
+    act(() =>
+      root.render(
+        <NovastarCardTelemetry
+          taurus
+          ready
+          screens={[['0', cards]]}
+          selectors={show ? new Set([...selectors, NovastarSelector.Model]) : selectors}
+        />,
+      ),
+    );
+  render(true);
+  expect(container.textContent).toContain('Модели карт');
+  expect(container.textContent).toContain('A5S × 2');
+  expect(container.textContent).toContain('MRV412-N × 1');
+  expect(container.textContent).toContain('0x1234 × 1');
+  expect(container.textContent).toContain('MRV330Q-X / MRV332-X / MRV336 × 1');
+  const first = container.querySelector('[aria-label="Порт 1 · Карта 1"]');
+  expect(first?.querySelector('[title="A5S (0x4508)"]')?.textContent).toBe('A5S');
+  expect(container.querySelector('[aria-label="Порт 1 · Карта 6"]')?.textContent).not.toContain(
+    'A5S',
+  );
+  render(false);
+  expect(container.textContent).not.toMatch(/Модели карт|A5S|MRV|0x1234/);
+  expect(container.textContent).toContain('35 °C');
+});
+
 it('shows one-based addresses, readings and availability from the last Taurus poll', () => {
   const offline = {
     ...card,

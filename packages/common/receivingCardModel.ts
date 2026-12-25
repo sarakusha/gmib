@@ -2,10 +2,15 @@ import { getReceivingCardModels } from '@novastar/native/ReceivingCardModels';
 
 const modelCode = (modelId: number) => `0x${modelId.toString(16).toUpperCase().padStart(4, '0')}`;
 
-export function formatReceivingCardModel(modelId: number, hardwareId?: number): string {
+export function describeReceivingCardModel(modelId: number, hardwareId?: number) {
   const names = getReceivingCardModels(modelId, hardwareId);
   const code = modelCode(modelId);
-  return names.length ? `${names.join(' / ')} (${code})` : code;
+  const label = names.join(' / ') || code;
+  return { label, title: names.length ? `${label} (${code})` : code };
+}
+
+export function formatReceivingCardModel(modelId: number, hardwareId?: number): string {
+  return describeReceivingCardModel(modelId, hardwareId).title;
 }
 
 export function formatNcpCardModel(modelId?: number | null, fileName?: string): string {

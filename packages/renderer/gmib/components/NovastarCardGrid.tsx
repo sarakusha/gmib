@@ -20,6 +20,7 @@ export function hasGridPositions(cards: Pick<GridCard, 'column' | 'row'>[]) {
 export default function NovastarCardGrid<T extends GridCard>({
   cards,
   children,
+  model,
   onSelect,
   isSelected,
   actionLabel,
@@ -27,6 +28,7 @@ export default function NovastarCardGrid<T extends GridCard>({
 }: {
   cards: T[];
   children: (card: T) => React.ReactNode;
+  model?: (card: T) => { label: string; title: string } | undefined;
   onSelect?: (card: T) => void;
   isSelected?: (card: T) => boolean;
   actionLabel?: (card: T) => string | undefined;
@@ -49,6 +51,7 @@ export default function NovastarCardGrid<T extends GridCard>({
       >
         {cards.map(c => {
           const selected = isSelected?.(c);
+          const identity = model?.(c);
           const action = actionLabel?.(c);
           const offline = c.working === false;
           const stripe = portStripe(c.port, c.sender);
@@ -64,7 +67,7 @@ export default function NovastarCardGrid<T extends GridCard>({
               aria-pressed={selected}
               onClick={onSelect && (() => onSelect(c))}
               aria-label={address}
-              aria-description={action}
+              aria-description={action ?? identity?.title}
               title={onSelect ? action : `X ${c.left}, Y ${c.top}`}
               sx={{
                 ...(positioned && { gridColumn: c.column + 1, gridRow: c.row + 1 }),
@@ -105,13 +108,38 @@ export default function NovastarCardGrid<T extends GridCard>({
                 fontVariantNumeric: 'tabular-nums',
               }}
             >
-              <Typography
-                variant="subtitle2"
-                title={onSelect && !action ? `X ${c.left}, Y ${c.top}` : undefined}
-                sx={{ fontWeight: offline ? 400 : 600 }}
+              <Stack
+                direction="row"
+                sx={{
+                  alignItems: 'baseline',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  columnGap: 0.75,
+                }}
               >
-                {address}
-              </Typography>
+                <Typography
+                  variant="subtitle2"
+                  title={onSelect && !action ? `X ${c.left}, Y ${c.top}` : undefined}
+                  sx={{ fontWeight: offline ? 400 : 600 }}
+                >
+                  {address}
+                </Typography>
+                {identity && (
+                  <Typography
+                    component="span"
+                    title={identity.title}
+                    sx={{
+                      fontSize: 13,
+                      fontWeight: 500,
+                      color: theme =>
+                        theme.palette.mode === 'dark' ? 'text.primary' : stripe.borderColor,
+                      overflowWrap: 'anywhere',
+                    }}
+                  >
+                    {identity.label}
+                  </Typography>
+                )}
+              </Stack>
               <Stack
                 direction="row"
                 useFlexGap

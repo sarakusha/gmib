@@ -17,6 +17,11 @@ import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 import ClassicEthernetDiagnostics from './ClassicEthernetDiagnostics';
 import NovastarCardTelemetry from './NovastarCardTelemetry';
 import TelemetryToolbar from './TelemetryToolbar';
+import {
+  initialSelectors,
+  legacyTelemetryProperties,
+  telemetryProperties,
+} from './novastarTelemetrySelectors';
 
 import type { Novastar } from '/@common/novastar';
 
@@ -27,9 +32,7 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
   const [, setToolbar] = useToolbar();
   const tab = useSelector(selectCurrentTab);
   const active = selected && tab === 'devices' && device !== undefined;
-  const [selectors, setSelectors] = useState(
-    new Set([NovastarSelector.Temperature, NovastarSelector.Voltage]),
-  );
+  const [selectedProperties, setSelectors] = useState(initialSelectors);
   const [startTelemetry, request] = useStartTelemetryMutation();
   const [cancelTelemetry] = useCancelTelemetryMutation();
   const isBusy = !device || device.isBusy;
@@ -38,6 +41,14 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
   const isTaurus = Boolean(device?.taurus);
   const ready = device?.taurus?.authenticated !== false;
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
+  const supportsModels = supportsFeature('novastarCardModels', version, isRemoteSession);
+  const selectors = useMemo(
+    () =>
+      supportsModels
+        ? selectedProperties
+        : new Set([...selectedProperties].filter(item => item !== NovastarSelector.Model)),
+    [selectedProperties, supportsModels],
+  );
   const showEthernet =
     device?.connected &&
     (taurus ? taurus.authenticated : screens.length > 0) &&
@@ -50,7 +61,7 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
     setToolbar(
       <>
         <TelemetryToolbar
-          properties={NovastarSelector}
+          properties={supportsModels ? telemetryProperties : legacyTelemetryProperties}
           selectors={selectors}
           onSelectorChanged={setSelectors}
           loading={isLoading}
@@ -87,6 +98,7 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
     ready,
     setToolbar,
     selectors,
+    supportsModels,
     isLoading,
     isBusy,
     path,
