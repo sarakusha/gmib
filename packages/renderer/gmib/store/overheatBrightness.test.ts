@@ -13,6 +13,7 @@ import {
 import screenApi from '../api/screens';
 import configSlice, { setBrightness, setProtectionProp, updateConfig } from './configSlice';
 import currentSlice from './currentSlice';
+import { updateBrightness } from './configThunks';
 import devicesSlice, { addDevice } from './devicesSlice';
 import './healthThunks';
 import listenerMiddleware from './listenerMiddleware';
@@ -261,6 +262,27 @@ it.each([AggregationType.Maximum, AggregationType.Average, AggregationType.Media
     expect(command).toHaveBeenCalledWith(second, 'brightness', 80);
   },
 );
+
+it('keeps the strictest active limit on a shared Minihost even when only the brighter screen changes', async () => {
+  const { store, command, save, tick } = await createMonitor(0.25);
+  store.dispatch(
+    screenApi.util.updateQueryData('getScreens', undefined, data => {
+      data.entities[2].addresses?.push(`${first}+32,0:64x32`);
+    }),
+  );
+  save.resolve();
+  await tick();
+  expect(command).toHaveBeenCalledTimes(2);
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 15);
+  expect(command).toHaveBeenCalledWith(second, 'brightness', 75);
+  command.mockClear();
+  await store.dispatch(updateBrightness(2));
+  expect(command).toHaveBeenCalledWith(first, 'brightness', 15);
+  expect(command).toHaveBeenCalledWith(second, 'brightness', 75);
+  command.mockClear();
+  await store.dispatch(updateBrightness(1));
+  expect(command).toHaveBeenCalledExactlyOnceWith(first, 'brightness', 15);
+});
 
 it('expires a silent screen at two intervals even when another screen keeps reporting', async () => {
   const { readings, command, save, set, saved, tick } = await createMonitor();

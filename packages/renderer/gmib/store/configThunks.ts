@@ -1,11 +1,11 @@
+import type { DeviceId } from '@nibus/core';
 import { createAsyncThunk, isAnyOf } from '@reduxjs/toolkit';
-import flatten from 'lodash/flatten';
 import sortBy from 'lodash/sortBy';
 import * as SunCalc from 'suncalc';
 
 import createDebouncedAsyncThunk from '../../common/createDebouncedAsyncThunk';
 import novastarApi, { selectNovastarIds, selectSerials } from '../api/novastar';
-import screenApi, { parseLocation, selectScreen, selectScreens } from '../api/screens';
+import screenApi, { parseLocation, selectScreens } from '../api/screens';
 import type { Point } from '../util/MonotonicCubicSpline';
 import MonotonicCubicSpline from '../util/MonotonicCubicSpline';
 
@@ -163,9 +163,7 @@ export const updateBrightness = createDebouncedAsyncThunk<
 
     const { data: screensData } = selectScreensData(state);
     if (!screensData) return;
-    const screens = ids
-      ? (Array.isArray(ids) ? ids : [ids]).map(id => selectScreen(screensData, id))
-      : selectScreens(screensData);
+    const requested = ids === undefined ? undefined : new Set(Array.isArray(ids) ? ids : [ids]);
     const health =
       interval === undefined
         ? undefined
@@ -177,39 +175,44 @@ export const updateBrightness = createDebouncedAsyncThunk<
         getState().current.overheatStoppedAt !== state.current.overheatStoppedAt);
     if (cancelled()) return;
     const now = Date.now();
-    const tasks = flatten(
-      screens
-        .filter(notEmpty)
-        .map(screen => {
-          const { addresses = [], id: screenId } = screen;
-          const desired = selectDesiredScreenBrightness(state, screen);
-          const limit =
-            health && getFreshScreenHealth(health, screenId, interval, now)?.maxBrightness;
-          const value = Math.min(desired, limit ?? 100);
-          return [
-            ...serials.map(path => [path, value] as const),
-            ...addresses
-              .map(address => parseLocation(address)?.address ?? address)
-              .map(address => [address, value] as const),
-          ];
-        })
-        .filter(notEmpty),
-    );
-    // console.log('BRIGHTNESS', Date.now() % 10000, tasks.map(([, value]) => value).join(','));
-    await Promise.allSettled(
-      tasks.map(([address, value]) =>
-        typeof address === 'string'
-          ? // ? window.novastar.setBrightness({ path: address, screen: -1, percent: value })
-            dispatch(
-              novastarApi.endpoints.setBrightness.initiate({ path: address, screen: -1, value }),
-            )
-          : Promise.allSettled(
-              selectDevicesByAddress(state, address).map(async ({ id: deviceId }) => {
-                if (!cancelled()) await window.nibus.setDeviceValue(deviceId)('brightness', value);
-              }),
-            ),
+    const controllers: Array<{ path: string; value: number }> = [];
+    const devices = new Map<DeviceId, number>();
+    const limits = new Map<DeviceId, number>();
+    // A Minihost has a single brightness register. Include the limits of all
+    // screens sharing it even when only one screen triggered this update.
+    for (const screen of selectScreens(screensData)) {
+      const selected = !requested || requested.has(screen.id);
+      const limit = health && getFreshScreenHealth(health, screen.id, interval, now)?.maxBrightness;
+      if (!selected && limit === undefined) continue;
+      const desired = selectDesiredScreenBrightness(state, screen);
+      const value = Math.min(desired, limit ?? 100);
+      if (selected) {
+        for (const path of serials) controllers.push({ path, value });
+      }
+      for (const path of screen.addresses ?? []) {
+        const location = parseLocation(path);
+        if (!location) {
+          if (selected) controllers.push({ path, value });
+          continue;
+        }
+        for (const { id } of selectDevicesByAddress(state, location.address)) {
+          if (selected) devices.set(id, desired);
+          if (limit !== undefined) limits.set(id, Math.min(limits.get(id) ?? 100, limit));
+        }
+      }
+    }
+    await Promise.allSettled([
+      ...controllers.map(({ path, value }) =>
+        dispatch(novastarApi.endpoints.setBrightness.initiate({ path, screen: -1, value })),
       ),
-    );
+      ...Array.from(devices, async ([id, desired]) => {
+        if (!cancelled())
+          await window.nibus.setDeviceValue(id)(
+            'brightness',
+            Math.min(desired, limits.get(id) ?? 100),
+          );
+      }),
+    ]);
   },
   100,
   {
