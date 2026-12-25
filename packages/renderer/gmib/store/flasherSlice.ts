@@ -18,6 +18,7 @@ type SnackbarArgs = {
   options?: OptionsObject;
   kind: Kind;
   filename: string;
+  moduleSelect: number;
   id: DeviceId;
 };
 

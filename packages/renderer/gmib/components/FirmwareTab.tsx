@@ -51,120 +51,57 @@ const FirmwareTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
   const flashing = useSelector(selectFlashing);
   const snacksRef = useRef<SnackbarKey[]>([]);
   const [kind, setKind] = useState<Kind>('rbf');
-  useEffect(() => () => snacksRef.current.forEach(closeSnackbar), [closeSnackbar, kind]);
+  const moduleError = useRef(false);
+  const closeResults = useCallback(() => {
+    snacksRef.current.forEach(key => closeSnackbar(key));
+    snacksRef.current = [];
+  }, [closeSnackbar]);
+  useEffect(() => closeResults, [closeResults, id, kind]);
   const flashHandler = useCallback<FlashUpgradeProps['onFlash']>(
     (currentKind, filename, moduleSelect) => {
-      snacksRef.current.forEach(closeSnackbar);
-      snacksRef.current = [];
+      closeResults();
+      moduleError.current = false;
       window.nibus.flash(id, currentKind, filename, moduleSelect).catch((err: Error) => {
-        enqueueSnackbar(err.message, { variant: 'error' });
+        if (!moduleError.current) enqueueSnackbar(err.message, { variant: 'error' });
       });
-      // setProgress(0);
-      // const flasher = new Flasher(id);
-      // if (!currentKind) {
-      //   setFlashing(true);
-      //   flasher.resetModule(moduleSelect ?? 0xffff).finally(() => setFlashing(false));
-      //   return;
-      // }
-      // if (!filename) return;
-      // let total = 0;
-      // try {
-      //   total = flasher.flash(currentKind, filename, moduleSelect).total;
-      // } catch (e) {
-      //   enqueueSnackbar(`Invalid source file: ${filename} (${toErrorMessage(e)})`, {
-      //     variant: 'error',
-      //   });
-      //   return;
-      // }
-      // flasher.once('error', e => {
-      //   flasher.removeAllListeners();
-      //   setFlashing(false);
-      //   setProgress(0);
-      //   enqueueSnackbar(`Error while flashing: ${e}`, { variant: 'error' });
-      // });
-      // setFlashing(true);
-      // let current = 0;
-      // const normalize = (value: number): number => (value * 100) / total;
-      // flasher.once('finish', () => {
-      //   flasher.removeAllListeners();
-      //   setFlashing(false);
-      //   setProgress(0);
-      // });
-      // flasher.on('tick', ({ length, offset }) => {
-      //   if (typeof offset === 'number') {
-      //     current = offset;
-      //   } else if (typeof length === 'number') {
-      //     current += length;
-      //   }
-      //   setProgress(normalize(current));
-      // });
-      // const action: SnackbarAction = key => (
-      //   <>
-      //     <Button title="Повторить">
-      //       <ReplayIcon
-      //         onClick={() => {
-      //           flashHandler(currentKind, filename, key as number);
-      //         }}
-      //       />
-      //     </Button>
-      //     <Button title="Закрыть">
-      //       <CloseIcon onClick={() => closeSnackbar(key)} />
-      //     </Button>
-      //   </>
-      // );
-      // flasher.on('module', ({ x, y, msg, moduleSelect: ms }) => {
-      //   let key = ms;
-      //   if (!msg) {
-      //     key = successId.next().value;
-      //     enqueueSnackbar(`Модуль ${x},${y}: Ok`, {
-      //       key,
-      //       variant: 'success',
-      //     });
-      //   } else {
-      //     enqueueSnackbar(msg, {
-      //       key,
-      //       persist: true,
-      //       variant: 'error',
-      //       action,
-      //     });
-      //   }
-      //   snacksRef.current.push(key);
-      // });
     },
-    [id, closeSnackbar, enqueueSnackbar],
+    [id, closeResults, enqueueSnackbar],
   );
   useEffect(() => {
     const createAction =
-      (currentKind: Kind, filename: string): SnackbarAction =>
+      (currentKind: Kind, filename: string, moduleSelect: number): SnackbarAction =>
       key => (
         <>
-          <Button title="Повторить">
-            <ReplayIcon
-              onClick={() => {
-                flashHandler(currentKind, filename, key as number);
-              }}
-            />
+          <Button
+            title="Повторить"
+            onClick={() => flashHandler(currentKind, filename, moduleSelect)}
+          >
+            <ReplayIcon />
           </Button>
-          <Button title="Закрыть">
-            <CloseIcon onClick={() => closeSnackbar(key)} />
+          <Button title="Закрыть" onClick={() => closeSnackbar(key)}>
+            <CloseIcon />
           </Button>
         </>
       );
     return startAppListening({
       actionCreator: enqueueSnackbarAction,
-      effect({ payload: { message, options, kind: currentKind, filename } }) {
-        if (options?.key) {
+      effect({ payload }) {
+        if (payload.id !== id) return;
+        const { message, options, kind: currentKind, filename, moduleSelect } = payload;
+        if (options?.key !== undefined && !snacksRef.current.includes(options.key)) {
           snacksRef.current.push(options.key);
         }
+        const failed = options?.variant === 'error';
+        if (failed) moduleError.current = true;
         enqueueSnackbar(
           message,
-          options?.variant === 'error'
-            ? { action: createAction(currentKind, filename), ...options }
+          failed
+            ? { ...options, action: createAction(currentKind, filename, moduleSelect) }
             : options,
         );
       },
     });
-  }, [flashHandler, closeSnackbar, enqueueSnackbar]);
+  }, [id, flashHandler, closeSnackbar, enqueueSnackbar]);
 
   const kindHandler = useCallback<React.ChangeEventHandler<HTMLInputElement>>(
     e => setKind(e.target.value as Kind),

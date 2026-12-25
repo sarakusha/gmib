@@ -1,6 +1,9 @@
 import 'reflect-metadata';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type * as Core from '@nibus/core';
-import { Devices, NmsServiceType } from '@nibus/core';
+import { Devices, getDefaultSession, NmsServiceType } from '@nibus/core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type Config, configFromClient } from '/@common/config';
@@ -13,6 +16,7 @@ import devicesSlice, {
   removeDevice,
   updateProps,
 } from '/@renderer/store/devicesSlice';
+import { enqueueSnackbar, setFlashing, setProgress } from '/@renderer/store/flasherSlice';
 import ipcDispatch from '../common/ipcDispatch';
 import Minihost3Loader from './Minihost3Loader';
 import type * as Nibus from './nibus';
@@ -48,12 +52,86 @@ vi.mock('../common/ipcDispatch', () => ({ default: vi.fn() }));
 let sendConfig: typeof Nibus.sendConfig;
 let telemetry: typeof Nibus.telemetry;
 let reloadDevice: typeof Nibus.reloadDevice;
+let flash: typeof Nibus.flash;
 beforeAll(async () => {
   vi.stubGlobal('window', { addEventListener: vi.fn() });
   vi.stubGlobal('document', { readyState: 'loading' });
-  ({ sendConfig, telemetry, reloadDevice } = await import('./nibus'));
+  ({ sendConfig, telemetry, reloadDevice, flash } = await import('./nibus'));
 });
 afterAll(() => vi.unstubAllGlobals());
+
+describe('Minihost firmware', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gmib-flash-'));
+  const filename = join(dir, 'module.rbf');
+  beforeAll(() => writeFileSync(filename, Buffer.alloc(368011)));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.mocked(ipcDispatch).mockClear();
+    warn.mockClear();
+    vi.restoreAllMocks();
+  });
+
+  it.each(['download', 'status', 'execute', 'reset'])(
+    'reports %s failures, releases flashing and permits a retry against the patched flasher',
+    async stage => {
+      const device = getDefaultSession().devices.create('1.2.3', 'minihost3');
+      try {
+        const { id } = device;
+        const sendDatagram = vi.fn().mockResolvedValue({ status: 0 });
+        Object.assign(device, { connection: { sendDatagram } });
+        const download = vi.spyOn(device, 'download').mockResolvedValue();
+        const upload = vi.spyOn(device, 'upload').mockResolvedValue(Buffer.alloc(6));
+        const execute = vi.spyOn(device, 'execute').mockResolvedValue(undefined);
+        const error = new Error('device offline');
+        if (stage === 'download') download.mockRejectedValueOnce(error);
+        if (stage === 'execute') execute.mockRejectedValueOnce(error);
+        if (stage === 'reset') sendDatagram.mockResolvedValueOnce({ status: -5 });
+        if (stage === 'status') upload.mockResolvedValueOnce(Buffer.from([0, 0, 0, 16, 0, 0]));
+        const result =
+          stage === 'reset' ? flash(id, false, undefined, 0) : flash(id, 'rbf', filename, 0);
+        await expect(result).rejects.toThrow(
+          stage === 'reset' ? 'Не удалось сбросить модуль' : 'Не удалось обновить прошивку',
+        );
+        expect(warn).toHaveBeenCalled();
+        expect(ipcDispatch).toHaveBeenCalledWith(setFlashing(false));
+        expect(ipcDispatch).toHaveBeenLastCalledWith(setProgress(0));
+        if (stage !== 'execute') expect(execute).not.toHaveBeenCalled();
+        const messages = () =>
+          vi
+            .mocked(ipcDispatch)
+            .mock.calls.map(([action]) => action)
+            .filter(enqueueSnackbar.match)
+            .map(action => action.payload);
+        if (stage === 'status') {
+          expect(messages()).toEqual([
+            expect.objectContaining({
+              id,
+              filename,
+              kind: 'rbf',
+              moduleSelect: 0,
+              message: 'Модуль (0, 0): Ошибка флэш-памяти',
+              options: expect.objectContaining({ variant: 'error', persist: true }),
+            }),
+          ]);
+        }
+        vi.mocked(ipcDispatch).mockClear();
+        await flash(id, 'rbf', filename, 0x0203);
+        expect(execute).toHaveBeenCalledWith('reloadModule');
+        expect(messages()).toEqual([
+          expect.objectContaining({
+            id,
+            moduleSelect: 0x0203,
+            message: 'Модуль (2, 3) проверен',
+            options: expect.objectContaining({ variant: 'success' }),
+          }),
+        ]);
+        expect(ipcDispatch).toHaveBeenCalledWith(setFlashing(false));
+      } finally {
+        device.release();
+      }
+    },
+  );
+});
 
 describe('NiBUS property refresh', () => {
   const address = '1.2.3';

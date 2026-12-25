@@ -764,17 +764,8 @@ export const telemetry = memoize((id: DeviceId): NibusTelemetry => {
 
 export const getBrightnessHistory = session.getBrightnessHistory.bind(session);
 
-const OFFSET_SUCCESS = 0x1800;
-
-function* generateSuccessKey(maxSuccess = 3): Generator<number, number> {
-  let id = 0;
-  while (true) {
-    yield id + OFFSET_SUCCESS;
-    id = (id + 1) % maxSuccess;
-  }
-}
-
-const successId = generateSuccessKey();
+// Keep at most three success messages per device when verifying a whole screen.
+const visibleModuleResults = 3;
 
 let flashing = false;
 
@@ -835,64 +826,64 @@ const flashMinihost = (
       return;
     }
     if (!filename) {
-      resolve();
+      reject(new Error('Не выбран файл прошивки'));
       return;
     }
     let total = 0;
-    try {
-      total = flasher.flash(kind, filename, moduleSelect).total;
-    } catch (e) {
-      reject(new Error(`Invalid source file: ${filename} (${toErrorMessage(e)})`));
-      return;
-    }
-    flasher.once('error', e => {
-      flasher.removeAllListeners();
-      reject(new Error(`Error while flashing: ${e}`));
-    });
     let current = 0;
-    const normalize = (value: number): number => (value * 100) / total;
+    let successes = 0;
+    flasher.once('error', error => {
+      flasher.removeAllListeners();
+      reject(error);
+    });
     flasher.once('finish', () => {
       flasher.removeAllListeners();
       resolve();
     });
     flasher.on('tick', ({ length, offset }) => {
-      if (offset !== undefined) {
-        current = offset;
-      } else if (length !== undefined) {
-        current += length;
-      }
-      ipcDispatch(setProgress(normalize(current)));
+      if (offset !== undefined) current = offset;
+      else if (length !== undefined) current += length;
+      if (total) ipcDispatch(setProgress(Math.min(100, (current * 100) / total)));
     });
-    flasher.on('module', ({ x, y, msg, moduleSelect: ms }) => {
-      if (!msg) {
+    flasher.on('module', ({ x, y, msg, moduleSelect: target }) => {
+      if (msg) log.warn(`Minihost ${id} (${x}, ${y}), ${kind}: ${msg}`);
+      const result = msg ? `error-${target}` : `ok-${successes++ % visibleModuleResults}`;
+      ipcDispatch(
         enqueueSnackbar({
           id,
           kind,
           filename,
-          message: `Модуль ${x},${y}: Ok`,
+          moduleSelect: target,
+          message: msg ? msg.split(/[\r\n]/, 1)[0].slice(0, 76) : `Модуль (${x}, ${y}) проверен`,
           options: {
-            key: successId.next().value,
-            variant: 'success',
+            key: `flash-${id}-${result}`,
+            persist: Boolean(msg),
+            variant: msg ? 'error' : 'success',
           },
-        });
-      } else {
-        enqueueSnackbar({
-          id,
-          kind,
-          filename,
-          message: msg,
-          options: {
-            key: ms,
-            persist: true,
-            variant: 'error',
-          },
-        });
-      }
+        }),
+      );
     });
+    try {
+      total = flasher.flash(kind, filename, moduleSelect).total;
+    } catch (error) {
+      flasher.removeAllListeners();
+      reject(error instanceof Error ? error : new Error(toErrorMessage(error)));
+    }
   });
 
 export const flash = (...args: Parameters<typeof flashMinihost>): Promise<void> =>
-  runFlash(() => flashMinihost(...args));
+  runFlash(async () => {
+    try {
+      await flashMinihost(...args);
+    } catch (error) {
+      const [id, kind, filename, moduleSelect] = args;
+      log.warn(
+        `Minihost ${id}: ${kind || 'reset'}, module=${moduleSelect}, file=${filename}`,
+        toErrorMessage(error),
+      );
+      throw new Error(kind ? 'Не удалось обновить прошивку' : 'Не удалось сбросить модуль');
+    }
+  });
 
 export const addPlayerListener = (path: string): void => {
   if (pureConnections[path]) pureConnections[path].listen = true;
