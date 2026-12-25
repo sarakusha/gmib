@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
 
+import { Browser } from 'bonjour-service/dist/lib/browser';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { compareMasterElectionPeers, parseMasterElectionPeer } from '../src/masterElection';
-import type { ServiceOptions } from '../src/bonjour';
+import type { default as Bonjour, ServiceOptions } from '../src/bonjour';
+import type * as BonjourInterface from '../src/bonjourInterface';
 
 const first = '192.168.10.1';
 const second = '192.168.20.1';
@@ -34,6 +36,18 @@ class Responder {
     return advertisement;
   });
 
+  get browser() {
+    const result = this.find.mock.results[0];
+    if (result?.type !== 'return') throw new Error('Missing browser');
+    return result.value;
+  }
+
+  get advertisement() {
+    const result = this.publish.mock.results[0];
+    if (result?.type !== 'return') throw new Error('Missing advertisement');
+    return result.value;
+  }
+
   constructor(readonly options: { interface?: string }) {
     responders.push(this);
   }
@@ -45,7 +59,7 @@ const remote = (fqdn: string, priority: number) => ({
   referer: { address: '192.168.10.2' },
 });
 
-let bonjour: typeof import('../src/bonjour').default;
+let bonjour: typeof Bonjour;
 
 beforeEach(async () => {
   vi.resetModules();
@@ -54,7 +68,7 @@ beforeEach(async () => {
   vi.doMock('electron', () => ({ app: new EventEmitter() }));
   vi.doMock('bonjour-service', () => ({ default: Responder }));
   vi.doMock('../src/bonjourInterface', async importOriginal => ({
-    ...(await importOriginal<typeof import('../src/bonjourInterface')>()),
+    ...(await importOriginal<typeof BonjourInterface>()),
     getBonjourInterfaces: () => addresses,
   }));
   ({ default: bonjour } = await import('../src/bonjour'));
@@ -62,9 +76,85 @@ beforeEach(async () => {
 
 afterEach(() => bonjour.destroy());
 
+it('refreshes NovaStar addresses on a new mDNS answer with unchanged TXT and SRV', () => {
+  const mdns = Object.assign(new EventEmitter(), { query: vi.fn() });
+  const browser = new Browser(mdns, { type: 'novastar' });
+  const updated = vi.fn();
+  browser.on('srv-update', updated);
+  const name = '_novastar._tcp.local';
+  const fqdn = 'GMIB.' + name;
+  const host = 'gmib.local';
+  const announce = (...ips: string[]) => {
+    const answers = [
+      { type: 'PTR', name, data: fqdn },
+      { type: 'SRV', name: fqdn, data: { target: host, port: 9002 } },
+      { type: 'TXT', name: fqdn, data: [Buffer.from('identifier=remote')] },
+      ...ips.map(data => ({ type: 'A', name: host, data })),
+    ].map(record => ({ ...record, ttl: 120 }));
+    mdns.emit('response', { answers, additionals: [] }, { address: '192.0.2.254' });
+  };
+  announce(first, second);
+  announce(second, first);
+  expect(updated).not.toHaveBeenCalled();
+  announce(first, third);
+  expect(browser.services[0].addresses).toEqual([first, third]);
+  announce(third, third);
+  announce(third);
+  expect(updated).toHaveBeenCalledTimes(2);
+  expect(new Set(browser.services[0].addresses)).toEqual(new Set([third]));
+  browser.stop();
+});
+
+it('keeps only live IPv4 records for one master across interfaces with the latest election data', () => {
+  const browser = bonjour.find({ type: 'novastar' });
+  const [a, b] = responders.map(responder => responder.browser);
+  const update = vi.fn();
+  browser.on('update', update);
+  const left = {
+    ...remote('A', 1),
+    host: 'a.local',
+    port: 9002,
+    addresses: [first, second, '::1'],
+  };
+  const right = { ...remote('A', 9), host: 'a.local', port: 9002, addresses: [second, third] };
+  a.emit('up', left);
+  b.emit('up', right);
+  expect(browser.services).toMatchObject([{ ...right, addresses: [second, third, first] }]);
+  expect(update).toHaveBeenLastCalledWith(browser.services[0]);
+  a.emit('down', left);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining(right));
+  expect(browser.services).toMatchObject([right]);
+  a.emit('up', left);
+  b.emit('txt-update', right);
+  addresses = [second];
+  browser.update();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining(right));
+  expect(browser.services).toMatchObject([right]);
+});
+
+it.each([
+  { host: 'other.local' },
+  { port: 9003 },
+  { txt: { identifier: 'other' } },
+  { txt: { version: '5.9.0' } },
+  { txt: { role: 'candidate' } },
+])('does not borrow addresses from an incompatible announcement %j', difference => {
+  const browser = bonjour.find({ type: 'novastar' });
+  const [a, b] = responders.map(responder => responder.browser);
+  const current = { ...remote('A', 9), host: 'a.local', port: 9002, addresses: [second] };
+  a.emit('up', {
+    ...current,
+    ...difference,
+    txt: { ...current.txt, ...('txt' in difference && difference.txt) },
+    addresses: [first],
+  });
+  b.emit('up', current);
+  expect(browser.services).toMatchObject([current]);
+});
+
 it('elects from the newest announcement of each name, falling back only when that source leaves', () => {
   const browser = bonjour.find({ type: 'novastar' });
-  const [a, b] = responders.map(responder => responder.find.mock.results[0].value);
+  const [a, b] = responders.map(responder => responder.browser);
   const down = vi.fn();
   const update = vi.fn();
   browser.on('down', down);
@@ -91,8 +181,8 @@ it('moves active and new publications and browsers together while reusing unchan
     [{ type: 'A', data: second }],
   ]);
   publication.updateTxt({ role: 'master' });
-  const [a, b] = responders.map(responder => responder.find.mock.results[0].value);
-  const old = responders[0].publish.mock.results[0].value;
+  const [a, b] = responders.map(responder => responder.browser);
+  const old = responders[0].advertisement;
   b.emit('up', remote('A', 1));
   a.emit('up', remote('A', 5));
   a.emit('up', remote('B', 2));
@@ -111,9 +201,7 @@ it('moves active and new publications and browsers together while reusing unchan
   expect(responders[2].publish).toHaveBeenCalledWith(
     expect.objectContaining({ txt: { role: 'master' } }),
   );
-  expect(responders[2].publish.mock.results[0].value.records()).toEqual([
-    { type: 'A', data: third },
-  ]);
+  expect(responders[2].advertisement.records()).toEqual([{ type: 'A', data: third }]);
   a.emit('up', remote('A', 10));
   expect(browser.services).toMatchObject([remote('A', 1)]);
   bonjour.find({ type: 'charon' });
@@ -126,7 +214,7 @@ it('never revives a detached TXT restart, stopped browser or withdrawn publicati
   addresses = [first];
   const publication = bonjour.publish(service);
   const browser = bonjour.find({ type: 'novastar' });
-  const ad = responders[0].publish.mock.results[0].value;
+  const ad = responders[0].advertisement;
   let finish!: () => void;
   ad.stop.mockImplementationOnce((done?: () => void) => {
     finish = done!;
@@ -148,7 +236,7 @@ it('never revives a detached TXT restart, stopped browser or withdrawn publicati
   expect(responders[2].publish).not.toHaveBeenCalled();
   browser.start();
   publication.start();
-  responders[2].find.mock.results[0].value.emit('up', remote('A', 1));
+  responders[2].browser.emit('up', remote('A', 1));
   expect(browser.services).toMatchObject([remote('A', 1)]);
   expect(responders[2].publish).toHaveBeenCalledWith(
     expect.objectContaining({ txt: { role: 'candidate' } }),

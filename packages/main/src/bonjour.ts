@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import { EventEmitter } from 'node:events';
 import type { RemoteInfo } from 'node:dgram';
+import { isIPv4 } from 'node:net';
 
 import BonjourService from 'bonjour-service';
 import debugFactory from 'debug';
@@ -168,12 +169,14 @@ const normalizeRemoteService = (service: BonjourService.Service): RemoteService 
   };
 };
 
+type ServiceSources = Map<BonjourService.Browser, RemoteService>;
+
 class CombinedBrowser extends EventEmitter<BrowserEvents> {
   readonly #browsers = new Map<Responder, BonjourService.Browser>();
   readonly #options: BrowserOptions;
   // Each name has its own arrival order. A newer TXT/SRV on one interface must
   // win without changing the order for other services on the same interfaces.
-  readonly #sources = new Map<string, Map<BonjourService.Browser, RemoteService>>();
+  readonly #sources = new Map<string, ServiceSources>();
 
   constructor(options: BrowserOptions) {
     super();
@@ -207,8 +210,10 @@ class CombinedBrowser extends EventEmitter<BrowserEvents> {
     }
     if (!removed.size) return;
     // Invalidate all detached interfaces before a synchronous election reads services.
-    const previous = this.services;
+    const previous: RemoteService[] = [];
     for (const [name, sources] of this.#sources) {
+      if (![...sources.keys()].some(browser => removed.has(browser))) continue;
+      previous.push(this.#current(sources));
       removed.forEach(browser => sources.delete(browser));
       if (!sources.size) this.#sources.delete(name);
     }
@@ -216,7 +221,35 @@ class CombinedBrowser extends EventEmitter<BrowserEvents> {
   };
 
   get services(): RemoteService[] {
-    return Array.from(this.#sources.values(), sources => [...sources.values()].at(-1)!);
+    return Array.from(this.#sources.values(), sources => this.#current(sources));
+  }
+
+  #current(sources: ServiceSources): RemoteService {
+    const announcements = [...sources.values()];
+    const latest = announcements.pop()!;
+    if (
+      !announcements.length ||
+      this.#options.type !== 'novastar' ||
+      !latest.txt.identifier ||
+      latest.txt.role === 'candidate'
+    )
+      return latest;
+
+    // Keep election data from the newest announcement. Only A records from
+    // matching live publications can provide additional routes to that master.
+    const addresses = new Set(latest.addresses.filter(isIPv4));
+    const initialSize = addresses.size;
+    for (const other of announcements) {
+      if (
+        other.host === latest.host &&
+        other.port === latest.port &&
+        other.txt.identifier === latest.txt.identifier &&
+        other.txt.version === latest.txt.version &&
+        other.txt.role === latest.txt.role
+      )
+        other.addresses.filter(isIPv4).forEach(address => addresses.add(address));
+    }
+    return addresses.size === initialSize ? latest : { ...latest, addresses: [...addresses] };
   }
 
   start(): void {
@@ -252,13 +285,13 @@ class CombinedBrowser extends EventEmitter<BrowserEvents> {
     sources.delete(browser);
     sources.set(browser, service);
     this.#sources.set(service.fqdn, sources);
-    this.emit(wasKnown ? 'update' : event, service);
+    this.emit(wasKnown ? 'update' : event, this.#current(sources));
   }
 
   #forget(browser: BonjourService.Browser, { fqdn }: BonjourService.Service): void {
     const sources = this.#sources.get(fqdn);
     if (!sources?.has(browser)) return;
-    const previous = [...sources.values()].at(-1)!;
+    const previous = this.#current(sources);
     sources.delete(browser);
     if (!sources.size) this.#sources.delete(fqdn);
     this.#notifyRemoval(previous);
@@ -268,7 +301,7 @@ class CombinedBrowser extends EventEmitter<BrowserEvents> {
     const sources = this.#sources.get(previous.fqdn);
     if (!sources) this.emit('down', previous);
     else {
-      const current = [...sources.values()].at(-1)!;
+      const current = this.#current(sources);
       if (current !== previous) this.emit('update', current);
     }
   }

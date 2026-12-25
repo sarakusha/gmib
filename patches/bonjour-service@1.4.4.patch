@@ -35,6 +35,21 @@ index d911589..5bfc20a 100644
                          self.updateServiceSrv(existingService, service);
                          self.updateServiceTxt(existingService, service);
                          return;
+@@ -111,9 +113,13 @@ class Browser extends events_1.EventEmitter {
+     updateServiceSrv(existingService, newService) {
++        // GMIB can change its advertised interfaces without changing host, port or TXT.
++        const addressesChanged = newService.type === 'novastar' && newService.addresses.length > 0
++            && (existingService.addresses.some(address => !newService.addresses.includes(address))
++                || newService.addresses.some(address => !existingService.addresses.includes(address)));
+         if (existingService.name !== newService.name
+             || existingService.host !== newService.host
+             || existingService.port !== newService.port
+             || existingService.type !== newService.type
+-            || existingService.protocol !== newService.protocol) {
++            || existingService.protocol !== newService.protocol || addressesChanged) {
+             this.replaceService(newService);
+             this.emit('srv-update', newService, existingService);
+         }
 diff --git a/dist/lib/service.js b/dist/lib/service.js
 index d49e32b..7d4b2f7 100644
 --- a/dist/lib/service.js
