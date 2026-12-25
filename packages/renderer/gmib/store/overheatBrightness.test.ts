@@ -27,7 +27,13 @@ let firstFactor = 1;
 vi.mock('../../common/authBaseQuery', () => ({
   default: async () => ({
     data: [
-      { id: 1, addresses: [first], brightnessFactor: firstFactor },
+      {
+        id: 1,
+        addresses: [first],
+        brightnessFactor: firstFactor,
+        brightness: 43,
+        useExternalKnob: true,
+      },
       { id: 2, addresses: [second], brightnessFactor: 1 },
     ],
   }),
@@ -207,6 +213,34 @@ it('drops an outstanding brightness lookup if protection is disabled', async () 
   await vi.advanceTimersByTimeAsync(1000);
   expect(command).not.toHaveBeenCalled();
 });
+
+it.each([
+  { factor: 0, target: 43 },
+  { factor: 0, knob: 28, target: 30 },
+  { factor: 0.333, target: 27 },
+  { factor: 1.5, target: 100 },
+])(
+  'starts from the commanded integer percent for $factor and knob $knob',
+  async ({ factor, knob, target }) => {
+    const { store, readings, command, save, saved, tick } = await prepareMonitor(factor);
+    const { config } = store.getState();
+    store.dispatch(
+      updateConfig({
+        ...config,
+        hid: { VID: 1, PID: 2, brightness: knob, minBrightness: 30 },
+        overheatProtection: { ...config.overheatProtection, enabled: true, interval: 1 },
+      }),
+    );
+    save.resolve();
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(target - 5);
+    expect(command).toHaveBeenCalledWith(first, 'brightness', target - 5);
+    command.mockClear();
+    readings[first] = [40];
+    await tick();
+    expect(command).toHaveBeenCalledWith(first, 'brightness', target);
+  },
+);
 
 it.each([AggregationType.Maximum, AggregationType.Average, AggregationType.Median])(
   'keeps independent screen limits separate with aggregation %i',

@@ -21,7 +21,8 @@ import type { RootState } from '.';
 
 import type { Config, OverheatProtection } from '/@common/config';
 import type { Health, ValueState } from '/@common/helpers';
-import { notEmpty } from '/@common/helpers';
+import { minmax, notEmpty } from '/@common/helpers';
+import type { Screen } from '/@common/video';
 
 export const {
   selectAll: selectAllDevices,
@@ -68,6 +69,22 @@ export const selectActiveOverheatReadings = (state: RootState, health: Health): 
   };
 };
 export const selectHID = (state: RootState): Config['hid'] => selectConfig(state).hid;
+
+// Protection must start from the same whole percentage as the outgoing command.
+export const selectDesiredScreenBrightness = (
+  state: RootState,
+  { brightnessFactor, brightness, useExternalKnob }: Screen,
+): number => {
+  const hid = selectHID(state);
+  let desired = brightness ?? 60;
+  if (brightnessFactor && brightnessFactor > 0)
+    desired = brightnessFactor * selectBrightness(state);
+  else if (useExternalKnob && hid?.VID && hid.PID && hid.brightness != null) {
+    desired = Math.max(hid.brightness, hid.minBrightness ?? 0);
+  }
+  return minmax(100, Math.round(desired));
+};
+
 export const selectCurrent = (state: RootState): CurrentState => state.current;
 export const selectCurrentTab = (state: RootState): TabValues | undefined =>
   selectCurrent(state).tab;

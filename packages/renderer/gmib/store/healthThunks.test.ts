@@ -17,7 +17,9 @@ const session = vi.hoisted(() => ({ isRemoteSession: false }));
 vi.mock('/@common/remote', () => session);
 vi.mock('./configThunks', () => ({ updateBrightness: vi.fn(() => () => {}) }));
 vi.mock('../../common/authBaseQuery', () => ({ default: vi.fn() }));
-const screens = vi.hoisted(() => [] as { id: number; addresses: string[] }[]);
+const screens = vi.hoisted(
+  () => [] as { id: number; addresses: string[]; brightnessFactor: number }[],
+);
 vi.mock('../api/screens', async importOriginal => {
   const { parseLocation } = await importOriginal<typeof screensApi>();
   return {
@@ -45,7 +47,7 @@ function createMonitor() {
   });
   const setScreens = (...groups: string[][]) => {
     screens.length = 0;
-    groups.forEach((addresses, i) => screens.push({ id: i + 1, addresses }));
+    groups.forEach((addresses, i) => screens.push({ id: i + 1, addresses, brightnessFactor: 1 }));
   };
   const addMinihost = (id: DeviceId, path = 'COM1', mib = 'minihost3') => {
     screens[0].addresses.push(id);
@@ -113,6 +115,16 @@ afterEach(() => {
 });
 
 describe('overheat timer', () => {
+  it('shares temperature but keeps the target of each screen in an overlapping group', async () => {
+    monitor.setScreens([first], [first]);
+    screens[1].brightnessFactor = 0.5;
+    monitor.loadConfig(true, 1);
+    await monitor.tick();
+    expect(monitor.read).toHaveBeenCalledTimes(1);
+    expect(monitor.saved().screens[1].maxBrightness).toBe(75);
+    expect(monitor.saved().screens[2].maxBrightness).toBe(35);
+  });
+
   it('starts on initial config and keeps the original deadline on reconnect', async () => {
     const { loadConfig, read, saved, tick } = monitor;
     loadConfig(true);

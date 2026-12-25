@@ -9,7 +9,6 @@ import {
   getFreshScreenHealth,
   getModuleTemperature,
   Minihost3Selector,
-  minmax,
   MINUTE,
   notEmpty,
   supportsMinihostTelemetry,
@@ -29,7 +28,7 @@ import {
   filterDevicesByAddress,
   selectActiveOverheatReadings,
   selectAllDevices,
-  selectBrightness,
+  selectDesiredScreenBrightness,
   selectOverheatInterval,
   selectOverheatProtection,
 } from './selectors';
@@ -187,7 +186,6 @@ const checkTemperature =
     const { data: screensData } = screenApi.endpoints.getScreens.select()(state);
     const overheatProtection = selectOverheatProtection(state);
     if (!overheatProtection || !selectOverheatInterval(state)) return;
-    const desiredBrightness = selectBrightness(state);
     setImmediate(() => {
       const next = new Date();
       next.setMinutes(next.getMinutes() + overheatProtection.interval);
@@ -218,16 +216,16 @@ const checkTemperature =
         const maximum = sorted[sorted.length - 1];
         const average = calcAverage(sorted);
         const median = calcMedian(sorted);
-        const { brightnessFactor = 1 } =
-          (screensData && selectScreen(screensData, screens[0])) ?? {};
         for (const id of screens) {
+          const screen = screensData && selectScreen(screensData, id);
+          if (!screen) continue;
           const previous = getFreshScreenHealth(activeHealth, id, overheatProtection.interval, now);
           // A partial recovery cannot confirm cooling, even if the last full poll has expired.
           health.screens[id] = {
             ...calculateScreenHealth(
               previous,
               [maximum, average, median],
-              minmax(100, desiredBrightness * brightnessFactor),
+              selectDesiredScreenBrightness(state, screen),
               overheatProtection,
               incomplete ? activeHealth.screens[id]?.maxBrightness : undefined,
             ),

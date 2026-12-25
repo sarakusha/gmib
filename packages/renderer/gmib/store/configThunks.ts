@@ -38,10 +38,10 @@ import {
   selectBrightness,
   selectConfig,
   selectCurrentDeviceId,
+  selectDesiredScreenBrightness,
   selectDeviceIds,
   selectDevicesByAddress,
   selectDisableNet,
-  selectHID,
   selectLastAverage,
   selectLocation,
   selectLogLevel,
@@ -155,9 +155,7 @@ export const updateBrightness = createDebouncedAsyncThunk<
   async (ids, { dispatch, getState }) => {
     const state = getState();
     // debouncedUpdateNovastarDevices(state);
-    const brightness = selectBrightness(state);
     const disableNet = selectDisableNet(state);
-    const hid = selectHID(state);
     const { data: novastarData } = selectNovastarData(state);
     const interval = selectOverheatInterval(state);
     const serials =
@@ -179,36 +177,22 @@ export const updateBrightness = createDebouncedAsyncThunk<
         getState().current.overheatStoppedAt !== state.current.overheatStoppedAt);
     if (cancelled()) return;
     const now = Date.now();
-    const hidBrightness =
-      hid?.VID && hid.PID && hid.brightness != null
-        ? Math.max(hid.brightness, hid.minBrightness ?? 0)
-        : undefined;
     const tasks = flatten(
       screens
         .filter(notEmpty)
-        .map(
-          ({
-            brightnessFactor,
-            brightness: scrBrightness,
-            addresses = [],
-            id: screenId,
-            useExternalKnob,
-          }) => {
-            let desired = scrBrightness ?? 60;
-            if (brightnessFactor && brightnessFactor > 0)
-              desired = Math.round(brightnessFactor * brightness);
-            else if (useExternalKnob && hidBrightness != null) desired = hidBrightness;
-            const limit =
-              health && getFreshScreenHealth(health, screenId, interval, now)?.maxBrightness;
-            const value = Math.min(desired, limit ?? 100);
-            return [
-              ...serials.map(path => [path, value] as const),
-              ...addresses
-                .map(address => parseLocation(address)?.address ?? address)
-                .map(address => [address, value] as const),
-            ];
-          },
-        )
+        .map(screen => {
+          const { addresses = [], id: screenId } = screen;
+          const desired = selectDesiredScreenBrightness(state, screen);
+          const limit =
+            health && getFreshScreenHealth(health, screenId, interval, now)?.maxBrightness;
+          const value = Math.min(desired, limit ?? 100);
+          return [
+            ...serials.map(path => [path, value] as const),
+            ...addresses
+              .map(address => parseLocation(address)?.address ?? address)
+              .map(address => [address, value] as const),
+          ];
+        })
         .filter(notEmpty),
     );
     // console.log('BRIGHTNESS', Date.now() % 10000, tasks.map(([, value]) => value).join(','));
