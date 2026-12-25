@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron';
 
 import debugFactory from 'debug';
+import log from 'electron-log';
 import type { BrightnessHistory } from '@nibus/core/ipc/events';
 
 import config from './config';
@@ -126,7 +127,9 @@ config.onDidChange('brightness', brightness => {
 });
 
 ipcMain.on('addTelemetry', (_, params: TelemetryOpts) => {
-  void insertTelemetry(params);
+  insertTelemetry(params).catch(error => {
+    log.error('Failed to save Minihost telemetry', params, error);
+  });
 });
 
 const removeOutdated = () => {

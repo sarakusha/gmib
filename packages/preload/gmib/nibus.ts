@@ -691,8 +691,14 @@ ipcRenderer.on('reloadDevices', reloadDevices);
 
 type SaveTelemetry = (x: number, y: number, temperature: number) => void;
 
+// History keys use the address, even when a device reconnects with a new id.
+const lastTelemetryTimestamp = new Map<string, number>();
+
 const startTelemetry = (address: string): SaveTelemetry => {
-  const timestamp = Date.now();
+  const previous = lastTelemetryTimestamp.get(address);
+  const now = Date.now();
+  const timestamp = previous === undefined ? now : Math.max(now, previous + 1);
+  lastTelemetryTimestamp.set(address, timestamp);
   return (x, y, temperature) => {
     ipcRenderer.send('addTelemetry', { timestamp, address, x, y, temperature });
   };

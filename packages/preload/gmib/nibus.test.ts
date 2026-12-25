@@ -46,11 +46,11 @@ describe('Minihost telemetry', () => {
   const id = '1.2.3' as Core.DeviceId;
   const options = { xMax: 0, yMax: 0, selectors: [Minihost3Selector.Temperature] };
   const reading = (value: number) => Buffer.from([0, 0, value, 0, 0, 0]);
-  function device(mib = 'minihost3', remote = false) {
+  function device(mib = 'minihost3', remote = false, address: string = id) {
     host.isRemoteSession = remote;
     const upload = vi.fn<() => Promise<Buffer>>();
     const stub = {
-      address: id,
+      address,
       getId: vi.fn(),
       getRawValue: () => false,
       once: vi.fn(),
@@ -66,7 +66,37 @@ describe('Minihost telemetry', () => {
   afterEach(() => {
     telemetry.cache.delete(id);
     send.mockClear();
+    vi.restoreAllMocks();
     host.isRemoteSession = true;
+  });
+
+  it('reserves one timestamp per poll and address even in the same millisecond', async () => {
+    const now = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const address = '1.2.4';
+    const { upload, poll } = device('minihost3', false, address);
+    upload.mockResolvedValue(reading(81));
+    await poll.start({ ...options, xMax: 1 });
+    await poll.start(options);
+    telemetry.cache.delete(id);
+    const other = device('minihost3', false, '1.2.5');
+    other.upload.mockResolvedValue(reading(90));
+    await other.poll.start(options);
+    telemetry.cache.delete(id);
+    const reconnected = device('minihost3', false, address);
+    reconnected.upload.mockResolvedValue(reading(82));
+    clock.mockReturnValue(now + 1);
+    await reconnected.poll.start(options);
+    clock.mockReturnValue(now + 50);
+    await reconnected.poll.start(options);
+    expect(send.mock.calls.map(([, data]) => [data.address, data.x, data.timestamp])).toEqual([
+      [address, 0, now],
+      [address, 1, now],
+      [address, 0, now + 1],
+      ['1.2.5', 0, now],
+      [address, 0, now + 2],
+      [address, 0, now + 50],
+    ]);
   });
 
   it.each([
