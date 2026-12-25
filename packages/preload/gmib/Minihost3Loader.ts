@@ -76,7 +76,7 @@ const parseData = (
 };
 
 export default class Minihost3Loader extends MinihostLoader<Minihost3Info> {
-  static readonly DOMAIN = 'MODUL';
+  protected readonly moduleResponseSize = 6;
 
   selectorId: number;
 
@@ -100,7 +100,7 @@ export default class Minihost3Loader extends MinihostLoader<Minihost3Info> {
 
       await this.writeSelection(x, y, [this.selectorId, this.moduleSelectId], selector);
 
-      const data = await device.upload(Minihost3Loader.DOMAIN, 0, 6);
+      const data = await this.readModule(x, y, selector);
       info = parseData(info, selector, data);
     }
     return info;

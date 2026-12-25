@@ -20,7 +20,7 @@ function getFraction(byte: number): number {
 }
 
 export default class Minihost2Loader extends MinihostLoader<Minihost2Info> {
-  static readonly DOMAIN = 'MODUL';
+  protected readonly moduleResponseSize = 4;
 
   private readonly coordinateIds: number[];
 
@@ -37,8 +37,8 @@ export default class Minihost2Loader extends MinihostLoader<Minihost2Info> {
     device.epcsV = y;
     const changed = this.coordinateIds.filter(id => device.isDirty(id));
     await this.writeSelection(x, y, changed);
+    const data = await this.readModule(x, y);
     const info: Minihost2Info = {};
-    const data = await device.upload(Minihost2Loader.DOMAIN, 0, 4);
     let t = data[2];
     if (t > 127) {
       t -= 256 + getFraction(data[3]);

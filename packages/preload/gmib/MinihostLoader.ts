@@ -6,7 +6,7 @@ import type { IModuleInfo, LoaderOptions } from '/@common/helpers';
 import { getMinihostGrid, toErrorMessage } from '/@common/helpers';
 import log from '../common/initlog';
 
-class MinihostSelectionError extends Error {}
+class MinihostModuleError extends Error {}
 
 interface MinihostPollOptions<T> extends LoaderOptions {
   onColumn?: (column: IModuleInfo<T>[]) => void;
@@ -26,6 +26,10 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
   RunnableEvents,
   IModuleInfo<T>[]
 > {
+  static readonly DOMAIN = 'MODUL';
+
+  protected abstract readonly moduleResponseSize: number;
+
   protected xMin?: number;
 
   protected xMax?: number;
@@ -46,6 +50,11 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
 
   abstract isInvertV(): boolean;
 
+  private warnModule(x: number, y: number, selector: number | undefined, details: string) {
+    const parameter = selector === undefined ? '' : `, selector=${selector}`;
+    log.warn(`Minihost ${this.device.address} (${x}, ${y})${parameter}: ${details}`);
+  }
+
   protected async writeSelection(x: number, y: number, ids: number[], selector?: number) {
     // On Minihost 2.06b the coordinates may be unchanged. An empty write would write all properties.
     if (!ids.length) return;
@@ -65,12 +74,29 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
       const reason = writeError ?? device.getError(id) ?? 'нет подтверждения';
       return `${device.getName(id)} (${id}): ${toErrorMessage(reason)}`;
     });
-    const parameter = selector === undefined ? '' : `, selector=${selector}`;
-    log.warn(`Minihost ${device.address} (${x}, ${y})${parameter}: ${details.join(', ')}`);
+    this.warnModule(x, y, selector, details.join(', '));
     const selectorFailed = failed.length === 1 && device.getName(failed[0]) === 'selector';
-    throw new MinihostSelectionError(
+    throw new MinihostModuleError(
       selectorFailed ? 'Не удалось выбрать параметр' : 'Не удалось выбрать модуль',
     );
+  }
+
+  protected async readModule(x: number, y: number, selector?: number): Promise<Buffer> {
+    const { moduleResponseSize: size } = this;
+    // NiBUS can finish an upload on an empty segment and return only the preceding bytes.
+    const data = await this.device.upload(MinihostLoader.DOMAIN, 0, size);
+    if (data.length !== size) {
+      this.warnModule(
+        x,
+        y,
+        selector,
+        `${MinihostLoader.DOMAIN} (байт): получено ${data.length}, ожидалось ${size}`,
+      );
+      throw new MinihostModuleError(
+        data.length < size ? 'Неполный ответ модуля' : 'Неверная длина ответа модуля',
+      );
+    }
+    return data;
   }
 
   private async readColumn(x: number): Promise<IModuleInfo<T>[]> {
@@ -81,7 +107,7 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
         const info = await this.getInfo(x, y);
         columnInfo.push({ x, y, info });
       } catch (error) {
-        if (error instanceof MinihostSelectionError) {
+        if (error instanceof MinihostModuleError) {
           columnInfo.push({ x, y, error: error.message });
           continue;
         }

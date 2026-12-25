@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import type * as Core from '@nibus/core';
-import { Devices } from '@nibus/core';
+import { Devices, NmsServiceType } from '@nibus/core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type Config, configFromClient } from '/@common/config';
@@ -49,16 +49,20 @@ afterAll(() => vi.unstubAllGlobals());
 describe('Minihost telemetry', () => {
   const id = '1.2.3' as Core.DeviceId;
   const options = { xMax: 0, yMax: 0, selectors: [Minihost3Selector.Temperature] };
-  const reading = (value: number) => Buffer.from([0, 0, value, 0, 0, 0]);
+  const reading = (value: number, mib = 'minihost3') => {
+    const data = Buffer.alloc(mib === 'minihost_v2.06b' ? 4 : 6);
+    data[2] = value;
+    return data;
+  };
   function device(mib = 'minihost3', remote = false, address: string = id) {
     host.isRemoteSession = remote;
     const controller = new Devices().create(address, mib);
     // Keep the real NiBUS setters, dirty flags and signed write results.
     const sendDatagram = vi
-      .fn<(datagram: { id: number }) => Promise<{ status: number }>>()
+      .fn<(datagram: Core.NmsDatagram) => Promise<{ status: number }>>()
       .mockResolvedValue({ status: 0 });
     Object.assign(controller, { connection: { sendDatagram } });
-    const upload = vi.spyOn(controller, 'upload').mockResolvedValue(reading(40));
+    const upload = vi.spyOn(controller, 'upload').mockResolvedValue(reading(40, mib));
     findDeviceById.mockReturnValue(controller);
     return { controller, sendDatagram, upload, poll: telemetry(id) };
   }
@@ -217,6 +221,73 @@ describe('Minihost telemetry', () => {
     },
   );
 
+  it.each([
+    ['minihost_v2.06b', Buffer.from([1, 2, 40, 128]), 40.5],
+    ['minihost3', Buffer.from([1, 2, 255, 1, 0, 0]), -0.5],
+  ] as const)(
+    'checks the assembled MODUL response and skips only the truncated row on %s',
+    async (mib, full, t) => {
+      const { sendDatagram, upload, poll } = device(mib);
+      // Let NiBUS assemble a split reply, an interrupted reply and a complete reply.
+      upload.mockRestore();
+      const head = full.subarray(0, 3);
+      const parts = [head, full.subarray(3), head, Buffer.alloc(0), full];
+      sendDatagram.mockImplementation(({ service }) => {
+        if (service === NmsServiceType.RequestDomainUpload) {
+          return Promise.resolve({ status: 0, id: 1, value: full.length });
+        }
+        if (service === NmsServiceType.UploadSegment) {
+          return Promise.resolve({ status: 0, value: { data: parts.shift() } });
+        }
+        return Promise.resolve({ status: 0 });
+      });
+      const modules = await poll.start({ ...options, yMax: 2 });
+      expect(parts).toHaveLength(0);
+      expect(modules).toContainEqual({ x: 0, y: 1, error: 'Неполный ответ модуля' });
+      expect(
+        send.mock.calls.map(([, data]) => [data.y, data.temperature]).sort(([a], [b]) => a - b),
+      ).toEqual([
+        [0, t],
+        [2, t],
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${id} (0, 1)`));
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(`получено 3, ожидалось ${full.length}`),
+      );
+    },
+  );
+
+  it.each([
+    ['minihost_v2.06b', 4],
+    ['minihost3', 6],
+  ] as const)('rejects all short and oversized MODUL responses on %s', async (mib, size) => {
+    const { upload, poll } = device(mib);
+    for (let length = 0; length <= size + 1; length += 1) {
+      if (length === size) continue;
+      upload.mockResolvedValueOnce(Buffer.alloc(length));
+      const error = length < size ? 'Неполный ответ модуля' : 'Неверная длина ответа модуля';
+      await expect(poll.start(options)).resolves.toEqual([{ x: 0, y: 0, error }]);
+      expect(upload).toHaveBeenLastCalledWith('MODUL', 0, size);
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([Minihost3Selector.Voltage1, Minihost3Selector.Version, Minihost3Selector.RedVertex])(
+    'discards the entire Minihost 3 module if selector %i returns too few bytes',
+    async selector => {
+      const { upload, poll } = device();
+      upload.mockResolvedValueOnce(reading(80)).mockResolvedValueOnce(Buffer.from([1, 2]));
+      const selectors = [Minihost3Selector.Temperature, selector, Minihost3Selector.Voltage2];
+      await expect(poll.start({ ...options, selectors })).resolves.toEqual([
+        { x: 0, y: 0, error: 'Неполный ответ модуля' },
+      ]);
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(send).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`selector=${selector}`));
+    },
+  );
+
   it('reserves one timestamp per poll and address even in the same millisecond', async () => {
     const now = 1_800_000_000_000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -261,14 +332,14 @@ describe('Minihost telemetry', () => {
           started.resolve();
           return pending.promise;
         })
-        .mockResolvedValueOnce(reading(5));
+        .mockResolvedValueOnce(reading(5, mib));
       const first = poll.start({ ...options, xMin: firstX, xMax: firstX });
       await started.promise;
       let rows: Modules = [];
       const second = poll.start(options, update => {
         rows = typeof update === 'function' ? update(rows) : update;
       });
-      pending.resolve(reading(2));
+      pending.resolve(reading(2, mib));
       const results = await Promise.all([first, second]);
       expect(rows).toMatchObject([{ x: 0, y: 0, info: { t: temperature } }]);
       expect(results).toEqual([[], rows]);
