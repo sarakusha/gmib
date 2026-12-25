@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { type Config, configFromClient } from '/@common/config';
 import { Minihost3Selector, type Modules, type TelemetryOpts } from '/@common/helpers';
 import { validateConfig } from '/@common/schema';
+import ipcDispatch from '../common/ipcDispatch';
 import type * as Nibus from './nibus';
 
 const findDeviceById = vi.hoisted(() => vi.fn());
@@ -70,6 +71,28 @@ describe('Minihost telemetry', () => {
     vi.restoreAllMocks();
     host.isRemoteSession = true;
   });
+
+  it.each([false, true])(
+    'rejects direct Minihost 2.06 polls before I/O (remote %s)',
+    async remote => {
+      host.isRemoteSession = remote;
+      const controller = new Devices().create(id, 'minihost_v2.06');
+      findDeviceById.mockReturnValue(controller);
+      const getRawValue = vi.spyOn(controller, 'getRawValue');
+      const drain = vi.spyOn(controller, 'drain');
+      const upload = vi.spyOn(controller, 'upload');
+      const update = vi.fn();
+      vi.mocked(ipcDispatch).mockClear();
+      const poll = telemetry(id);
+      await expect(poll.start(options, update)).rejects.toThrow('Опрос модулей не поддерживается');
+      expect(getRawValue).not.toHaveBeenCalled();
+      expect(drain).not.toHaveBeenCalled();
+      expect(upload).not.toHaveBeenCalled();
+      expect(ipcDispatch).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['minihost_v2.06b', 'minihost3'])(
     'uses numeric %s dimensions for temperature polls and respects manual coordinates',
@@ -147,7 +170,7 @@ describe('Minihost telemetry', () => {
 
   it.each([
     ['minihost3', false, 0, 2.5],
-    ['minihost_v2.06', false, 1, 5],
+    ['minihost_v2.06b', false, 1, 5],
     ['minihost3', true, 0, 2.5],
   ] as const)(
     'isolates overlapping %s polls (remote %s)',

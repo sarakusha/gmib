@@ -61,7 +61,7 @@ import type {
   ValueState,
   ValueType,
 } from '/@common/helpers';
-import { toErrorMessage } from '/@common/helpers';
+import { supportsMinihostTelemetry, toErrorMessage } from '/@common/helpers';
 import { supportsFeature } from '/@common/capabilities';
 import { host, isRemoteSession, port, version as remoteVersion } from '/@common/remote';
 
@@ -712,21 +712,12 @@ export const telemetry = memoize((id: DeviceId): NibusTelemetry => {
   }
   device.once('release', () => telemetry.cache.delete(id));
   const mib = Reflect.getMetadata('mib', device);
-  let loader: Minihost2Loader | Minihost3Loader;
-  switch (mib) {
-    case 'minihost3':
-      loader = new Minihost3Loader(id);
-      break;
-    case 'minihost_v2.06':
-    case 'minihost_v2.06b':
-      loader = new Minihost2Loader(id);
-      break;
-    default: {
-      debug(`Telemetry is not supported, mib: ${mib}`);
-      const err = new Error(`Telemetry is not supported, mib: ${mib}`);
-      return { start: () => Promise.reject(err), cancel: () => Promise.reject(err) };
-    }
+  if (!supportsMinihostTelemetry(mib)) {
+    debug('Telemetry is not supported, mib: %s', mib);
+    const err = new Error('Опрос модулей не поддерживается');
+    return { start: () => Promise.reject(err), cancel: () => Promise.reject(err) };
   }
+  const loader = mib === 'minihost3' ? new Minihost3Loader(id) : new Minihost2Loader(id);
   return {
     start(options, cb) {
       const saver = isRemoteSession ? () => {} : startTelemetry(device.address.toString());

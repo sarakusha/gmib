@@ -13,6 +13,7 @@ import {
 } from '../store/selectors';
 
 import { supportsFeature } from '/@common/capabilities';
+import { supportsMinihostTelemetry } from '/@common/helpers';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 
 import CharonFirmwareTab from './CharonFirmwareTab';
@@ -60,7 +61,7 @@ const DeviceTabs: React.FC<Props> = ({ id }) => {
   const isEmpty = !device || device.isEmptyAddress;
   const [value, setValue] = useState<TabState>('props');
   const mib = device?.mib;
-  const hasTelemetry = mib && ['minihost_v2.06', 'minihost_v2.06b', 'minihost3'].includes(mib);
+  const hasTelemetry = !isEmpty && supportsMinihostTelemetry(mib);
   const isMinihost3 = mib === 'minihost3';
   const version = useSelector(selectSessionVersion) ?? remoteVersion;
   const canFlashCharon =
@@ -68,7 +69,11 @@ const DeviceTabs: React.FC<Props> = ({ id }) => {
     !isEmpty &&
     !!device.address &&
     supportsFeature('charonFirmware', version, isRemoteSession);
-  const activeTab = value === 'firmware' && !isMinihost3 && !canFlashCharon ? 'props' : value;
+  const activeTab =
+    (value === 'telemetry' && !hasTelemetry) ||
+    (value === 'firmware' && !isMinihost3 && !canFlashCharon)
+      ? 'props'
+      : value;
   const tab = useSelector(selectCurrentTab);
   if (!device || !mib) return device?.path ? <Check path={device.path} /> : null;
   return (
@@ -82,16 +87,14 @@ const DeviceTabs: React.FC<Props> = ({ id }) => {
           variant="fullWidth"
         >
           <Tab label="Свойства" disabled={isEmpty} value="props" />
-          {hasTelemetry && !isEmpty && (
-            <Tab label="Диагностика" disabled={isEmpty} value="telemetry" />
-          )}
+          {hasTelemetry && <Tab label="Диагностика" value="telemetry" />}
           {(isMinihost3 || canFlashCharon) && <Tab label="Прошивка" value="firmware" />}
         </Tabs>
       </Paper>
       <Container maxWidth={activeTab !== 'telemetry' ? 'sm' : undefined}>
         <PropertyGridTab id={id} selected={activeTab === 'props'} />
         {hasTelemetry && <TelemetryTab id={id} selected={activeTab === 'telemetry'} />}
-        {hasTelemetry && <FirmwareTab id={id} selected={activeTab === 'firmware'} />}
+        {isMinihost3 && <FirmwareTab id={id} selected={activeTab === 'firmware'} />}
         {canFlashCharon && (
           <CharonFirmwareTab device={device} selected={activeTab === 'firmware'} />
         )}

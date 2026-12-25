@@ -11,6 +11,7 @@ import {
   minmax,
   MINUTE,
   notEmpty,
+  supportsMinihostTelemetry,
 } from '/@common/helpers';
 import { isRemoteSession } from '/@common/remote';
 import type { OverheatProtection } from '/@common/config';
@@ -148,8 +149,9 @@ const readDeviceTemperatures = async (
   dispatch: AppDispatch,
 ) => {
   const ids = new Set(groups.flatMap(group => group.devices));
+  // Keep unsupported devices in the group so partial readings cannot confirm cooling.
   const connected = selectAllDevices(state).filter(
-    device => device.connected && ids.has(device.id),
+    device => device.connected && ids.has(device.id) && supportsMinihostTelemetry(device.mib),
   );
   const readings = new Map<DeviceId, number[]>();
   // Independent screens can still share a connection. Serialize all reads on that path.

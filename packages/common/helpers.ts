@@ -227,6 +227,10 @@ export const getEnumEntries = <Enum extends Record<string, number | string>>(
 
 export type VertexType = { x: number; y: number };
 
+// Module temperature readout first appeared in 2.06b. The earlier 2.06 is a separate device.
+export const supportsMinihostTelemetry = (mib: unknown): boolean =>
+  mib === 'minihost_v2.06b' || mib === 'minihost3';
+
 export enum Minihost3Selector {
   Temperature,
   Voltage1,

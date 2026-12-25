@@ -47,14 +47,14 @@ function createMonitor() {
     screens.length = 0;
     groups.forEach((addresses, i) => screens.push({ id: i + 1, addresses }));
   };
-  const addMinihost = (id: DeviceId, path = 'COM1') => {
+  const addMinihost = (id: DeviceId, path = 'COM1', mib = 'minihost3') => {
     screens[0].addresses.push(id);
     store.dispatch(
       addDevice({
         id,
         path,
         address: id,
-        mib: 'minihost3',
+        mib,
         connected: true,
         isEmptyAddress: false,
         props: {},
@@ -65,7 +65,8 @@ function createMonitor() {
   setScreens([]);
   addMinihost(first);
   const read = vi.fn(async (_id: DeviceId) => samples(90));
-  vi.stubGlobal('nibus', { telemetry: (id: DeviceId) => ({ start: () => read(id) }) });
+  const telemetry = vi.fn((id: DeviceId) => ({ start: () => read(id) }));
+  vi.stubGlobal('nibus', { telemetry });
   let health: Health = { screens: {} };
   const get = vi.fn(async () => structuredClone(health));
   const set = vi.fn(async (_key: string, value: Health) => {
@@ -87,6 +88,7 @@ function createMonitor() {
     loadConfig,
     addMinihost,
     setScreens,
+    telemetry,
     read,
     get,
     set,
@@ -218,6 +220,34 @@ describe('overheat protection', () => {
     monitor.read.mockResolvedValueOnce(samples(...temperatures));
     await monitor.tick();
     expect(monitor.saved().screens[1].aggregations).toEqual([maximum, average, median]);
+  });
+
+  it('skips Minihost 2.06 without creating a temperature sample', async () => {
+    const { addMinihost, setScreens, telemetry, set, tick } = monitor;
+    addMinihost(second, 'COM1', 'minihost_v2.06');
+    setScreens([second]);
+    await tick();
+    expect(telemetry).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    expect(updateBrightness).not.toHaveBeenCalled();
+  });
+
+  it('can lower but not raise the limit with only the 2.06b part of a mixed screen', async () => {
+    const { addMinihost, setScreens, telemetry, read, saved, tick } = monitor;
+    addMinihost(second, 'COM1', 'minihost_v2.06');
+    addMinihost(third, 'COM1', 'minihost_v2.06b');
+    setScreens([second, third]);
+    await tick();
+    expect(telemetry).toHaveBeenCalledExactlyOnceWith(third);
+    expect(saved().screens[1].maxBrightness).toBe(75);
+    read.mockResolvedValue(samples(40));
+    await tick();
+    expect(telemetry.mock.calls).toEqual([[third], [third]]);
+    expect(saved().screens[1]).toEqual({
+      aggregations: [40, 40, 40],
+      maxBrightness: 75,
+      timestamp: Date.now(),
+    });
   });
 
   it('recovers after a disconnect and releases only its own busy count', async () => {
