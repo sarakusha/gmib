@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type {
   CronSchedule,
   GmibSchedulerAction,
@@ -16,10 +18,10 @@ import { promisifyAll, promisifyGet, promisifyRun, removeNull } from './db';
 import type { NullableOptional } from '/@common/helpers';
 
 // Keep the revision on the execution snapshot, outside the JSON API.
-const scheduleRevision = Symbol('scheduleRevision');
-type ScheduleVersion = { [scheduleRevision]: string };
-export type StoredPlayerSchedulerJob = PlayerSchedulerJob & ScheduleVersion;
-export type StoredGmibSchedulerJob = GmibSchedulerJob & ScheduleVersion;
+export const scheduleRevision = Symbol('scheduleRevision');
+export type ScheduleVersion = { [scheduleRevision]: string };
+type StoredPlayerSchedulerJob = PlayerSchedulerJob & ScheduleVersion;
+type StoredGmibSchedulerJob = GmibSchedulerJob & ScheduleVersion;
 type SchedulerScope = 'player' | 'gmib';
 type StoredSchedulerJob = StoredPlayerSchedulerJob | StoredGmibSchedulerJob;
 type StoredSchedulerJobInput = PlayerSchedulerJobInput | GmibSchedulerJobInput;
@@ -410,7 +412,7 @@ function applyScheduleEdit(
     updated.kind !== current.kind ||
     (updated.kind === 'once'
       ? updated.runAt !== current.runAt
-      : JSON.stringify(updated.cron) !== JSON.stringify(sanitizeCron(current.cron)));
+      : !isDeepStrictEqual(updated.cron, sanitizeCron(current.cron)));
   if (!scheduleChanged) return updated;
   return {
     ...updated,
@@ -467,13 +469,16 @@ export const deleteStoredSchedulerJob = async (
   return changes > 0;
 };
 
+// Use the current name for the default success message, including a rename during execution.
 const updateSchedulerJobResultRow = promisifyRun(
   `UPDATE schedulerJob SET
     lastRunAt = $lastRunAt, lastRunKey = $lastRunKey,
-    lastStatus = $lastStatus, lastMessage = $lastMessage,
+    lastStatus = $lastStatus,
+    lastMessage = CASE WHEN $lastMessage IS NULL AND $lastStatus = 'success'
+      THEN 'Задание "' || name || '" выполнено' ELSE $lastMessage END,
     enabled = CASE WHEN $disable = 1 THEN 0 ELSE enabled END
   WHERE id = $id AND scope = $scope AND scheduleRevision = $scheduleRevision
-    AND kind = $kind AND runAt IS $runAt`,
+    AND kind = $kind AND (kind <> 'once' OR runAt IS $runAt)`,
   (
     scope: SchedulerScope,
     job: StoredSchedulerJob,
@@ -494,32 +499,22 @@ const updateSchedulerJobResultRow = promisifyRun(
   }),
 );
 
+// Disable and record expiry in one write so a reschedule cannot split the two.
 const claimExpiredJob = promisifyRun(
-  `UPDATE schedulerJob SET enabled = 0
-   WHERE id = $id AND scope = 'player' AND enabled = 1 AND kind = 'cron'
+  `UPDATE schedulerJob SET enabled = 0, lastStatus = 'success', lastMessage = 'Срок действия задания истёк'
+   WHERE id = $id AND scope = $scope AND enabled = 1 AND kind = 'cron'
      AND expiresAt = $expiresAt AND scheduleRevision = $scheduleRevision`,
-  (job: StoredPlayerSchedulerJob) => ({
+  (scope: SchedulerScope, job: StoredSchedulerJob) => ({
+    $scope: scope,
     $id: job.id,
     $scheduleRevision: job[scheduleRevision],
     $expiresAt: job.expiresAt ?? null,
   }),
 );
 
-/** Claim expiry once; expiration only disables the task. */
 export const claimExpiredPlayerSchedulerJob = async (
   job: StoredPlayerSchedulerJob,
-): Promise<boolean> => (await claimExpiredJob(job)).changes > 0;
-
-const claimExpiredGmibJob = promisifyRun(
-  `UPDATE schedulerJob SET enabled = 0, lastStatus = 'success', lastMessage = 'Срок действия задания истёк'
-   WHERE id = $id AND scope = 'gmib' AND enabled = 1 AND kind = 'cron'
-     AND expiresAt = $expiresAt AND scheduleRevision = $scheduleRevision`,
-  (job: StoredGmibSchedulerJob) => ({
-    $id: job.id,
-    $scheduleRevision: job[scheduleRevision],
-    $expiresAt: job.expiresAt ?? null,
-  }),
-);
+): Promise<boolean> => (await claimExpiredJob('player', job)).changes > 0;
 
 export const claimExpiredGmibSchedulerJob = async (job: StoredGmibSchedulerJob): Promise<boolean> =>
-  (await claimExpiredGmibJob(job)).changes > 0;
+  (await claimExpiredJob('gmib', job)).changes > 0;

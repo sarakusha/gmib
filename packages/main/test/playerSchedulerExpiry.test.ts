@@ -21,7 +21,9 @@ vi.mock('../src/server', () => ({ broadcast: mocks.broadcast }));
 vi.mock('../src/windowStore', () => ({
   findPlayerWindow: () => ({ webContents: { send: mocks.stop } }),
 }));
+vi.mock('electron-log', () => ({ default: { info: vi.fn() } }));
 vi.mock('../src/schedulerStore', () => ({
+  scheduleRevision: Symbol('scheduleRevision'),
   createStoredSchedulerJob: vi.fn(),
   deleteStoredSchedulerJob: vi.fn(),
   getStoredPlayerSchedulerJob: async (id: string) => mocks.jobs.get(id),
@@ -33,12 +35,19 @@ vi.mock('../src/schedulerStore', () => ({
     result: Partial<PlayerSchedulerJob>,
   ) => {
     const current = mocks.jobs.get(job.id);
-    if (current) mocks.jobs.set(job.id, { ...current, ...result });
+    if (!current) return false;
+    mocks.jobs.set(job.id, { ...current, ...result });
+    return true;
   },
   claimExpiredPlayerSchedulerJob: async (job: PlayerSchedulerJob) => {
     const current = mocks.jobs.get(job.id);
     if (!current?.enabled || current.expiresAt !== job.expiresAt) return false;
-    mocks.jobs.set(job.id, { ...current, enabled: false });
+    mocks.jobs.set(job.id, {
+      ...current,
+      enabled: false,
+      lastStatus: 'success',
+      lastMessage: 'Срок действия задания истёк',
+    });
     return true;
   },
 }));

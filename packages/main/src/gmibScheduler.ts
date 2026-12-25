@@ -1,9 +1,7 @@
-import debugFactory from 'debug';
-
 import type { Config } from '/@common/config';
 import { DEFAULT_OVERHEAD_PROTECTION } from '/@common/config';
 import type { GmibSchedulerJob, GmibSchedulerJobInput } from '/@common/scheduler';
-import { getNextRunAt, getRunKey, isSchedulerJobExpired } from '/@common/scheduler';
+import { isSchedulerJobExpired } from '/@common/scheduler';
 
 import { getPage } from './page';
 import { canRunLicensedGmibAction, licenseConfigDenied } from './licenseConfigPolicy';
@@ -14,21 +12,13 @@ import {
   deleteStoredSchedulerJob,
   getStoredGmibSchedulerJob,
   getStoredGmibSchedulerJobs,
-  type StoredGmibSchedulerJob,
   updateStoredSchedulerJob,
-  updateStoredSchedulerJobResult,
 } from './schedulerStore';
 import { getScreen, updateScreen } from './screen';
+import { createSchedulerExecutor, SchedulerExpiryError, withNextRunAt } from './schedulerExecution';
 import { enqueueSchedulerJob } from './schedulerQueue';
 import { updateTest } from './screenOutput';
 import { broadcast } from './server';
-
-const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:gmibScheduler`);
-
-const withNextRunAt = (job: GmibSchedulerJob): GmibSchedulerJob => ({
-  ...job,
-  nextRunAt: getNextRunAt(job),
-});
 
 export const getGmibSchedulerJobs = async (): Promise<GmibSchedulerJob[]> =>
   (await getStoredGmibSchedulerJobs()).map(withNextRunAt);
@@ -45,12 +35,6 @@ export const updateGmibSchedulerJob = (
 
 export const deleteGmibSchedulerJob = (id: string): Promise<boolean> =>
   deleteStoredSchedulerJob('gmib', id);
-
-const setJobResult = (
-  job: StoredGmibSchedulerJob,
-  result: Pick<GmibSchedulerJob, 'lastRunAt' | 'lastRunKey' | 'lastStatus' | 'lastMessage'> &
-    Partial<Pick<GmibSchedulerJob, 'enabled'>>,
-): Promise<boolean> => updateStoredSchedulerJobResult('gmib', job, result);
 
 const notifyJobResult = (job: GmibSchedulerJob): void => {
   broadcast({
@@ -75,8 +59,6 @@ const setConfig = async (
   checkDeadline();
   updateConfigStore(update);
 };
-
-class SchedulerExpiryError extends Error {}
 
 const runJob = async (job: GmibSchedulerJob): Promise<void> => {
   const checkDeadline = (): void => {
@@ -145,70 +127,18 @@ const runJob = async (job: GmibSchedulerJob): Promise<void> => {
   }
 };
 
-const expireJob = async (job: StoredGmibSchedulerJob): Promise<GmibSchedulerJob | undefined> => {
-  const claimed = await claimExpiredGmibSchedulerJob(job);
-  const current = await getStoredGmibSchedulerJob(job.id);
-  if (claimed && current) notifyJobResult(current);
-  return current && withNextRunAt(current);
-};
-
-export const executeGmibSchedulerJob = async (
-  queuedJob: GmibSchedulerJob,
-  options: { disableOnce: boolean; expiryOnly?: boolean },
-): Promise<GmibSchedulerJob | undefined> => {
-  const job = await getStoredGmibSchedulerJob(queuedJob.id);
-  if (!job) return undefined;
-  if (!job.enabled) return withNextRunAt(job);
-  if (isSchedulerJobExpired(job)) return expireJob(job);
-  if (options.expiryOnly) return withNextRunAt(job);
-  if (
-    options.disableOnce &&
-    (job.kind !== queuedJob.kind ||
-      job.runAt !== queuedJob.runAt ||
-      JSON.stringify(job.cron) !== JSON.stringify(queuedJob.cron))
-  )
-    return withNextRunAt(job);
-  if (!canRunLicensedGmibAction(job.action, getLicenseState().status === 'active')) {
-    throw licenseConfigDenied();
-  }
-  const now = new Date();
-  const lastRunAt = now.toISOString();
-  const lastRunKey = getRunKey(now);
-  try {
-    await runJob(job);
-    const nextJob = {
-      ...job,
-      lastRunAt,
-      lastRunKey,
-      lastStatus: 'success' as const,
-      lastMessage: `Задание "${job.name}" выполнено`,
-      ...(options.disableOnce && job.kind === 'once' ? { enabled: false } : {}),
-    };
-    await setJobResult(job, nextJob);
-    notifyJobResult(nextJob);
-    return withNextRunAt(nextJob);
-  } catch (error) {
-    if (error instanceof SchedulerExpiryError) {
-      const current = await getStoredGmibSchedulerJob(job.id);
-      return current?.enabled && isSchedulerJobExpired(current)
-        ? expireJob(current)
-        : current && withNextRunAt(current);
+export const executeGmibSchedulerJob = createSchedulerExecutor<GmibSchedulerJob>({
+  scope: 'gmib',
+  getJob: getStoredGmibSchedulerJob,
+  claimExpired: claimExpiredGmibSchedulerJob,
+  checkAccess(job) {
+    if (!canRunLicensedGmibAction(job.action, getLicenseState().status === 'active')) {
+      throw licenseConfigDenied();
     }
-    const message = error instanceof Error ? error.message : String(error);
-    debug(`error while run job ${job.name}: ${message}`);
-    const nextJob = {
-      ...job,
-      lastRunAt,
-      lastRunKey,
-      lastStatus: 'error' as const,
-      lastMessage: message,
-      ...(options.disableOnce && job.kind === 'once' ? { enabled: false } : {}),
-    };
-    await setJobResult(job, nextJob);
-    notifyJobResult(nextJob);
-    return withNextRunAt(nextJob);
-  }
-};
+  },
+  runJob,
+  notifyJobResult,
+});
 
 export const runGmibSchedulerJob = async (id: string): Promise<GmibSchedulerJob | undefined> => {
   const job = await getStoredGmibSchedulerJob(id);

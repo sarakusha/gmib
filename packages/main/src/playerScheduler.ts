@@ -1,9 +1,8 @@
 import { isFinitePlaybackActive } from './finitePlaybackRegistry';
 import { startFinitePlaylist } from './finitePlaylistPlayback';
-import debugFactory from 'debug';
 
 import type { PlayerSchedulerJob, PlayerSchedulerJobInput } from '/@common/scheduler';
-import { getNextRunAt, getRunKey, isSchedulerJobExpired } from '/@common/scheduler';
+import { isSchedulerJobExpired } from '/@common/scheduler';
 
 import { setPlayerOutputWindowsVisibility } from './openHandler';
 import { getPlaylist, getPlaylistItems } from './playlist';
@@ -15,21 +14,13 @@ import {
   deleteStoredSchedulerJob,
   getStoredPlayerSchedulerJob,
   getStoredPlayerSchedulerJobs,
-  type StoredPlayerSchedulerJob,
   updateStoredSchedulerJob,
-  updateStoredSchedulerJobResult,
 } from './schedulerStore';
 import { getPlayer } from './screen';
+import { createSchedulerExecutor, SchedulerExpiryError, withNextRunAt } from './schedulerExecution';
 import { enqueueSchedulerJob } from './schedulerQueue';
 import { broadcast } from './server';
 import { findPlayerWindow } from './windowStore';
-
-const debug = debugFactory(`${import.meta.env.VITE_APP_NAME}:playerScheduler`);
-
-const withNextRunAt = (job: PlayerSchedulerJob): PlayerSchedulerJob => ({
-  ...job,
-  nextRunAt: getNextRunAt(job),
-});
 
 export const getSchedulerJobs = async (playerId?: number): Promise<PlayerSchedulerJob[]> =>
   (await getStoredPlayerSchedulerJobs(playerId)).map(withNextRunAt);
@@ -46,12 +37,6 @@ export const updateSchedulerJob = (
 
 export const deleteSchedulerJob = (id: string): Promise<boolean> =>
   deleteStoredSchedulerJob('player', id);
-
-const setJobResult = (
-  job: StoredPlayerSchedulerJob,
-  result: Pick<PlayerSchedulerJob, 'lastRunAt' | 'lastRunKey' | 'lastStatus' | 'lastMessage'> &
-    Partial<Pick<PlayerSchedulerJob, 'enabled'>>,
-): Promise<boolean> => updateStoredSchedulerJobResult('player', job, result);
 
 const notifyJobResult = (job: PlayerSchedulerJob): void => {
   broadcast({
@@ -80,8 +65,6 @@ const getNextItem = async (
   const index = items.findIndex(item => item.id === current);
   return items[(index + 1) % items.length]?.id;
 };
-
-class SchedulerExpiryError extends Error {}
 
 const runJob = async (job: PlayerSchedulerJob): Promise<string | undefined> => {
   const checkDeadline = (): void => {
@@ -187,82 +170,13 @@ const runJob = async (job: PlayerSchedulerJob): Promise<string | undefined> => {
   return undefined;
 };
 
-const expireJob = async (job: StoredPlayerSchedulerJob): Promise<PlayerSchedulerJob> => {
-  if (!(await claimExpiredPlayerSchedulerJob(job))) {
-    return withNextRunAt((await getStoredPlayerSchedulerJob(job.id)) ?? { ...job, enabled: false });
-  }
-  const result: PlayerSchedulerJob = {
-    ...job,
-    enabled: false,
-    lastStatus: 'success',
-    lastMessage: 'Срок действия задания истёк',
-  };
-  // The claim already disabled this occurrence. Do not overwrite a concurrent user edit.
-  await setJobResult(job, {
-    lastRunAt: result.lastRunAt,
-    lastRunKey: result.lastRunKey,
-    lastStatus: result.lastStatus,
-    lastMessage: result.lastMessage,
-  });
-  notifyJobResult(result);
-  return withNextRunAt(result);
-};
-
-export const executePlayerSchedulerJob = async (
-  queuedJob: PlayerSchedulerJob,
-  options: { disableOnce: boolean; expiryOnly?: boolean },
-): Promise<PlayerSchedulerJob | undefined> => {
-  // Jobs may wait in the shared queue: use the latest enablement, deadline and parameters.
-  const job = await getStoredPlayerSchedulerJob(queuedJob.id);
-  if (!job) return undefined;
-  if (!job.enabled) return withNextRunAt(job);
-  const now = new Date();
-  if (isSchedulerJobExpired(job, now)) return expireJob(job);
-  if (options.expiryOnly) return withNextRunAt(job);
-  if (
-    options.disableOnce &&
-    (job.kind !== queuedJob.kind ||
-      job.runAt !== queuedJob.runAt ||
-      JSON.stringify(job.cron) !== JSON.stringify(queuedJob.cron))
-  )
-    return withNextRunAt(job);
-  const lastRunAt = now.toISOString();
-  const lastRunKey = getRunKey(now);
-  try {
-    const message = await runJob(job);
-    const nextJob = {
-      ...job,
-      lastRunAt,
-      lastRunKey,
-      lastStatus: 'success' as const,
-      lastMessage: message ?? `Задание "${job.name}" выполнено`,
-      ...(options.disableOnce && job.kind === 'once' ? { enabled: false } : {}),
-    };
-    await setJobResult(job, nextJob);
-    notifyJobResult(nextJob);
-    return withNextRunAt(nextJob);
-  } catch (error) {
-    if (error instanceof SchedulerExpiryError) {
-      const current = await getStoredPlayerSchedulerJob(job.id);
-      return current?.enabled && isSchedulerJobExpired(current)
-        ? expireJob(current)
-        : current && withNextRunAt(current);
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    debug(`error while run job ${job.name}: ${message}`);
-    const nextJob = {
-      ...job,
-      lastRunAt,
-      lastRunKey,
-      lastStatus: 'error' as const,
-      lastMessage: message,
-      ...(options.disableOnce && job.kind === 'once' ? { enabled: false } : {}),
-    };
-    await setJobResult(job, nextJob);
-    notifyJobResult(nextJob);
-    return withNextRunAt(nextJob);
-  }
-};
+export const executePlayerSchedulerJob = createSchedulerExecutor<PlayerSchedulerJob>({
+  scope: 'player',
+  getJob: getStoredPlayerSchedulerJob,
+  claimExpired: claimExpiredPlayerSchedulerJob,
+  runJob,
+  notifyJobResult,
+});
 
 export const runSchedulerJob = async (id: string): Promise<PlayerSchedulerJob | undefined> => {
   const job = await getStoredPlayerSchedulerJob(id);

@@ -15,13 +15,16 @@ vi.mock('../src/server', () => ({ broadcast: mocks.broadcast }));
 vi.mock('../src/page', () => ({ getPage: vi.fn() }));
 vi.mock('../src/screen', () => ({ getScreen: vi.fn(), updateScreen: vi.fn() }));
 vi.mock('../src/screenOutput', () => ({ updateTest: vi.fn() }));
+vi.mock('electron-log', () => ({ default: { info: vi.fn() } }));
 vi.mock('../src/schedulerStore', () => ({
+  scheduleRevision: Symbol('scheduleRevision'),
   createStoredSchedulerJob: vi.fn(),
   deleteStoredSchedulerJob: vi.fn(),
   getStoredGmibSchedulerJob: mocks.getJob,
   getStoredGmibSchedulerJobs: vi.fn(),
   updateStoredSchedulerJob: vi.fn(),
   updateStoredSchedulerJobResult: mocks.setResult,
+  claimExpiredGmibSchedulerJob: vi.fn(),
 }));
 
 const job = (action: GmibSchedulerJob['action']): GmibSchedulerJob => ({
@@ -47,6 +50,12 @@ describe('GMIB scheduler licensing', () => {
       const { runGmibSchedulerJob, executeGmibSchedulerJob } = await import('../src/gmibScheduler');
       const stored = job(action);
       mocks.getJob.mockResolvedValue(stored);
+      mocks.setResult.mockImplementation(
+        (_scope: string, _job: GmibSchedulerJob, result: Partial<GmibSchedulerJob>) => {
+          mocks.getJob.mockResolvedValue({ ...stored, ...result });
+          return true;
+        },
+      );
       await expect(runGmibSchedulerJob(stored.id)).rejects.toMatchObject({ status: 403 });
       await expect(executeGmibSchedulerJob(stored, { disableOnce: true })).rejects.toMatchObject({
         status: 403,

@@ -17,7 +17,9 @@ vi.mock('../src/page', () => ({ getPage: mocks.page }));
 vi.mock('../src/screen', () => ({ getScreen: mocks.screen, updateScreen: mocks.updateScreen }));
 vi.mock('../src/screenOutput', () => ({ updateTest: mocks.updateTest }));
 vi.mock('../src/server', () => ({ broadcast: mocks.broadcast }));
+vi.mock('electron-log', () => ({ default: { info: vi.fn() } }));
 vi.mock('../src/schedulerStore', () => ({
+  scheduleRevision: Symbol('scheduleRevision'),
   createStoredSchedulerJob: vi.fn(),
   deleteStoredSchedulerJob: vi.fn(),
   updateStoredSchedulerJob: vi.fn(),
@@ -29,7 +31,9 @@ vi.mock('../src/schedulerStore', () => ({
     result: Partial<GmibSchedulerJob>,
   ) => {
     const current = mocks.jobs.get(job.id);
-    if (current) mocks.jobs.set(job.id, { ...current, ...result });
+    if (!current) return false;
+    mocks.jobs.set(job.id, { ...current, ...result });
+    return true;
   },
   claimExpiredGmibSchedulerJob: async (job: GmibSchedulerJob) => {
     const current = mocks.jobs.get(job.id);
