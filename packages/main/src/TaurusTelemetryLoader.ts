@@ -48,12 +48,15 @@ const text = (value: unknown): string | null =>
 export const readTaurusReceivingCards = async (
   client: TaurusClient,
   selectors: Set<NovastarSelector>,
+  isCanceled: () => boolean = () => false,
 ): Promise<CabinetInfo[]> => {
+  if (isCanceled()) return [];
   const topology = await client.connection.requestJson<TaurusTopology>({
     what: 33,
     type: 7,
     action: 5,
   });
+  if (isCanceled()) return [];
   const telemetry = await client.connection.requestJson<TaurusMonitorResult>(
     { what: 33, type: 8, action: 5 },
     topology,
@@ -110,8 +113,11 @@ export default class TaurusTelemetryLoader extends Runnable<
   }
 
   protected async runImpl({ selectors }: NovastarOptions): Promise<CabinetInfo[]> {
-    const result = await readTaurusReceivingCards(this.client, selectors);
-    if (!this.isCanceled) result.forEach(info => this.emit('cabinet', info));
+    const result = await readTaurusReceivingCards(this.client, selectors, () => this.isCanceled);
+    for (const info of result) {
+      if (this.isCanceled) break;
+      this.emit('cabinet', info);
+    }
     return this.isCanceled ? [] : result;
   }
 }

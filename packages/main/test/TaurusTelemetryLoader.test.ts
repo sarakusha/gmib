@@ -4,7 +4,21 @@ import type { TaurusClient } from '@novastar/taurus';
 
 import { NovastarSelector } from '/@common/helpers';
 
-import { readTaurusReceivingCards } from '../src/TaurusTelemetryLoader';
+import TaurusTelemetryLoader, { readTaurusReceivingCards } from '../src/TaurusTelemetryLoader';
+
+it('does not request card data after cancellation during the topology request', async () => {
+  const topology = Promise.withResolvers<object>();
+  const requestJson = vi.fn().mockReturnValueOnce(topology.promise).mockResolvedValue({});
+  const loader = new TaurusTelemetryLoader({
+    connection: { requestJson },
+  } as unknown as TaurusClient);
+  const run = loader.run({ selectors: new Set([NovastarSelector.Temperature]) });
+  const stopped = loader.cancel();
+  topology.resolve({ receiveCardRegionInfo: [{}] });
+  await stopped;
+  expect(await run).toEqual([]);
+  expect(requestJson).toHaveBeenCalledTimes(1);
+});
 
 describe('readTaurusReceivingCards', () => {
   it('joins topology and monitor data and discards the -255 sensor sentinel', async () => {
