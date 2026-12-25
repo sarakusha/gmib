@@ -28,21 +28,21 @@ type DueJob =
       expiryOnly?: boolean;
     };
 
-const getScheduledAt = (job: SchedulerJobBase, now: Date): number | undefined => {
+const getScheduledAt = (job: SchedulerJobBase, now: Date, runKey: string): number | undefined => {
   if (!job.enabled) return undefined;
   if (job.kind === 'once') {
     if (!job.runAt) return undefined;
     const scheduledAt = new Date(job.runAt).getTime();
     return Number.isNaN(scheduledAt) || scheduledAt > now.getTime() ? undefined : scheduledAt;
   }
-  const runKey = getRunKey(now);
   return job.cron && job.lastRunKey !== runKey && matchesCron(job.cron, now)
-    ? new Date(now).setMilliseconds(0)
+    ? Math.floor(now.getTime() / 1000) * 1000
     : undefined;
 };
 
 const executeDueJobs = async (): Promise<void> => {
   const now = new Date();
+  const runKey = getRunKey(now);
   const [gmibJobs, playerJobs] = await Promise.all([
     getStoredGmibSchedulerJobs(),
     getStoredPlayerSchedulerJobs(),
@@ -62,9 +62,9 @@ const executeDueJobs = async (): Promise<void> => {
       continue;
     }
     if (!canRunLicensedGmibAction(job.action, getLicenseState().status === 'active')) continue;
-    const scheduledAt = getScheduledAt(job, now);
+    const scheduledAt = getScheduledAt(job, now, runKey);
     if (scheduledAt !== undefined) {
-      const occurrenceKey = `gmib:${job.id}:${job.kind === 'once' ? job.runAt : getRunKey(now)}`;
+      const occurrenceKey = `gmib:${job.id}:${job.kind === 'once' ? job.runAt : runKey}`;
       dueJobs.push({ scope: 'gmib', job, scheduledAt, occurrenceKey });
     }
   }
@@ -81,9 +81,9 @@ const executeDueJobs = async (): Promise<void> => {
       });
       continue;
     }
-    const scheduledAt = getScheduledAt(job, now);
+    const scheduledAt = getScheduledAt(job, now, runKey);
     if (scheduledAt !== undefined) {
-      const occurrenceKey = `player:${job.id}:${job.kind === 'once' ? job.runAt : getRunKey(now)}`;
+      const occurrenceKey = `player:${job.id}:${job.kind === 'once' ? job.runAt : runKey}`;
       dueJobs.push({ scope: 'player', job, scheduledAt, occurrenceKey });
     }
   }
@@ -91,15 +91,16 @@ const executeDueJobs = async (): Promise<void> => {
   for (const item of dueJobs.sort(compareSchedulerOrder)) {
     if (queuedOccurrences.has(item.occurrenceKey)) continue;
     queuedOccurrences.add(item.occurrenceKey);
+    const options = {
+      disableOnce: true,
+      expiryOnly: item.expiryOnly,
+      scheduledRunKey: item.job.kind === 'cron' && !item.expiryOnly ? runKey : undefined,
+    };
     let execution: Promise<GmibSchedulerJob | PlayerSchedulerJob | undefined>;
     if (item.scope === 'gmib') {
-      execution = enqueueSchedulerJob(() =>
-        executeGmibSchedulerJob(item.job, { disableOnce: true, expiryOnly: item.expiryOnly }),
-      );
+      execution = enqueueSchedulerJob(() => executeGmibSchedulerJob(item.job, options));
     } else {
-      execution = enqueueSchedulerJob(() =>
-        executePlayerSchedulerJob(item.job, { disableOnce: true, expiryOnly: item.expiryOnly }),
-      );
+      execution = enqueueSchedulerJob(() => executePlayerSchedulerJob(item.job, options));
     }
     void execution.then(
       () => queuedOccurrences.delete(item.occurrenceKey),

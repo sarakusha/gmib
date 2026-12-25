@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { defaultCron, getRunKey, type PlayerSchedulerJob } from '/@common/scheduler';
+
 const mocks = vi.hoisted(() => ({
   licenseStatus: 'active',
   ready: Promise.resolve() as Promise<void>,
@@ -8,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   playerJobs: vi.fn(),
   executeGmib: vi.fn(),
   executePlayer: vi.fn(),
+  saveResult: vi.fn(),
+  revision: Symbol('revision'),
   debug: vi.fn(),
 }));
 vi.mock('../src/licenseState', () => ({
@@ -20,12 +24,15 @@ vi.mock('../src/db', () => ({
   onBeforeDatabaseClose: mocks.onClose,
 }));
 vi.mock('../src/schedulerStore', () => ({
+  scheduleRevision: mocks.revision,
+  updateStoredSchedulerJobResult: mocks.saveResult,
   getStoredGmibSchedulerJobs: mocks.gmibJobs,
   getStoredPlayerSchedulerJobs: mocks.playerJobs,
 }));
 vi.mock('../src/gmibScheduler', () => ({ executeGmibSchedulerJob: mocks.executeGmib }));
 vi.mock('../src/playerScheduler', () => ({ executePlayerSchedulerJob: mocks.executePlayer }));
 vi.mock('debug', () => ({ default: () => mocks.debug }));
+vi.mock('electron-log', () => ({ default: { info: vi.fn() } }));
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
@@ -59,6 +66,55 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('scheduler database shutdown lifecycle', () => {
+  it('records the queued cron occurrence even when the action starts in the following second', async () => {
+    const { enqueueSchedulerJob } = await import('../src/schedulerQueue');
+    const { createSchedulerExecutor } = await import('../src/schedulerExecution');
+    const { scheduleRevision } = await import('../src/schedulerStore');
+    const { startScheduler, stopScheduler } = await import('../src/scheduler');
+    const cron = defaultCron();
+    cron.minutes.mode = 'all';
+    cron.seconds.mode = 'all';
+    const current: PlayerSchedulerJob & { [scheduleRevision]: string } = {
+      ...job('player'),
+      kind: 'cron',
+      cron,
+      playerId: 1,
+      action: 'play',
+      [scheduleRevision]: '1',
+    };
+    mocks.playerJobs.mockResolvedValue([current]);
+    mocks.saveResult.mockImplementation(async (_scope, _job, result) => {
+      Object.assign(current, result);
+      return true;
+    });
+    const runJob = vi.fn().mockResolvedValue(undefined);
+    mocks.executePlayer.mockImplementation(
+      createSchedulerExecutor({
+        scope: 'player',
+        getJob: async () => current,
+        runJob,
+        claimExpired: vi.fn(),
+        notifyJobResult: vi.fn(),
+      }),
+    );
+    const first = new Date(2026, 0, 1, 0, 0, 0, 100);
+    vi.setSystemTime(first);
+    const gate = deferred<void>();
+    void enqueueSchedulerJob(() => gate.promise);
+    startScheduler();
+    await vi.advanceTimersByTimeAsync(0);
+    // The queue is released at :01.020, before the next timer tick at :01.100.
+    await vi.advanceTimersByTimeAsync(920);
+    gate.resolve();
+    await enqueueSchedulerJob(async () => {});
+    expect(current.lastRunKey).toBe(getRunKey(first));
+    expect(current.lastRunAt).toBe(new Date(first.getTime() + 920).toISOString());
+    await vi.advanceTimersByTimeAsync(80);
+    expect(runJob).toHaveBeenCalledTimes(2);
+    expect(current.lastRunKey).toBe(getRunKey(new Date(first.getTime() + 1000)));
+    await stopScheduler();
+  });
+
   it('queues expired GMIB tasks on startup without matching cron or an active license', async () => {
     mocks.licenseStatus = 'expired';
     mocks.gmibJobs.mockResolvedValue([

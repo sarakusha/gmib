@@ -4,11 +4,13 @@ import path from 'path';
 import { app as electronApp } from 'electron';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
+import log from 'electron-log';
 import cors from 'cors';
 import bodyParser from 'body-parser';
 
 import api, { mediaRoot } from './api';
 import { dbReady } from './db';
+import { SchedulerValidationError } from './schedulerStore';
 import { playerConfigurationJson } from './playerConfigurationApi';
 import { MAX_CLASSIC_BASE64_LENGTH } from '/@common/classicConfiguration';
 import { app } from './server';
@@ -97,7 +99,10 @@ app.use(
 );
 
 const errorHandler = (error: Error, req: Request, res: Response, next: NextFunction) => {
-  if ('errno' in error && 'code' in error && error.code === 'SQLITE_CONSTRAINT') {
+  if (error instanceof SchedulerValidationError) {
+    log.warn(`[scheduler] ${req.method} ${req.path}`, error);
+    res.status(400).json({ message: error.message });
+  } else if ('errno' in error && 'code' in error && error.code === 'SQLITE_CONSTRAINT') {
     const { message, code, errno } = error;
     res.status(409).json({ message, code, errno });
   } else {

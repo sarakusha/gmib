@@ -305,3 +305,26 @@ it('ignores legacy stop flags in requests and stored rows', async () => {
   expect(updated).not.toHaveProperty('stopOnExpiry');
   expect(await getStoredPlayerSchedulerJob(job.id)).not.toHaveProperty('stopOnExpiry');
 });
+
+it.each(Object.keys(defaultCron()) as (keyof ReturnType<typeof defaultCron>)[])(
+  'rejects an empty selection for %s on create and update',
+  async field => {
+    const cron = defaultCron();
+    const job = await createStoredSchedulerJob('player', { ...input, kind: 'cron', cron });
+    cron[field] = { mode: 'select', every: 1, selected: [] };
+    const invalid = { ...input, kind: 'cron' as const, cron };
+    await expect(createStoredSchedulerJob('player', invalid)).rejects.toThrow('Выберите');
+    await expect(updateStoredSchedulerJob('player', job.id, invalid)).rejects.toThrow('Выберите');
+    expect((await getStoredPlayerSchedulerJob(job.id))?.cron).toEqual(defaultCron());
+  },
+);
+
+it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('rejects item number %s', async itemNumber => {
+  await expect(
+    createStoredSchedulerJob('player', { ...input, action: 'play-item', itemNumber }),
+  ).rejects.toThrow('Номер ролика');
+});
+it('keeps the legacy default first item when no item number was supplied', async () => {
+  const job = await createStoredSchedulerJob('player', { ...input, action: 'play-item' });
+  expect((await getStoredPlayerSchedulerJob(job.id))?.itemNumber).toBeUndefined();
+});

@@ -55,6 +55,7 @@ import {
   cronToString,
   defaultCron,
   describeCron,
+  getCronSelectionError,
   normalizeSelected,
   partToCron,
   simplePartToCron,
@@ -67,14 +68,23 @@ const getSchedulerErrorMessage = (error: unknown): string => {
   const maybeError = error as {
     status?: unknown;
     originalStatus?: unknown;
-    error?: unknown;
     data?: unknown;
   };
   const status = maybeError.originalStatus ?? maybeError.status;
   if (status === 401) return `${fallback}: удаленный хост отклонил запрос авторизации`;
   if (status === 404) return `${fallback}: удаленный хост не поддерживает этот API`;
-  if (typeof maybeError.error === 'string') return `${fallback}: ${maybeError.error}`;
-  if (typeof maybeError.data === 'string') return `${fallback}: ${maybeError.data}`;
+  const data = maybeError.data;
+  if (
+    status === 400 &&
+    data &&
+    typeof data === 'object' &&
+    'message' in data &&
+    typeof data.message === 'string'
+  ) {
+    return data.message.split(/[\r\n]/, 1)[0].slice(0, 180) || fallback;
+  }
+  if (status === 'FETCH_ERROR') return 'Не удалось связаться с хостом GMIB';
+  if (typeof status === 'number') return `${fallback} (HTTP ${status})`;
   return fallback;
 };
 
@@ -406,6 +416,7 @@ const SchedulerDialog = <
     if (open) setValues(next);
   }, [createInitialValues, initialJob, kind, open]);
 
+  const cronError = kind === 'cron' && values.cron ? getCronSelectionError(values.cron) : undefined;
   const title = initialJob
     ? labels.dialogEditTitle
     : kind === 'once'
@@ -584,8 +595,8 @@ const SchedulerDialog = <
                     }))
                   }
                 />
-                <Typography variant="body2" color="text.secondary">
-                  {describeCron(values.cron)} ({cronToString(values.cron)})
+                <Typography variant="body2" color={cronError ? 'error' : 'text.secondary'}>
+                  {cronError ?? `${describeCron(values.cron)} (${cronToString(values.cron)})`}
                 </Typography>
               </Stack>
             )
@@ -607,7 +618,7 @@ const SchedulerDialog = <
         <Button onClick={onClose}>Отмена</Button>
         <Button
           variant="contained"
-          disabled={!isSubmitEnabled(values)}
+          disabled={Boolean(cronError) || !isSubmitEnabled(values)}
           onClick={() => {
             void onSubmit({
               ...values,

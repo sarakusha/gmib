@@ -103,14 +103,32 @@ export const normalizeCronSchedule = (cron?: Partial<CronSchedule>): CronSchedul
   seconds: cron?.seconds ?? defaultCron().seconds,
 });
 
+const cronFields = {
+  seconds: 'Секунды',
+  minutes: 'Минуты',
+  hours: 'Часы',
+  days: 'Дни месяца',
+  months: 'Месяцы',
+  weekdays: 'Дни недели',
+} as const;
+
+export const getCronSelectionError = (cron: Partial<CronSchedule>): string | undefined => {
+  for (const field of Object.keys(cronFields) as (keyof CronSchedule)[]) {
+    const part = cron[field];
+    if (part?.mode === 'select' && (!Array.isArray(part.selected) || !part.selected.length))
+      return `Выберите хотя бы одно значение в поле «${cronFields[field]}»`;
+  }
+  return undefined;
+};
+
 export const partToCron = (part: CronPart): string => {
   if (part.mode === 'all') return '*';
   if (part.mode === 'every') return `*/${part.every}`;
-  return normalizeSelected(part.selected).join(',') || '*';
+  return normalizeSelected(part.selected).join(',') || '—';
 };
 
 export const simplePartToCron = (part: SimpleCronPart): string =>
-  part.mode === 'all' ? '*' : normalizeSelected(part.selected).join(',') || '*';
+  part.mode === 'all' ? '*' : normalizeSelected(part.selected).join(',') || '—';
 
 export const cronToString = (cron: CronSchedule): string =>
   [
@@ -131,20 +149,16 @@ const matchesPart = (part: CronPart, value: number): boolean => {
 const matchesSimplePart = (part: SimpleCronPart, value: number): boolean =>
   part.mode === 'all' || part.selected.includes(value);
 
-export const matchesCron = (cron: CronSchedule, date: Date): boolean =>
-  matchesPart(cron.seconds, date.getSeconds()) &&
-  matchesPart(cron.minutes, date.getMinutes()) &&
-  matchesPart(cron.hours, date.getHours()) &&
+const matchesCronDate = (cron: CronSchedule, date: Date): boolean =>
   matchesSimplePart(cron.days, date.getDate()) &&
   matchesSimplePart(cron.months, date.getMonth() + 1) &&
   matchesSimplePart(cron.weekdays, date.getDay());
 
-const matchesCronMinute = (cron: CronSchedule, date: Date): boolean =>
+export const matchesCron = (cron: CronSchedule, date: Date): boolean =>
+  matchesPart(cron.seconds, date.getSeconds()) &&
   matchesPart(cron.minutes, date.getMinutes()) &&
   matchesPart(cron.hours, date.getHours()) &&
-  matchesSimplePart(cron.days, date.getDate()) &&
-  matchesSimplePart(cron.months, date.getMonth() + 1) &&
-  matchesSimplePart(cron.weekdays, date.getDay());
+  matchesCronDate(cron, date);
 
 export const getRunKey = (date: Date): string =>
   `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${date.getHours()}-${date.getMinutes()}-${date.getSeconds()}`;
@@ -196,22 +210,35 @@ export const getNextRunAt = (job: SchedulerJobBase, from = new Date()): string |
     const runAt = new Date(job.runAt);
     return Number.isNaN(runAt.getTime()) ? undefined : runAt.toISOString();
   }
-  if (!job.cron) return undefined;
-  const next = new Date(from.getTime() + 1000);
-  next.setMilliseconds(0);
+  const cron = job.cron;
+  if (!cron || getCronSelectionError(cron)) return undefined;
+  const seconds = Array.from({ length: 60 }, (_, i) => i).filter(s => matchesPart(cron.seconds, s));
+  const minutes = Array.from({ length: 60 }, (_, i) => i).filter(m => matchesPart(cron.minutes, m));
+  const hours = Array.from({ length: 24 }, (_, i) => i).filter(h => matchesPart(cron.hours, h));
+  if (!seconds.length || !minutes.length || !hours.length) return undefined;
+
+  const next = new Date((Math.floor(from.getTime() / 1000) + 1) * 1000);
   const deadline = job.expiresAt ? new Date(job.expiresAt).getTime() : Infinity;
-  for (let i = 0; i < 60 * 24 * 366; i += 1) {
-    if (next.getTime() >= deadline) return undefined;
-    const firstSecond = i === 0 ? next.getSeconds() : 0;
-    if (matchesCronMinute(job.cron, next)) {
-      for (let second = firstSecond; second < 60; second += 1) {
-        next.setSeconds(second);
-        if (next.getTime() >= deadline) return undefined;
-        if (matchesPart(job.cron.seconds, second)) return next.toISOString();
+  // Calendar dates and weekdays recur over the full Gregorian cycle, including century years.
+  const lastYear = next.getFullYear() + 400;
+  while (next.getFullYear() <= lastYear && next.getTime() < deadline) {
+    if (!matchesSimplePart(cron.months, next.getMonth() + 1)) {
+      next.setMonth(next.getMonth() + 1, 1);
+      next.setHours(0, 0, 0, 0);
+    } else if (!matchesCronDate(cron, next)) {
+      next.setHours(24, 0, 0, 0);
+    } else {
+      const currentSecond = next.getSeconds();
+      if (hours.includes(next.getHours()) && minutes.includes(next.getMinutes())) {
+        const second = seconds.find(value => value >= currentSecond);
+        if (second !== undefined) {
+          const time = next.getTime() + (second - currentSecond) * 1000;
+          return time < deadline ? new Date(time).toISOString() : undefined;
+        }
       }
+      // Move forward in elapsed time even if a clock change repeats the local hour.
+      next.setTime(next.getTime() + (60 - currentSecond) * 1000);
     }
-    next.setSeconds(0);
-    next.setMinutes(next.getMinutes() + 1);
   }
   return undefined;
 };

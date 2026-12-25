@@ -11,7 +11,7 @@ import type {
   ScheduleKind,
   SchedulerStatus,
 } from '/@common/scheduler';
-import { normalizeSelected } from '/@common/scheduler';
+import { getCronSelectionError, normalizeSelected } from '/@common/scheduler';
 
 import { promisifyAll, promisifyGet, promisifyRun, removeNull } from './db';
 
@@ -106,7 +106,19 @@ const sanitizeCron = (cron: CronSchedule | undefined): CronSchedule | undefined 
 const isFinitePlaylistJob = (job: StoredSchedulerJob): job is StoredPlayerSchedulerJob =>
   job.action === 'play-playlist-times';
 
+export class SchedulerValidationError extends TypeError {}
+
 const sanitizeJob = <T extends StoredSchedulerJob>(job: T): T => {
+  if (job.kind === 'cron' && job.cron) {
+    const error = getCronSelectionError(job.cron);
+    if (error) throw new SchedulerValidationError(error);
+  }
+  if (
+    job.action === 'play-item' &&
+    job.itemNumber != null &&
+    (!Number.isSafeInteger(job.itemNumber) || job.itemNumber < 1)
+  )
+    throw new SchedulerValidationError('Номер ролика должен быть целым числом от 1');
   if (isFinitePlaylistJob(job)) {
     const finite = job;
     if (
@@ -116,14 +128,14 @@ const sanitizeJob = <T extends StoredSchedulerJob>(job: T): T => {
       finite.repeatCount! < 1 ||
       !['stop', 'hide'].includes(finite.completionAction ?? '')
     )
-      throw new TypeError(
+      throw new SchedulerValidationError(
         'Укажите плейлист, целое число повторов больше нуля и действие завершения',
       );
   }
   if (job.expiresAt != null && typeof job.expiresAt !== 'string')
-    throw new TypeError('Некорректная дата окончания задания');
+    throw new SchedulerValidationError('Некорректная дата окончания задания');
   if (job.expiresAt && (job.kind !== 'cron' || !Number.isFinite(Date.parse(job.expiresAt))))
-    throw new TypeError('Укажите корректную дату окончания повторяющегося задания');
+    throw new SchedulerValidationError('Укажите корректную дату окончания повторяющегося задания');
   // Ignore the retired flag, including values sent by older clients.
   const {
     nextRunAt: _,

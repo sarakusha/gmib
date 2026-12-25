@@ -87,7 +87,7 @@ const createInitialValues = (
   name: initialJob?.name ?? '',
   action: initialJob?.action ?? 'play',
   playlistId: initialJob?.playlistId,
-  itemNumber: initialJob?.itemNumber,
+  itemNumber: initialJob?.itemNumber ?? (initialJob?.action === 'play-item' ? 1 : undefined),
   repeatCount: initialJob?.repeatCount ?? 1,
   completionAction: initialJob?.completionAction ?? 'stop',
   hideOutputOnStop: initialJob?.hideOutputOnStop ?? false,
@@ -256,12 +256,14 @@ const renderActionFields = ({
           type="number"
           variant="standard"
           fullWidth
-          value={values.itemNumber ?? 1}
-          slotProps={{ htmlInput: { min: 1 } }}
+          value={values.itemNumber ?? ''}
+          slotProps={{ htmlInput: { min: 1, step: 1 } }}
+          error={!Number.isSafeInteger(values.itemNumber) || (values.itemNumber ?? 0) < 1}
+          helperText="Целое число от 1"
           onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
             setValues(current => ({
               ...current,
-              itemNumber: Math.max(1, Number(event.target.value) || 1),
+              itemNumber: event.target.value === '' ? undefined : Number(event.target.value),
               name: '',
             }))
           }
@@ -349,7 +351,8 @@ const isSubmitEnabled = (values: DialogValues): boolean => {
         (values.repeatCount ?? 0) >= 1 &&
         ['stop', 'hide'].includes(values.completionAction ?? ''))) &&
     (!needsPlaylist || values.playlistId != null) &&
-    (!needsItemNumber || (values.itemNumber ?? 0) > 0) &&
+    (!needsItemNumber ||
+      (Number.isSafeInteger(values.itemNumber) && (values.itemNumber ?? 0) >= 1)) &&
     (values.kind === 'cron' || Boolean(values.runAt))
   );
 };

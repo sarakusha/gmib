@@ -59,7 +59,7 @@ export function createSchedulerExecutor<T extends Job>({
 
   return async (
     queuedJob: T & Partial<ScheduleVersion>,
-    options: { disableOnce: boolean; expiryOnly?: boolean },
+    options: { disableOnce: boolean; expiryOnly?: boolean; scheduledRunKey?: string },
   ): Promise<T | undefined> => {
     // An automatic occurrence belongs to the schedule that put it in the queue.
     const job = await getJob(queuedJob.id);
@@ -104,7 +104,7 @@ export function createSchedulerExecutor<T extends Job>({
 
     const saved = await updateStoredSchedulerJobResult(scope, job, {
       lastRunAt: now.toISOString(),
-      lastRunKey: getRunKey(now),
+      lastRunKey: options.scheduledRunKey ?? getRunKey(now),
       lastStatus,
       lastMessage,
       ...(options.disableOnce && job.kind === 'once' ? { enabled: false } : {}),
