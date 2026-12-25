@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Screen } from '/@common/video';
+import { DefaultDisplays } from '/@common/video';
 
 const mock = vi.hoisted(() => ({
   windows: new Map<number, any>(),
@@ -13,6 +14,7 @@ const mock = vi.hoisted(() => ({
   createWindow: vi.fn(),
   arrange: vi.fn(),
   getScreen: vi.fn(),
+  getPage: vi.fn(),
 }));
 vi.mock('../src/kioskMode', () => ({
   get default() {
@@ -39,9 +41,7 @@ vi.mock('../src/openHandler', () => ({
   arrangeOutputWindows: mock.arrange,
   configureOutputWindowInteractivity: vi.fn(),
 }));
-vi.mock('../src/page', () => ({
-  getPage: async () => ({ permanent: true, url: 'http://localhost/plugins/informer/screen.html' }),
-}));
+vi.mock('../src/page', () => ({ getPage: mock.getPage }));
 vi.mock('../src/screen', () => ({ getScreen: mock.getScreen }));
 vi.mock('../src/outputVisibility', () => ({ isScreenOutputHidden: () => mock.hidden }));
 vi.mock('../src/windowStore', () => ({
@@ -85,6 +85,7 @@ const createWindow = () => {
     visible: false,
     destroyed: false,
     isDestroyed: () => window.destroyed,
+    isVisible: () => window.visible,
     hide: vi.fn(() => {
       window.visible = false;
     }),
@@ -117,6 +118,10 @@ beforeEach(() => {
   mock.kiosk = false;
   mock.license = 'active';
   mock.getScreen.mockResolvedValue(scr);
+  mock.getPage.mockResolvedValue({
+    permanent: true,
+    url: 'http://localhost/plugins/informer/screen.html',
+  });
   window = createWindow();
   mock.createWindow.mockReturnValue(window);
 });
@@ -125,6 +130,103 @@ afterEach(() => {
 });
 
 describe('screen output loading', () => {
+  it.each([
+    { change: { display: DefaultDisplays.Secondary }, message: 'Монитор не найден' },
+    { change: { display: 99 }, message: 'Монитор не найден' },
+    { change: { width: 0 }, message: 'Неверный размер экрана' },
+    { change: { height: -1 }, message: 'Неверный размер экрана' },
+  ])('reports "$message" for $change without creating a window', async ({ change, message }) => {
+    expect(await updateTest({ ...scr, ...change })).toMatchObject({ status: 'error', message });
+    expect(mock.createWindow).not.toHaveBeenCalled();
+    expect(getScreenOutputError(scr.id)).toBeUndefined();
+  });
+
+  it('distinguishes turning off a test from a missing monitor or page', async () => {
+    expect(await updateTest(scr)).toEqual({ status: 'shown' });
+    expect(await updateTest({ ...scr, display: 99, test: undefined })).toEqual({ status: 'off' });
+    expect(window.visible).toBe(false);
+    mock.getPage.mockResolvedValueOnce(undefined);
+    expect(await updateTest(scr)).toMatchObject({ status: 'error', message: 'Тест не найден' });
+    mock.getPage.mockResolvedValueOnce({ permanent: true });
+    expect(await updateTest(scr, true)).toMatchObject({
+      status: 'error',
+      message: 'Не задан адрес теста',
+    });
+    expect(window.loadURL).toHaveBeenCalledOnce();
+    expect(window.visible).toBe(false);
+  });
+
+  it('reports a window that stayed invisible after showInactive', async () => {
+    window.showInactive.mockImplementationOnce(() => {});
+    expect(await updateTest(scr)).toMatchObject({
+      status: 'error',
+      message: 'Не удалось показать окно вывода',
+    });
+  });
+
+  it('does not report an earlier load error when the monitor disappears or the test is disabled', async () => {
+    window.loadURL.mockRejectedValueOnce(new Error('ERR_FILE_NOT_FOUND'));
+    expect(await updateTest(scr)).toMatchObject({
+      status: 'error',
+      message: 'Ошибка загрузки теста',
+    });
+    expect(await updateTest({ ...scr, display: DefaultDisplays.Secondary })).toMatchObject({
+      status: 'error',
+      message: 'Монитор не найден',
+    });
+    expect(await updateTest({ ...scr, test: undefined })).toEqual({ status: 'off' });
+    expect(window.loadURL).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the HTTP failure attached to its own queued attempt', async () => {
+    window.loadURL.mockImplementationOnce(async () => {
+      window.webContents.emit(
+        'did-navigate',
+        {},
+        window.webContents.getURL(),
+        503,
+        'Service Unavailable',
+      );
+    });
+    const [failure, retry] = await Promise.all([updateTest(scr), updateTest(scr)]);
+    expect(failure).toEqual({
+      status: 'error',
+      message: 'Ошибка загрузки теста (HTTP 503)',
+      detail: 'HTTP 503 Service Unavailable',
+    });
+    expect(retry).toEqual({ status: 'shown' });
+    expect(getScreenOutputError(scr.id)).toBeUndefined();
+    expect(window.showInactive).toHaveBeenCalledOnce();
+    expect(window.webContents.insertCSS).toHaveBeenCalledOnce();
+  });
+
+  it('reports rejected navigation and CSS separately from an intentional hide', async () => {
+    mock.hidden = true;
+    window.loadURL.mockRejectedValueOnce(new Error('offline'));
+    expect(await updateTest(scr)).toMatchObject({
+      status: 'error',
+      message: 'Нет соединения с сервером',
+    });
+    window.webContents.insertCSS.mockRejectedValueOnce(new Error('CSS failed'));
+    expect(await updateTest(scr)).toMatchObject({
+      status: 'error',
+      message: 'Ошибка оформления теста',
+    });
+    expect(getScreenOutputError(scr.id)).toBe('CSS failed');
+    expect(await updateTest(scr)).toEqual({ status: 'hidden' });
+    expect(window.showInactive).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected navigation without caching an aborted load as a page error', async () => {
+    window.loadURL.mockRejectedValueOnce(new Error('ERR_ABORTED (-3)'));
+    expect(await updateTest(scr)).toMatchObject({
+      status: 'error',
+      message: 'Загрузка теста прервана',
+    });
+    expect(getScreenOutputError(scr.id)).toBeUndefined();
+    expect(window.showInactive).not.toHaveBeenCalled();
+  });
+
   it('places a test page inside a transparent fullscreen kiosk window, moves it and closes its renderer', async () => {
     mock.kiosk = true;
     const contents = Object.assign(new EventEmitter(), {
@@ -137,7 +239,7 @@ describe('screen output loading', () => {
     const view = { webContents: contents, setBounds: vi.fn(), setBackgroundColor: vi.fn() };
     mock.createView.mockReturnValue(view);
     const page = { ...scr, left: 40, top: 32, width: 1280, height: 426, outputTransparent: false };
-    await updateTest(page);
+    expect(await updateTest(page)).toEqual({ status: 'shown' });
     expect(mock.createWindow).toHaveBeenCalledWith(1920, 1080, 0, 0);
     expect(window.setKiosk).toHaveBeenCalledWith(true);
     expect(window.setPosition).not.toHaveBeenCalled();
@@ -180,7 +282,10 @@ describe('screen output loading', () => {
     async status => {
       mock.kiosk = true;
       mock.license = status;
-      await updateTest(scr);
+      expect(await updateTest(scr)).toMatchObject({
+        status: 'error',
+        message: 'Требуется активация GMIB',
+      });
       expect(mock.createWindow).not.toHaveBeenCalled();
       mock.kiosk = false;
       await updateTest(scr);
@@ -236,7 +341,7 @@ describe('screen output loading', () => {
     await vi.waitFor(() => expect(window.loadURL).toHaveBeenCalledOnce());
     mock.hidden = true;
     navigation.resolve();
-    await update;
+    expect(await update).toEqual({ status: 'hidden' });
     expect(window.visible).toBe(false);
     expect(window.showInactive).not.toHaveBeenCalled();
   });
@@ -255,7 +360,11 @@ describe('screen output loading', () => {
       );
       throw new Error('ERR_CONNECTION_REFUSED');
     });
-    await updateTest(scr, true);
+    expect(await updateTest(scr, true)).toMatchObject({
+      status: 'error',
+      message: 'Нет соединения с сервером',
+      detail: 'ERR_CONNECTION_REFUSED',
+    });
     expect(getScreenOutputError(scr.id)).toContain('ERR_CONNECTION_REFUSED');
     expect(window.visible).toBe(false);
     expect(window.showInactive).toHaveBeenCalledOnce();
@@ -290,31 +399,34 @@ describe('screen output loading', () => {
     await vi.waitFor(() => expect(window.loadURL).toHaveBeenCalledOnce());
     window.destroyed = true;
     navigation.resolve();
-    await update;
+    expect(await update).toMatchObject({ status: 'error', message: 'Окно вывода закрыто' });
     expect(window.webContents.insertCSS).not.toHaveBeenCalled();
     expect(window.showInactive).not.toHaveBeenCalled();
   });
 
-  it('does not revive a stopped screen when the network retry fires', async () => {
-    vi.useFakeTimers();
-    window.loadURL.mockImplementationOnce(async () => {
-      window.webContents.emit(
-        'did-fail-load',
-        {},
-        -102,
-        'ERR_CONNECTION_REFUSED',
-        window.webContents.getURL(),
-        true,
-      );
-      throw new Error('ERR_CONNECTION_REFUSED');
-    });
-    await updateTest(scr);
-    mock.getScreen.mockResolvedValue({ ...scr, test: undefined });
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(mock.getScreen).toHaveBeenCalledWith(scr.id);
-    expect(window.loadURL).toHaveBeenCalledOnce();
-    expect(window.visible).toBe(false);
-  });
+  it.each([undefined, 'other'])(
+    'skips a network retry after the test changes to %s',
+    async test => {
+      vi.useFakeTimers();
+      window.loadURL.mockImplementationOnce(async () => {
+        window.webContents.emit(
+          'did-fail-load',
+          {},
+          -102,
+          'ERR_CONNECTION_REFUSED',
+          window.webContents.getURL(),
+          true,
+        );
+        throw new Error('ERR_CONNECTION_REFUSED');
+      });
+      await updateTest(scr);
+      mock.getScreen.mockResolvedValue({ ...scr, test });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mock.getScreen).toHaveBeenCalledWith(scr.id);
+      expect(window.loadURL).toHaveBeenCalledOnce();
+      expect(window.visible).toBe(false);
+    },
+  );
 
   it('retries a network failure through the normal load and visibility flow', async () => {
     vi.useFakeTimers();

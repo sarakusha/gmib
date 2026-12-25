@@ -13,6 +13,7 @@ import { getLicenseState } from './licenseState';
 import kioskMode from './kioskMode';
 import { placeKioskScreen } from './kioskScreenView';
 import { createTestWindow } from './mainWindow';
+import { formatNetworkError } from './networkError';
 import { arrangeOutputWindows, configureOutputWindowInteractivity } from './openHandler';
 import { getPage } from './page';
 import { getScreen } from './screen';
@@ -37,19 +38,37 @@ const transparentOutputCSS = `html, body {
   background-color: transparent !important;
 }`;
 
-const isLoadAborted = (error: unknown): boolean =>
-  error instanceof Error && error.message.includes('ERR_ABORTED');
+type OutputFailure = { status: 'error'; message: string; detail?: string };
+export type ScreenOutputResult = { status: 'shown' | 'hidden' | 'off' } | OutputFailure;
 
-const pendingUpdates = new Map<number, Promise<void>>();
-const loadErrors = new WeakMap<BrowserWindow, string>();
+const errorDetail = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+const failure = (message: string, detail?: string): OutputFailure => ({
+  status: 'error',
+  message,
+  detail,
+});
+
+const connectionError =
+  /^offline$|\bERR_(CONNECTION_|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|NAME_NOT_RESOLVED|TIMED_OUT)/i;
+const loadFailure = (detail: string): OutputFailure =>
+  failure(
+    connectionError.test(detail) ? 'Нет соединения с сервером' : 'Ошибка загрузки теста',
+    detail,
+  );
+
+const pendingUpdates = new Map<number, Promise<unknown>>();
+const loadErrors = new WeakMap<BrowserWindow, OutputFailure>();
 
 export const getScreenOutputError = (screenId: number): string | undefined => {
   const params = findScreenParams(screenId);
   const window = params && BrowserWindow.fromId(params.id);
-  return window && !window.isDestroyed() ? loadErrors.get(window) : undefined;
+  const error = window && !window.isDestroyed() ? loadErrors.get(window) : undefined;
+  return error?.detail ?? error?.message;
 };
 
-const queueUpdate = (id: number, work: () => Promise<void>): Promise<void> => {
+const queueUpdate = <T>(id: number, work: () => Promise<T>): Promise<T> => {
   const previous = pendingUpdates.get(id) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(work);
   pendingUpdates.set(id, current);
@@ -60,17 +79,21 @@ const queueUpdate = (id: number, work: () => Promise<void>): Promise<void> => {
   return current;
 };
 
-const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
-  const primary = screen.getPrimaryDisplay();
-  const displays = screen.getAllDisplays();
+const updateTestImpl = async (scr: Screen, force = false): Promise<ScreenOutputResult> => {
   const { id } = scr;
   const prev = findScreenParams(id);
   const win = prev && BrowserWindow.fromId(prev.id);
-  let display: Display | undefined;
-  if (!scr.width || !scr.height) {
-    win?.close();
-    return;
+  if (!scr.width || scr.width < 0 || !scr.height || scr.height < 0) {
+    if (win && !win.isDestroyed()) win.close();
+    return scr.test ? failure('Неверный размер экрана') : { status: 'off' };
   }
+  if (!scr.test) {
+    if (win && !win.isDestroyed()) win.hide();
+    return { status: 'off' };
+  }
+  const primary = screen.getPrimaryDisplay();
+  const displays = screen.getAllDisplays();
+  let display: Display | undefined;
   switch (scr.display) {
     case DefaultDisplays.Primary:
       display = primary;
@@ -84,21 +107,22 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
       }
       break;
   }
-  const page = scr.test ? await getPage(scr.test) : undefined;
-  if (win?.isDestroyed()) return;
-  if (
-    !display ||
-    !page ||
-    ((kioskMode || !page.permanent) && getLicenseState().status !== 'active')
-  ) {
+  const page = await getPage(scr.test);
+  if (win?.isDestroyed()) return failure('Окно вывода закрыто');
+  if (!display || !page?.url?.trim()) {
     win?.hide();
-    return;
+    if (!display) return failure('Монитор не найден');
+    return failure(page ? 'Не задан адрес теста' : 'Тест не найден');
+  }
+  if ((kioskMode || !page.permanent) && getLicenseState().status !== 'active') {
+    win?.hide();
+    return failure('Требуется активация GMIB');
   }
 
   const needReload = force || !win || !prev || !isEqualOptions(scr, prev) || loadErrors.has(win);
   const params = createSearchParams(scr);
   params.append('port', port.toString());
-  const url = (page.permanent ? `${page.url}?${params}` : page.url)?.replaceAll(
+  const url = (page.permanent ? `${page.url}?${params}` : page.url).replaceAll(
     '${resources}',
     process.resourcesPath,
   );
@@ -125,23 +149,34 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
       })
     : testWindow.webContents;
   const unavailable = () => testWindow.isDestroyed() || contents.isDestroyed();
-  const recordError = (message: string) => {
-    if (unavailable()) return;
-    loadErrors.set(testWindow, message);
+  // Capture this attempt's failure before the next queued update can clear the window error.
+  const currentFailure = () =>
+    unavailable() ? failure('Окно вывода закрыто') : loadErrors.get(testWindow);
+  const recordError = (error: OutputFailure) => {
+    if (unavailable()) return failure('Окно вывода закрыто');
+    loadErrors.set(testWindow, error);
     testWindow.hide();
-    debug(`Loading error. url: ${contents.getURL()}, error: ${message}`);
+    debug(`Screen ${id}: ${formatNetworkError(error.detail ?? error.message)}`);
+    return error;
   };
   if (isNewWindow) {
     let retryTimer: NodeJS.Timeout | undefined;
     contents.on('did-navigate', (event, navigationUrl, status, statusText) => {
       // HTTP error documents still resolve loadURL(), unlike transport failures.
-      if (status >= 400) recordError(`HTTP ${status}${statusText ? ` ${statusText}` : ''}`);
+      if (status >= 400) {
+        recordError(
+          failure(
+            `Ошибка загрузки теста (HTTP ${status})`,
+            `HTTP ${status}${statusText ? ` ${statusText}` : ''}`,
+          ),
+        );
+      }
     });
     contents.on(
       'did-fail-load',
       (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
         if (!isMainFrame || errorCode === -3 || unavailable()) return;
-        recordError(errorDescription || `Ошибка загрузки (${errorCode})`);
+        recordError(loadFailure(errorDescription || `Ошибка загрузки (${errorCode})`));
         if (retryTimer) clearTimeout(retryTimer);
         const failedTest = findScreenParams(id)?.test;
         retryTimer = setTimeout(() => {
@@ -176,32 +211,44 @@ const updateTestImpl = async (scr: Screen, force = false): Promise<void> => {
       contents.userAgent = `${contents.userAgent} ${page.userAgent} machineid/${mid}`;
     });
   }
-  if (needReload && url) {
+  if (needReload) {
     testWindow.hide();
     loadErrors.delete(testWindow);
     try {
       if (kioskMode) await contents.loadURL(url);
       else await testWindow.loadURL(url);
-      if (unavailable() || loadErrors.has(testWindow)) return;
+    } catch (error) {
+      const failed = currentFailure();
+      if (failed) return failed;
+      const detail = errorDetail(error);
+      if (detail.includes('ERR_ABORTED')) return failure('Загрузка теста прервана', detail);
+      return recordError(loadFailure(detail));
+    }
+    const navigationFailure = currentFailure();
+    if (navigationFailure) return navigationFailure;
+    try {
       await contents.insertCSS(
         scr.outputTransparent ? `${hideCursorCSS}\n${transparentOutputCSS}` : hideCursorCSS,
       );
     } catch (error) {
-      if (!isLoadAborted(error) && !loadErrors.has(testWindow)) {
-        recordError(error instanceof Error ? error.message : String(error));
-      }
-      return;
+      return (
+        currentFailure() ?? recordError(failure('Ошибка оформления теста', errorDetail(error)))
+      );
     }
   }
-  if (unavailable() || loadErrors.has(testWindow)) return;
-  if (isScreenOutputHidden(scr.id)) testWindow.hide();
-  else {
-    testWindow.showInactive();
-    arrangeOutputWindows();
+  const failed = currentFailure();
+  if (failed) return failed;
+  if (isScreenOutputHidden(scr.id)) {
+    testWindow.hide();
+    return { status: 'hidden' };
   }
+  testWindow.showInactive();
+  arrangeOutputWindows();
+  if (unavailable()) return failure('Окно вывода закрыто');
+  return testWindow.isVisible() ? { status: 'shown' } : failure('Не удалось показать окно вывода');
 };
 
-export const updateTest = (scr: Screen, force = false): Promise<void> =>
+export const updateTest = (scr: Screen, force = false): Promise<ScreenOutputResult> =>
   queueUpdate(scr.id, () => updateTestImpl(scr, force));
 
 export const reloadScreenOutput = async (id: number): Promise<boolean> => {
