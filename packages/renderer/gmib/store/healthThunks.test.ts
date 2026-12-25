@@ -250,6 +250,46 @@ describe('overheat protection', () => {
     });
   });
 
+  it('uses confirmed modules for protection but waits for a full poll before lifting the limit', async () => {
+    const { read, tick, saved } = monitor;
+    const failed = { x: 1, y: 0, error: 'Не удалось выбрать модуль' };
+    read.mockResolvedValueOnce(samples(40, 90));
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(75);
+
+    read.mockResolvedValueOnce([...samples(40), failed]);
+    await tick();
+    expect(saved().screens[1]).toEqual({
+      aggregations: [40, 40, 40],
+      maxBrightness: 75,
+      timestamp: Date.now(),
+    });
+
+    read.mockResolvedValueOnce([...samples(95), failed]);
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(70);
+    read.mockResolvedValueOnce(samples(40, 40));
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBeUndefined();
+  });
+
+  it('keeps a module selection failure local to screens sharing the affected Minihost', async () => {
+    const { addMinihost, setScreens, read, tick, saved } = monitor;
+    addMinihost(second, 'COM1', 'minihost_v2.06b');
+    addMinihost(third);
+    setScreens([first, second], [second], [third]);
+    await tick();
+    read.mockImplementation(id => {
+      const modules = samples(40);
+      if (id === second) modules.push({ x: 1, y: 0, error: 'Не удалось выбрать модуль' });
+      return Promise.resolve(modules);
+    });
+    await tick();
+    expect(saved().screens[1].maxBrightness).toBe(75);
+    expect(saved().screens[2].maxBrightness).toBe(75);
+    expect(saved().screens[3].maxBrightness).toBeUndefined();
+  });
+
   it('recovers after a disconnect and releases only its own busy count', async () => {
     const { store, read, tick, busy, set, saved } = monitor;
     store.dispatch(deviceBusy(first));

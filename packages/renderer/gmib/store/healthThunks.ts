@@ -135,11 +135,22 @@ const groupDevicesByConnection = (devices: DeviceState[]): DeviceState[][] =>
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && !Number.isNaN(value);
 
-const checkDevice = async ({ id }: DeviceState): Promise<number[]> => {
-  const res = await window.nibus
+type DeviceTemperatures = {
+  temperatures: number[];
+  complete: boolean;
+};
+
+const checkDevice = async ({ id }: DeviceState): Promise<DeviceTemperatures> => {
+  const modules: Modules = await window.nibus
     .telemetry(id)
     .start({ selectors: [Minihost3Selector.Temperature] });
-  return res.map((module: Modules[number]) => module.info?.t).filter(isNumber);
+  const temperatures: number[] = [];
+  let complete = true;
+  for (const { info, error } of modules) {
+    if (error !== undefined) complete = false;
+    else if (isNumber(info?.t)) temperatures.push(info.t);
+  }
+  return { temperatures, complete };
 };
 
 const readDeviceTemperatures = async (
@@ -153,7 +164,7 @@ const readDeviceTemperatures = async (
   const connected = selectAllDevices(state).filter(
     device => device.connected && ids.has(device.id) && supportsMinihostTelemetry(device.mib),
   );
-  const readings = new Map<DeviceId, number[]>();
+  const readings = new Map<DeviceId, DeviceTemperatures>();
   // Independent screens can still share a connection. Serialize all reads on that path.
   await Promise.all(
     groupDevicesByConnection(connected).map(async connection => {
@@ -161,8 +172,8 @@ const readDeviceTemperatures = async (
         if (monitor !== source) return;
         dispatch(deviceBusy(device.id));
         try {
-          const temperatures = await checkDevice(device);
-          if (temperatures.length) readings.set(device.id, temperatures);
+          const reading = await checkDevice(device);
+          if (reading.temperatures.length) readings.set(device.id, reading);
         } catch (error) {
           debug('temperature read failed for %s', device.id, error);
         } finally {
@@ -207,9 +218,9 @@ const checkTemperature =
       const activeHealth = selectActiveOverheatReadings(state, health);
       const now = Date.now();
       for (const { screens, devices, missingDevice } of groups) {
-        const temperatures = devices.flatMap(id => readings.get(id) ?? []);
+        const temperatures = devices.flatMap(id => readings.get(id)?.temperatures ?? []);
         if (!temperatures.length) continue;
-        const incomplete = missingDevice || devices.some(id => !readings.has(id));
+        const incomplete = missingDevice || devices.some(id => !readings.get(id)?.complete);
         const sorted = temperatures.sort((a, b) => a - b);
         const maximum = sorted[sorted.length - 1];
         const average = calcAverage(sorted);
