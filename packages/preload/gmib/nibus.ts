@@ -755,18 +755,16 @@ export const telemetry = memoize((id: DeviceId): NibusTelemetry => {
   }
   const loader = mib === 'minihost3' ? new Minihost3Loader(id) : new Minihost2Loader(id);
   return {
-    start(options, cb) {
+    start(options, onModule) {
       const saver = isRemoteSession ? () => {} : startTelemetry(device.address.toString());
       const onColumn = (column: Modules): void => {
-        cb?.(prev => [...prev, ...column]);
         column.forEach(module => {
           const temperature = getModuleTemperature(module);
           if (temperature !== undefined) saver(module.x, module.y, temperature);
         });
       };
-      cb?.([]);
       ipcDispatch(deviceBusy(id));
-      return loader.run({ ...options, onColumn }).finally(() => {
+      return loader.run({ ...options, onModule, onColumn }).finally(() => {
         ipcDispatch(deviceReady(id));
       });
     },

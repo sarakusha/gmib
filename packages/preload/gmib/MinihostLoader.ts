@@ -9,6 +9,7 @@ import log from '../common/initlog';
 class MinihostModuleError extends Error {}
 
 interface MinihostPollOptions<T> extends LoaderOptions {
+  onModule?: (module: IModuleInfo<T>) => void;
   onColumn?: (column: IModuleInfo<T>[]) => void;
 }
 
@@ -99,24 +100,33 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
     return data;
   }
 
-  private async readColumn(x: number): Promise<IModuleInfo<T>[]> {
+  private async readColumn(
+    x: number,
+    onModule: MinihostPollOptions<T>['onModule'],
+  ): Promise<IModuleInfo<T>[]> {
     const { yMin = 0, yMax = 0 } = this;
     const columnInfo: IModuleInfo<T>[] = [];
+    const publish = (module: IModuleInfo<T>) => {
+      if (this.isCanceled) return;
+      columnInfo.push(module);
+      onModule?.(module);
+    };
     for (let y = yMin; y <= yMax && !this.isCanceled; y += 1) {
+      let info: T;
       try {
-        const info = await this.getInfo(x, y);
-        columnInfo.push({ x, y, info });
+        info = await this.getInfo(x, y);
       } catch (error) {
         if (error instanceof MinihostModuleError) {
-          columnInfo.push({ x, y, error: error.message });
+          publish({ x, y, error: error.message });
           continue;
         }
         if (!isNibusError(error)) throw error;
         for (let row = y; row <= yMax; row += 1) {
-          columnInfo.push({ x, y: row, error: error.message });
+          publish({ x, y: row, error: error.message });
         }
         break;
       }
+      publish({ x, y, info });
     }
     return columnInfo;
   }
@@ -129,6 +139,7 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
       yMin = 0,
       yMax = rows - 1,
       selectors,
+      onModule,
       onColumn,
     } = options;
     this.xMin = xMin;
@@ -150,7 +161,7 @@ abstract class MinihostLoader<T extends { t?: number }> extends Runnable<
       check = i => i <= xMax;
     }
     while (!this.isCanceled && check(x)) {
-      let column = await this.readColumn(x);
+      let column = await this.readColumn(x, onModule);
       if (this.isCanceled) break;
       if (this.isInvertV()) {
         column = column.reverse();

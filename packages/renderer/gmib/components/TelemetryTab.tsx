@@ -1,12 +1,12 @@
 import { Box, Paper, Typography } from '@mui/material';
 import { styled } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useToolbar } from '../providers/ToolbarProvider';
 import { useDevice, useSelector } from '../store';
 
-import type { IModuleInfo, Minihost2Info, Minihost3Info } from '/@common/helpers';
+import type { Modules } from '/@common/helpers';
 import {
   getEnumValues,
   getMinihostGrid,
@@ -38,15 +38,67 @@ const VRange = styled(Range)(({ theme }) => ({
   height: '40ch',
 }));
 
+type Poll = {
+  columns: Modules[];
+  completed: number;
+  total: number;
+  loading: boolean;
+  lines: number;
+  yMin: number;
+};
+
+// Firmware versions and chromaticity coordinates each occupy two table rows.
+const moduleLines = (selectors: Set<Minihost3Selector>) => {
+  const doubleRows = [
+    Minihost3Selector.Version,
+    Minihost3Selector.RedVertex,
+    Minihost3Selector.GreenVertex,
+    Minihost3Selector.BlueVertex,
+  ].filter(selector => selectors.has(selector));
+  return selectors.size + doubleRows.length;
+};
+
+const ModuleColumn = React.memo(
+  ({ modules, currentY }: { modules: Modules; currentY?: number }) => (
+    <Box
+      sx={{
+        display: 'grid',
+        gridAutoRows: '1fr',
+        gap: 1,
+        minWidth: '7.5rem',
+        contentVisibility: 'auto',
+        containIntrinsicWidth: 'auto 7.5rem',
+      }}
+    >
+      {modules.map(module => (
+        <ModuleInfo key={module.y} {...module} current={module.y === currentY} />
+      ))}
+    </Box>
+  ),
+);
+
+const pollTitle = ({ loading, completed, total }: Poll) => {
+  if (loading) return 'Опрос модулей';
+  return completed === total ? 'Опрос завершён' : 'Опрос прерван';
+};
+
 const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
   const { mib, props = {}, isBusy = 0 } = useDevice(id) ?? {};
   const { columns, rows, maxColumns, maxRows } = getMinihostGrid(props);
   const [[xMin, xMax], setX] = useState([0, columns - 1]);
   const [[yMin, yMax], setY] = useState([0, rows - 1]);
   const [selectors, setSelectors] = useState(new Set(getEnumValues(Minihost3Selector)));
-  const [loading, setLoading] = useState(false);
+  const [poll, setPoll] = useState<Poll>();
+  const loading = poll?.loading ?? false;
+  const request = useRef(0);
   const { enqueueSnackbar } = useSnackbar();
 
+  useEffect(() => {
+    setPoll(undefined);
+    return () => {
+      request.current += 1;
+    };
+  }, [id]);
   useEffect(() => {
     setX([0, columns - 1]);
   }, [id, columns, maxColumns]);
@@ -58,19 +110,49 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
     mib === 'minihost3'
       ? [props.dirv?.value, props.dirh?.value]
       : [props.vinvert?.value, props.hinvert?.value];
-  const [modules, setModules] = useState<IModuleInfo<Minihost2Info | Minihost3Info>[]>([]);
   const telemetry = useMemo(() => window.nibus.telemetry(id), [id]);
   const start = useCallback(async () => {
-    setLoading(true);
+    const run = ++request.current;
+    const width = xMax - xMin + 1;
+    const height = yMax - yMin + 1;
+    const invertV = mib === 'minihost3' ? !dirv : !!dirv;
+    const grid = Array.from({ length: width }, (_, col) =>
+      Array.from({ length: height }, (_, row) => ({
+        x: dirh ? xMax - col : xMin + col,
+        y: invertV ? yMax - row : yMin + row,
+      })),
+    );
+    setPoll({
+      columns: grid,
+      completed: 0,
+      total: width * height,
+      loading: true,
+      yMin,
+      lines: mib === 'minihost3' ? moduleLines(selectors) : 2,
+    });
     try {
-      await telemetry.start({ xMin, yMin, xMax, yMax, selectors: [...selectors] }, setModules);
+      await telemetry.start({ xMin, yMin, xMax, yMax, selectors: [...selectors] }, module => {
+        if (request.current !== run) return;
+        const col = dirh ? xMax - module.x : module.x - xMin;
+        const row = invertV ? yMax - module.y : module.y - yMin;
+        setPoll(prev => {
+          if (!prev?.loading) return prev;
+          const next = [...prev.columns];
+          next[col] = [...next[col]];
+          next[col][row] = module;
+          return { ...prev, columns: next, completed: prev.completed + 1 };
+        });
+      });
     } catch (error) {
+      if (request.current !== run) return;
       window.log(`Minihost ${id}: ошибка опроса модулей`, toErrorMessage(error));
       enqueueSnackbar('Не удалось опросить модули', { variant: 'error' });
     } finally {
-      setLoading(false);
+      if (request.current === run) {
+        setPoll(prev => prev && { ...prev, loading: false });
+      }
     }
-  }, [telemetry, xMin, yMin, xMax, yMax, selectors, id, enqueueSnackbar]);
+  }, [telemetry, xMin, yMin, xMax, yMax, selectors, id, enqueueSnackbar, dirh, dirv, mib]);
   const [, setToolbar] = useToolbar();
   const tab = useSelector(selectCurrentTab);
   const active = useSelector(selectCurrentDeviceId) === id && selected && tab === 'devices';
@@ -171,6 +253,7 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
         valueLabelDisplay="auto"
         onChange={(_, x) => setX(x as [number, number])}
         size="small"
+        disabled={loading}
         reverse={!dirh}
       />
       <VRange
@@ -181,29 +264,47 @@ const TelemetryTab: React.FC<MinihostTabProps> = ({ id, selected = false }) => {
         onChange={(_, y) => setY(y as [number, number])}
         orientation="vertical"
         size="small"
+        disabled={loading}
         reverse={!!dirv}
       />
       <Box
         sx={{
           gridArea: 'main',
           display: 'flex',
-          overflow: 'auto',
+          flexDirection: 'column',
+          minHeight: 0,
+          minWidth: 0,
         }}
       >
-        <div>
-          <Box
-            sx={{
-              display: 'grid',
-              gridAutoFlow: 'column',
-              gap: 1,
-              gridTemplateRows: `repeat(${yMax - yMin + 1}, 1fr)`,
-            }}
-          >
-            {modules.map(moduleProps => (
-              <ModuleInfo key={`${moduleProps.y}:${moduleProps.x}`} {...moduleProps} />
-            ))}
-          </Box>
-        </div>
+        {poll && (
+          <>
+            <Typography role="status" variant="body2" sx={{ mb: 1, color: 'text.secondary' }}>
+              {pollTitle(poll)} · {poll.completed} из {poll.total}
+            </Typography>
+            <Box sx={{ overflow: 'auto', pb: 1 }}>
+              <Box
+                sx={{
+                  display: 'flex',
+                  gap: 1,
+                  width: 'max-content',
+                  '--module-lines': poll.lines,
+                }}
+              >
+                {poll.columns.map((column, index) => {
+                  // Minihost always reads ascending Y, even when the column is displayed upside down.
+                  const current = loading && index === Math.floor(poll.completed / column.length);
+                  return (
+                    <ModuleColumn
+                      key={column[0].x}
+                      modules={column}
+                      currentY={current ? poll.yMin + (poll.completed % column.length) : undefined}
+                    />
+                  );
+                })}
+              </Box>
+            </Box>
+          </>
+        )}
       </Box>
     </Paper>
   );

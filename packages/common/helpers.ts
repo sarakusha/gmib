@@ -397,7 +397,10 @@ export type LoaderOptions = {
   yMax?: number;
   selectors?: number[];
 };
-export type NibusTelemetry = Telemetry<LoaderOptions, Modules>;
+export type NibusTelemetry = {
+  start(options: LoaderOptions, onModule?: (module: Modules[number]) => void): Promise<Modules>;
+  cancel(): Promise<void>;
+};
 export type Status = ReturnType<HWStatus['toJSON']>;
 export type CabinetInfo = CabinetPosition & {
   screen: number;

@@ -540,12 +540,12 @@ describe('Minihost telemetry', () => {
       const failed = datagram.id === coordinate && controller.getRawValue(coordinate) === 1;
       return Promise.resolve({ status: failed ? 1 : 0 });
     });
-    let rows: Modules = [];
-    const result = await poll.start({ ...options, yMax: 2 }, update => {
-      rows = typeof update === 'function' ? update(rows) : update;
-    });
+    const rows: Modules = [];
+    const result = await poll.start({ ...options, yMax: 2 }, module => rows.push(module));
     expect(upload).toHaveBeenCalledTimes(2);
-    expect(result).toEqual(rows);
+    expect(result).toHaveLength(rows.length);
+    expect(result).toEqual(expect.arrayContaining(rows));
+    expect(rows.map(row => row.y)).toEqual([0, 1, 2]);
     expect(rows).toContainEqual({ x: 0, y: 1, error: 'Не удалось выбрать модуль' });
     expect(
       send.mock.calls.map(([, data]) => [data.y, data.temperature]).sort(([a], [b]) => a - b),
@@ -740,10 +740,8 @@ describe('Minihost telemetry', () => {
         .mockResolvedValueOnce(reading(5, mib));
       const first = poll.start({ ...options, xMin: firstX, xMax: firstX });
       await started.promise;
-      let rows: Modules = [];
-      const second = poll.start(options, update => {
-        rows = typeof update === 'function' ? update(rows) : update;
-      });
+      const rows: Modules = [];
+      const second = poll.start(options, module => rows.push(module));
       pending.resolve(reading(2, mib));
       const results = await Promise.all([first, second]);
       expect(rows).toMatchObject([{ x: 0, y: 0, info: { t: temperature } }]);
@@ -762,6 +760,40 @@ describe('Minihost telemetry', () => {
     },
   );
 
+  it('shows a completed module immediately but never saves an interrupted column', async () => {
+    const { upload, poll } = device();
+    const pending = Promise.withResolvers<Buffer>();
+    const started = Promise.withResolvers<void>();
+    upload.mockResolvedValueOnce(reading(80)).mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const update = vi.fn();
+    const result = poll.start({ ...options, yMax: 1 }, update);
+    await started.promise;
+    expect(update).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 0, info: { t: 40 } });
+    expect(send).not.toHaveBeenCalled();
+    const canceled = poll.cancel();
+    pending.resolve(reading(90));
+    await canceled;
+    expect(await result).toEqual([]);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('reports the skipped rows on NiBUS failure and continues with the next column', async () => {
+    class NibusError extends Error {}
+    const { upload, poll } = device();
+    upload.mockRejectedValueOnce(new NibusError('Нет ответа'));
+    const rows: Modules = [];
+    const result = await poll.start({ ...options, xMax: 1, yMax: 2 }, module => rows.push(module));
+    expect(upload).toHaveBeenCalledTimes(4);
+    expect(rows.slice(0, 3)).toEqual([0, 1, 2].map(y => ({ x: 0, y, error: 'Нет ответа' })));
+    expect(rows.slice(3).map(row => row.x)).toEqual([1, 1, 1]);
+    expect(result).toHaveLength(6);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps published columns but returns no readings to protection after cancellation', async () => {
     const { upload, poll } = device();
     const pending = Promise.withResolvers<Buffer>();
@@ -776,7 +808,7 @@ describe('Minihost telemetry', () => {
     const canceled = poll.cancel();
     pending.resolve(reading(90));
     await canceled;
-    expect(update).toHaveBeenCalledTimes(2); // Reset and first column.
+    expect(update).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 0, info: { t: 40 } });
     expect(send).toHaveBeenCalledExactlyOnceWith(
       'addTelemetry',
       expect.objectContaining({

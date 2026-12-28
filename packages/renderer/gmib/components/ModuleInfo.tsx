@@ -74,6 +74,7 @@ import type { VertexType } from '/@common/helpers';
 // }));
 
 type Props = {
+  current?: boolean;
   info?: Record<string, unknown>;
   error?: Error | string;
 } & PosProps;
@@ -86,7 +87,8 @@ type PosProps = {
 type ValueType<T = string | number> = { name?: string; value?: T; index?: number | string };
 
 const Name = styled('td')(({ theme }) => ({
-  padding: [0, theme.spacing(1), 0, 0],
+  padding: 0,
+  paddingRight: theme.spacing(0.5),
   borderCollapse: 'collapse',
 }));
 
@@ -240,34 +242,52 @@ const Position: React.FC<PosProps> = ({ x, y }) => (
   </Box>
 );
 
-const ModuleInfo: React.FC<Props> = ({ info, error, x, y }) => (
+const ModuleInfo: React.FC<Props> = ({ info, error, x, y, current }) => (
   <Paper
     sx={{
-      // m: 0.5,
+      minWidth: '6rem',
+      '--module-line': '1.375rem',
+      minHeight: 'max(3rem, calc(var(--module-lines, 2) * var(--module-line) + 4px))',
+      '& td, & td p': { lineHeight: 'var(--module-line)' },
+      '& sub': { lineHeight: 0 },
+      bgcolor: current ? 'action.selected' : info || error ? 'background.paper' : 'grey.100',
+      outline: current ? '2px solid' : undefined,
+      outlineColor: 'primary.main',
+      outlineOffset: '-2px',
       display: 'flex',
       flexDirection: 'row',
       flexShrink: 0,
       height: 1,
     }}
-    elevation={1}
+    elevation={info || error ? 1 : 0}
+    aria-label={`Модуль ${x}, ${y}`}
+    aria-current={current || undefined}
   >
     <Position x={x} y={y} />
+    {!info && !error && (
+      <Typography
+        variant="caption"
+        sx={{ m: 'auto', px: 1, color: current ? 'primary.main' : 'text.disabled' }}
+      >
+        {current ? 'Опрос…' : '—'}
+      </Typography>
+    )}
     {error && (
       <Tooltip title={typeof error === 'string' ? error : error.message} enterDelay={300}>
         <Box
           sx={{
             width: 1,
             display: 'flex',
-            opacity: 0.3,
+            color: 'error.main',
             alignItems: 'center',
             justifyContent: 'center',
             '& > *': {
               m: 0,
-              fontSize: '300%',
+              fontSize: '1.5rem',
             },
           }}
         >
-          <ErrorIcon />
+          <ErrorIcon titleAccess={typeof error === 'string' ? error : error.message} />
         </Box>
       </Tooltip>
     )}
@@ -292,4 +312,4 @@ const ModuleInfo: React.FC<Props> = ({ info, error, x, y }) => (
 );
 
 // export default compose<Props, Props>(hot, React.memo)(ModuleInfo);
-export default ModuleInfo;
+export default React.memo(ModuleInfo);
