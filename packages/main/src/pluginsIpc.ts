@@ -1,7 +1,9 @@
 import { app, ipcMain } from 'electron';
+import log from 'electron-log';
 
 import { isGmib } from '/@common/WindowParams';
 import { openPluginControl } from './pluginHost';
+import { pluginErrorDetail } from './pluginErrorDetail';
 import { pluginLifecycle } from './pluginLifecycle';
 import {
   installOfficialPluginFromDialog,
@@ -40,8 +42,14 @@ void app.whenReady().then(() => {
     return installPluginFromDialog();
   });
   ipcMain.handle('plugins:installOfficial', (event, id: string) => {
-    const { remote } = context(event);
-    if (remote) return remote.installOfficial(id);
+    const { remote, params } = context(event);
+    if (remote) {
+      return remote.installOfficial(id).catch(error => {
+        const detail = pluginErrorDetail(error);
+        log.error(`[plugins] ${params.host}:${params.nibusPort + 1} — ${id}: ${detail}`);
+        throw new Error(detail);
+      });
+    }
     requireLicenseCapability('plugins');
     return installOfficialPluginFromDialog(id);
   });

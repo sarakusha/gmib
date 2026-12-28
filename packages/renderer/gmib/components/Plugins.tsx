@@ -51,7 +51,10 @@ const permissionLabels: Record<PluginPermission, string> = {
 };
 
 const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+  (error instanceof Error ? error.message : String(error)).replace(
+    /^(?:Error: )?Error invoking remote method 'plugins:\w+': (?:Error: )?/,
+    '',
+  );
 
 // Both slots contain block-level stacks, chips and alerts.
 const pluginTextSlots = {

@@ -15,7 +15,8 @@ const mock = vi.hoisted(() => ({
   remoteCatalog: vi.fn(),
   remoteEnable: vi.fn(),
   remoteInstall: vi.fn(),
-  remoteOfficial: vi.fn(),
+  remoteOfficial: vi.fn(async (_id: string) => ({})),
+  logError: vi.fn(),
   remoteUninstall: vi.fn(),
   remoteOpen: vi.fn(),
   remoteRestart: vi.fn(),
@@ -23,6 +24,7 @@ const mock = vi.hoisted(() => ({
   support: vi.fn(),
   capability: vi.fn(),
 }));
+vi.mock('electron-log', () => ({ default: { error: mock.logError } }));
 vi.mock('electron', () => ({
   app: { whenReady: () => Promise.resolve() },
   ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => mock.handlers.set(name, fn) },
@@ -74,6 +76,17 @@ beforeEach(() => {
 });
 
 describe('plugin IPC connection ownership', () => {
+  it('logs the selected remote host and reports the reason without credentials', async () => {
+    mock.remoteOfficial.mockRejectedValueOnce(
+      new Error('informer 1.0.5 — скачивание архива: HTTP 403 https://github.com/x?token=hidden'),
+    );
+    const reason = 'informer 1.0.5 — скачивание архива: HTTP 403 https://github.com';
+    await expect(invoke('installOfficial', 'informer')).rejects.toThrow(new Error(reason));
+    expect(mock.logError).toHaveBeenCalledExactlyOnceWith(
+      `[plugins] selected-host:9011 — informer: ${reason}`,
+    );
+  });
+
   it('routes all remote operations to the registered sender connection', async () => {
     await invoke('list');
     await invoke('catalog');

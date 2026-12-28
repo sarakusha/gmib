@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { app } from 'electron';
+import log from 'electron-log';
 import { nanoid } from 'nanoid';
 
 import type {
@@ -14,6 +15,7 @@ import type {
   PluginStatus,
 } from '/@common/plugins';
 
+import { pluginErrorDetail } from './pluginErrorDetail';
 import { downloadOfficialPluginArchive, listOfficialPlugins } from './pluginCatalog';
 import {
   inspectPluginArchive,
@@ -50,6 +52,16 @@ type PluginLifecycleDependencies = {
 };
 
 export type OfficialPluginPin = { id: string; sha256: string; version: string };
+
+// Only this bounded diagnostic crosses the management API. Never serialize the
+// underlying error, which may contain local paths or signed download URLs.
+const officialFailure = (stage: string, error: unknown): PluginLifecycleError => {
+  const message = `${stage}: ${pluginErrorDetail(error)}`;
+  log.error(`[plugins] ${message}`);
+  return error instanceof PluginLifecycleError
+    ? error
+    : new PluginLifecycleError('plugin_lifecycle_failed', message, 500);
+};
 
 const exactConsent = (inspection: PluginArchiveInspection, consent: PluginInstallConsent): void => {
   const expected = [...(inspection.manifest.permissions ?? [])].sort();
@@ -137,9 +149,31 @@ export const createPluginLifecycleService = (dependencies: PluginLifecycleDepend
     };
   };
 
+  const checkOfficial = async (pin: OfficialPluginPin) => {
+    try {
+      const entry = await officialEntry(dependencies.catalog, pin);
+      const installed = (await dependencies.list()).find(plugin => plugin.manifest.id === pin.id);
+      const inspection: PluginArchiveInspection = {
+        manifest: entry.manifest,
+        sha256: entry.release.sha256,
+        size: entry.release.size,
+        ...(installed ? { installed } : {}),
+      };
+      return { entry, inspection };
+    } catch (error) {
+      throw officialFailure(`Проверка плагина ${pin.id} в каталоге`, error);
+    }
+  };
+
   return {
     list: dependencies.list,
-    catalog: dependencies.catalog,
+    catalog: async () => {
+      try {
+        return await dependencies.catalog();
+      } catch (error) {
+        throw officialFailure('Загрузка каталога плагинов', error);
+      }
+    },
     inspectArchive: (archivePath: string, expectedSha256?: string) =>
       dependencies.inspectArchive(archivePath).then(inspection => {
         if (expectedSha256 && inspection.sha256 !== expectedSha256.toLowerCase()) {
@@ -151,18 +185,7 @@ export const createPluginLifecycleService = (dependencies: PluginLifecycleDepend
         }
         return inspection;
       }),
-    inspectOfficial: async (pin: OfficialPluginPin): Promise<PluginArchiveInspection> => {
-      const entry = await officialEntry(dependencies.catalog, pin);
-      const installed = (await dependencies.list()).find(
-        plugin => plugin.manifest.id === entry.manifest.id,
-      );
-      return {
-        manifest: entry.manifest,
-        sha256: entry.release.sha256,
-        size: entry.release.size,
-        ...(installed ? { installed } : {}),
-      };
-    },
+    inspectOfficial: async (pin: OfficialPluginPin) => (await checkOfficial(pin)).inspection,
     installArchive: (
       archivePath: string,
       expectedSha256: string,
@@ -182,35 +205,33 @@ export const createPluginLifecycleService = (dependencies: PluginLifecycleDepend
       }),
     installOfficial: (pin: OfficialPluginPin, consent: PluginInstallConsent, enabled: boolean) =>
       mutate(async () => {
-        const entry = await officialEntry(dependencies.catalog, pin);
-        const installed = (await dependencies.list()).find(
-          plugin => plugin.manifest.id === entry.manifest.id,
-        );
-        const inspection: PluginArchiveInspection = {
-          manifest: entry.manifest,
-          sha256: entry.release.sha256,
-          size: entry.release.size,
-          ...(installed ? { installed } : {}),
-        };
-        exactConsent(inspection, consent);
-        if (
-          installed?.manifest.version === entry.manifest.version &&
-          installed.archiveSha256 === entry.release.sha256 &&
-          installed.enabled === enabled
-        ) {
-          return {
-            changed: false,
-            updated: true,
-            plugin: installed,
-            restartRequired: installed.restartRequired,
-          };
-        }
-        const archive = await dependencies.downloadOfficial(entry);
-        const directory = await dependencies.temporaryDirectory();
-        const archivePath = path.join(directory, `${entry.manifest.id}.gmib-plugin`);
+        const { entry, inspection } = await checkOfficial(pin);
+        const { installed, manifest } = inspection;
+        const plugin = `${manifest.id} ${manifest.version}`;
+        let stage = 'проверка разрешений';
+        let directory: string | undefined;
         try {
+          exactConsent(inspection, consent);
+          if (
+            installed?.manifest.version === manifest.version &&
+            installed.archiveSha256 === entry.release.sha256 &&
+            installed.enabled === enabled
+          ) {
+            return {
+              changed: false,
+              updated: true,
+              plugin: installed,
+              restartRequired: installed.restartRequired,
+            };
+          }
+          stage = 'скачивание архива';
+          const archive = await dependencies.downloadOfficial(entry);
+          stage = 'запись временного архива';
+          directory = await dependencies.temporaryDirectory();
+          const archivePath = path.join(directory, `${manifest.id}.gmib-plugin`);
           await fs.promises.writeFile(archivePath, archive, { mode: 0o600 });
-          const verified = await dependencies.inspectArchive(archivePath, entry.manifest);
+          stage = 'проверка архива';
+          const verified = await dependencies.inspectArchive(archivePath, manifest);
           if (verified.sha256 !== entry.release.sha256) {
             throw new PluginLifecycleError(
               'archive_hash_mismatch',
@@ -218,9 +239,20 @@ export const createPluginLifecycleService = (dependencies: PluginLifecycleDepend
               409,
             );
           }
-          return installInspected(archivePath, verified, consent, enabled, entry.manifest);
+          stage = 'установка плагина';
+          // The installer reopens the archive. Keep it until installation settles.
+          return await installInspected(archivePath, verified, consent, enabled, manifest);
+        } catch (error) {
+          throw officialFailure(`${plugin} — ${stage}`, error);
         } finally {
-          await fs.promises.rm(directory, { recursive: true, force: true });
+          if (directory) {
+            await fs.promises.rm(directory, { recursive: true, force: true }).catch(error => {
+              // Cleanup must not replace the original failure or undo a successful result.
+              log.warn(
+                `[plugins] ${plugin} — удаление временного архива: ${pluginErrorDetail(error)}`,
+              );
+            });
+          }
         }
       }),
     setEnabled: (id: string, enabled: boolean) =>

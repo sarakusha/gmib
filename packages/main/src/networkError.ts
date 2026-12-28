@@ -7,13 +7,14 @@ function read(value: object, key: string): unknown {
   }
 }
 
-function sanitize(text: string): string {
+export function sanitizeDiagnostic(text: string): string {
   // Keep only origins: paths can themselves contain access tokens.
   return text
     .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"'`]+/gi, url => {
       try {
         const parsed = new URL(url);
-        return parsed.origin === 'null' ? '[URL скрыт]' : parsed.origin;
+        if (parsed.origin === 'null') return '[URL скрыт]';
+        return parsed.origin + (url.endsWith(':') ? ':' : '');
       } catch {
         return '[URL скрыт]';
       }
@@ -55,7 +56,7 @@ export function formatNetworkError(error: unknown): string {
   }
 
   function add(raw: string): void {
-    const text = sanitize(raw).trim();
+    const text = sanitizeDiagnostic(raw).trim();
     if (!text) return;
     details.add(text);
     const diagnostic = text.toUpperCase();

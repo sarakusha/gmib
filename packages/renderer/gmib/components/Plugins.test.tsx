@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   plugins: [] as PluginStatus[],
   list: vi.fn(),
   catalog: vi.fn(),
+  installOfficial: vi.fn(),
   setEnabled: vi.fn(),
   uninstall: vi.fn(),
   openControl: vi.fn(),
@@ -86,6 +87,7 @@ beforeEach(() => {
     value: {
       list: state.list,
       catalog: state.catalog,
+      installOfficial: state.installOfficial,
       setEnabled: state.setEnabled,
       uninstall: state.uninstall,
       openControl: state.openControl,
@@ -94,6 +96,32 @@ beforeEach(() => {
 });
 
 describe('remote plugins', () => {
+  it.each([false, true])(
+    'shows the installation reason without the IPC prefix (remote=%s)',
+    async remote => {
+      state.remote = remote;
+      const reason = 'test-plugin 1.0.1 — скачивание архива: HTTP 503';
+      state.catalog.mockResolvedValue([
+        {
+          manifest: { ...state.plugins[0].manifest, version: '1.0.1' },
+          publisher: { name: 'GMIB' },
+        },
+      ]);
+      state.installOfficial.mockRejectedValueOnce(
+        new Error(`Error invoking remote method 'plugins:installOfficial': Error: ${reason}`),
+      );
+      const view = await mount();
+      await act(async () => {
+        button(view.container, 'Обновить').click();
+        await Promise.resolve();
+      });
+      expect(state.installOfficial).toHaveBeenCalledWith('test-plugin');
+      expect(state.enqueueSnackbar).toHaveBeenCalledWith(reason, { variant: 'error' });
+      expect(button(view.container, 'Обновить').disabled).toBe(false);
+      view.unmount();
+    },
+  );
+
   it('does not request plugins from an unsupported remote host', async () => {
     state.version = '5.7.0';
     const view = await mount();

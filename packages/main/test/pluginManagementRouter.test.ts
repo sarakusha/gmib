@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 
+import log from 'electron-log';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => tmpdir()) } }));
+vi.mock('electron-log', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
 vi.mock('../src/localConfig', () => ({
   default: { get: vi.fn(() => mocks.identifier) },
 }));
@@ -25,21 +27,20 @@ vi.mock('../src/secret', () => ({
   })),
 }));
 vi.mock('../src/licenseState', () => ({ requireLicenseCapability: vi.fn() }));
-vi.mock('../src/pluginLifecycle', () => ({
-  PluginLifecycleError: class PluginLifecycleError extends Error {
-    constructor(
-      readonly code: string,
-      message: string,
-      readonly status = 400,
-    ) {
-      super(message);
-    }
-  },
-  pluginLifecycle: {},
+vi.mock('../src/pluginHost', () => ({
+  listPlugins: vi.fn(async () => []),
+  inspectPluginArchive: vi.fn(),
+  installPluginFromArchive: vi.fn(),
+  isPluginRunning: vi.fn(),
+  setPluginEnabled: vi.fn(),
+  uninstallPlugin: vi.fn(),
 }));
+vi.mock('../src/externalRequest', () => ({ externalRequest: vi.fn() }));
 
 import auth from '../src/auth';
 import { mountApiAuth } from '../src/apiAuth';
+import { externalRequest } from '../src/externalRequest';
+import { pluginLifecycle } from '../src/pluginLifecycle';
 import { createPluginManagementRouter } from '../src/pluginManagementRouter';
 
 const listen = async (app: express.Express) => {
@@ -74,7 +75,7 @@ const service = () => ({
 });
 
 const createApp = (
-  lifecycle: ReturnType<typeof service>,
+  lifecycle: typeof pluginLifecycle,
   requireCapability: () => void,
   restart?: () => void,
 ) => {
@@ -88,7 +89,7 @@ const createApp = (
   api.use(
     '/manage/v1/plugins',
     auth,
-    createPluginManagementRouter(lifecycle as never, {
+    createPluginManagementRouter(lifecycle, {
       requireCapability,
       restart,
     }),
@@ -111,6 +112,48 @@ afterEach(async () => {
 });
 
 describe('plugin management routes', () => {
+  it('passes the catalog download failure to the remote operator and the host log', async () => {
+    const sha256 = 'a'.repeat(64);
+    const repository = 'https://github.com/sarakusha/gmib-plugins';
+    const entry = {
+      manifest: { id: 'sample', name: 'Sample', version: '1.0.0', gmibApi: '^1.0.0' },
+      publisher: { id: 'gmib', name: 'GMIB', verified: true },
+      repository,
+      release: {
+        sha256,
+        size: 12,
+        url: repository + '/releases/download/sample-v1.0.0/sample.gmib-plugin',
+      },
+    };
+    vi.mocked(externalRequest)
+      .mockResolvedValueOnce([entry])
+      .mockRejectedValueOnce(new Error('net::ERR_CONNECTION_RESET'));
+    const server = await listen(createApp(pluginLifecycle, () => undefined));
+    servers.push(server.close);
+    const response = await fetch(
+      server.baseUrl + '/api/manage/v1/plugins/official/sample/install',
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${mocks.localSecret.toString('base64')}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          version: '1.0.0',
+          sha256,
+          permissions: [],
+          trustedBackend: false,
+          enabled: true,
+        }),
+      },
+    );
+    expect(response.status).toBe(500);
+    const { error } = await response.json();
+    expect(error.code).toBe('plugin_lifecycle_failed');
+    expect(error.message).toMatch(/sample.*1\.0\.0.*github\.com.*ERR_CONNECTION_RESET/);
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining(error.message));
+  });
+
   it('requires auth before capability even under unsafe mode and leaves runtime routes intact', async () => {
     let capabilityAllowed = false;
     const requireCapability = vi.fn(() => {
