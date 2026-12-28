@@ -2257,13 +2257,30 @@ git push
 GitHub prerelease и проверьте поведение на Windows. Если нужны дополнительные исправления, повторите
 цикл `commit` -> `push` -> `Windows Prerelease`; каждый запуск получит отдельный prerelease-тег.
 
-Когда проверочная ветка готова к выпуску, перенесите ее в `main`, подготовьте релизную версию и
-запушьте `main`:
+## Проверки перед выпуском
+
+GitHub Actions запускает модульные и сквозные тесты на Windows и Linux. Сборка и проверка
+подписи для Apple Silicon по-прежнему выполняются на macOS в GitHub Actions.
+
+Если вы выпускаете изменения из проверочной ветки, сначала перенесите их в `main`:
 
 ```bash
 git switch main
 git pull --ff-only origin main
 git merge --ff-only prerelease
+```
+
+Перед повышением версии в `main` запустите обе проверки локально на Mac с чипом Apple.
+Для сквозных тестов нужен графический сеанс. Они собирают GMIB и открывают Electron
+с временным профилем. Если код приложения изменился, повторите проверки.
+
+```bash
+pnpm run test:main && env -u ELECTRON_RUN_AS_NODE pnpm run test:e2e
+```
+
+После успешных проверок подготовьте релизную версию и отправьте `main` и тег:
+
+```bash
 for tag in $(git tag -l 'v*-alpha*'); do git tag -d "$tag"; done
 pnpm run version:patch
 git push --follow-tags origin main
