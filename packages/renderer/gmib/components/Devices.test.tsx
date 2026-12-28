@@ -128,7 +128,12 @@ describe('Devices refresh', () => {
     state.remote = remote;
     state.masterAddress.mockReturnValue('local');
     act(() => root.render(<TestDevices />));
-    expect(container.querySelector('#novastar-master')?.textContent).toBe(`Мастер GMIB ${label}`);
+    const heading = container.querySelector('#novastar-master')!;
+    expect(heading.textContent).toBe(`Управление через ${label}`);
+    const hostLine = heading.querySelector('span')!;
+    expect(hostLine.textContent).toBe(label);
+    expect(getComputedStyle(hostLine).display).toBe('block');
+    expect(getComputedStyle(heading.closest('li')!).borderTopWidth).toBe('0px');
     expect(
       container.querySelector('[aria-controls="devices"]')?.getAttribute('aria-expanded'),
     ).toBe('true');
@@ -153,18 +158,19 @@ describe('Devices refresh', () => {
       'relay',
       '192.168.0.12/COM3',
       '/dev/tty.usbserial-0001',
-      'Через GMIB 192.168.23.24',
+      'Управление через 192.168.23.24',
       'taurus:123',
       '192.168.0.11:5200',
     ]);
     expect(login()).toBeUndefined();
+    expect(getComputedStyle(rows[3].closest('li')!).borderTopWidth).toBe('1px');
     const tooltip = (row: HTMLElement) =>
       row.querySelector('svg:last-child')?.getAttribute('aria-label');
     for (const row of rows.slice(0, 3)) {
-      expect(tooltip(row)).not.toContain('Через GMIB');
+      expect(tooltip(row)).not.toContain('Управление через');
     }
     for (const row of rows.slice(4)) {
-      expect(tooltip(row)).toContain('Через GMIB 192.168.23.24');
+      expect(tooltip(row)).toContain('Управление через 192.168.23.24');
       expect(row.closest('[role="group"]')?.getAttribute('aria-labelledby')).toBe(rows[3].id);
     }
     state.masterAddress.mockReturnValue(undefined);
@@ -181,7 +187,7 @@ describe('Devices refresh', () => {
     expect(
       container.querySelector('[aria-controls="devices"]')?.getAttribute('aria-expanded'),
     ).toBe('true');
-    expect(container.textContent).toContain('Через GMIB 192.168.23.24');
+    expect(container.textContent).toContain('Управление через 192.168.23.24');
     expect(container.textContent).not.toContain(':9002');
     expect(state.openMaster).not.toHaveBeenCalled();
     await signIn();
@@ -192,7 +198,7 @@ describe('Devices refresh', () => {
     state.masterIssue.mockReturnValue(undefined);
     act(() => root.render(<TestDevices />));
     expect(login()).toBeUndefined();
-    expect(container.textContent).toContain('Через GMIB 192.168.23.24');
+    expect(container.textContent).toContain('Управление через 192.168.23.24');
   });
 
   it('keeps a custom port visible and handles a change of master before sign-in', async () => {
@@ -263,7 +269,9 @@ describe('Devices refresh', () => {
     };
     const usb = icon();
     expect(usb?.getAttribute('data-testid')).toBe('UsbIcon');
-    expect(usb?.getAttribute('aria-label')).toContain('USB · 192.0.2.1:16606');
+    expect(usb?.getAttribute('aria-label')).toBe(
+      'USB · 192.0.2.1:16606 · Управление через этот компьютер',
+    );
     expect(usb?.closest('[aria-labelledby="novastar-master"]')).toBeTruthy();
     state.usbConnections.mockReturnValue([{ ...player, address: '192.0.2.2' }]);
     expect(icon()?.getAttribute('data-testid')).toBe('LanOutlinedIcon');
@@ -317,7 +325,7 @@ describe('Devices refresh', () => {
     state.remote = false;
     state.masterIssue.mockReturnValue(masterIssue);
     act(() => root.render(<TestDevices />));
-    expect(container.textContent).toContain('Через GMIB 192.168.23.24');
+    expect(container.textContent).toContain('Управление через 192.168.23.24');
     expect(container.textContent).not.toMatch(/недоступен/i);
     expect(retry()?.closest('[title]')?.getAttribute('title')).toBe('Повторить запрос к GMIB');
     expect(
@@ -528,7 +536,7 @@ describe('Devices manual Charon list', () => {
     expect(rows()).toEqual([
       'direct',
       'COM4',
-      'Через GMIB 192.168.23.11',
+      'Управление через 192.168.23.11',
       'relay',
       'child',
       taurus.path,
@@ -540,7 +548,7 @@ describe('Devices manual Charon list', () => {
     expect(groupOf('COM4')).toBeNull();
     expect(
       container.querySelector('[data-id="relay"] svg:last-child')?.getAttribute('aria-label'),
-    ).toContain('Через GMIB ' + found.owner);
+    ).toContain('Управление через ' + found.owner);
     expect(state.query).toHaveBeenCalledOnce();
   });
 
@@ -556,11 +564,16 @@ describe('Devices manual Charon list', () => {
     render();
     await settle();
     expect(rows()).toEqual([
-      'Через GMIB 192.168.23.24',
+      'Управление через 192.168.23.24',
       'second',
       taurus.path,
-      'Через GMIB 192.168.23.11',
+      'Управление через 192.168.23.11',
       'relay',
+    ]);
+    const headings = [...container.querySelectorAll('h4')];
+    expect(headings.map(h => getComputedStyle(h.closest('li')!).borderTopWidth)).toEqual([
+      '0px',
+      '1px',
     ]);
     expect(groupOf('relay')?.getAttribute('aria-labelledby')).not.toBe(
       groupOf('second')?.getAttribute('aria-labelledby'),
@@ -569,7 +582,7 @@ describe('Devices manual Charon list', () => {
       data: { manual: [{ ...found, owner: second.owner }], discovered: [second] },
     });
     await act(() => vi.advanceTimersByTimeAsync(3100));
-    expect(rows()).toEqual(['Через GMIB 192.168.23.24', 'relay', 'second', taurus.path]);
+    expect(rows()).toEqual(['Управление через 192.168.23.24', 'relay', 'second', taurus.path]);
     state.query.mockResolvedValue({
       data: { manual: [{ ...found, status: 'busy' }], discovered: [second] },
     });
@@ -583,13 +596,13 @@ describe('Devices manual Charon list', () => {
     state.devices.mockReturnValue([gateway]);
     render();
     await settle();
-    expect(rows()).toEqual(['Через GMIB 192.168.23.11', 'relay']);
+    expect(rows()).toEqual(['Управление через 192.168.23.11', 'relay']);
     expect(button('Войти')).toBeUndefined();
     const address = found.owner + ':9102';
     state.masterIssue.mockReturnValue({ kind: 'auth', address });
     render();
     await settle();
-    expect(rows()).toEqual(['Через GMIB ' + address, 'relay']);
+    expect(rows()).toEqual(['Управление через ' + address, 'relay']);
     expect(container.textContent).not.toContain('NovaStar');
     expect(container.querySelector('[data-id="relay"]')?.getAttribute('aria-disabled')).not.toBe(
       'true',
@@ -607,7 +620,7 @@ describe('Devices manual Charon list', () => {
     state.tab = 'devices';
     render();
     await settle();
-    expect(rows()).toEqual(['Через GMIB 192.168.23.11', 'relay']);
+    expect(rows()).toEqual(['Управление через 192.168.23.11', 'relay']);
     state.devices.mockReturnValue([{ ...gateway, path: `Charon ${ip}:9761` }]);
     render();
     await act(() => vi.advanceTimersByTimeAsync(9000));

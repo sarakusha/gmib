@@ -55,6 +55,7 @@ import type { Novastar } from '/@common/novastar';
 import { host, isRemoteSession } from '/@common/remote';
 
 const tabName = 'devices';
+const groupLabel = 'Управление через';
 const masterListError = 'Не удалось обновить список устройств через GMIB';
 const retryLabel = 'Повторить запрос к GMIB';
 type ReloadScope = 'all' | 'master';
@@ -153,7 +154,7 @@ function ConnectionIcon({
   master?: string;
 }) {
   const Icon = network ? StyledLanIcon : StyledUsbIcon;
-  const source = master ? ` · ${groupLabel(master)} ${displayMasterAddress(master)}` : '';
+  const source = master ? ` · ${groupLabel} ${displayMasterAddress(master, 'этот компьютер')}` : '';
   return (
     <Tooltip title={`${network ? 'Сеть' : 'USB'} · ${path}${source}`}>
       <Icon />
@@ -166,13 +167,9 @@ function isNetworkController({ taurus, isSerial, path }: Novastar): boolean {
   return Boolean(taurus) || (isSerial === undefined ? /^\d/.test(path) : !isSerial);
 }
 
-function displayMasterAddress(address: string) {
-  if (address === 'local') return isRemoteSession ? host : 'Этот компьютер';
+function displayMasterAddress(address: string, localLabel = 'Этот компьютер') {
+  if (address === 'local') return isRemoteSession ? host : localLabel;
   return address.replace(/:9002$/, '');
-}
-
-function groupLabel(address: string) {
-  return address === 'local' ? 'Мастер GMIB' : 'Через GMIB';
 }
 
 function refreshError(error: unknown, fallback: string): string {
@@ -188,12 +185,14 @@ function refreshError(error: unknown, fallback: string): string {
 function MasterHeader({
   id,
   address,
+  divider,
   issue,
   reloading,
   onRetry,
 }: {
   id: string;
   address: string;
+  divider: boolean;
   issue?: 'auth' | 'unavailable';
   reloading?: ReloadScope;
   onRetry: () => void;
@@ -202,7 +201,7 @@ function MasterHeader({
   const openMaster = async () => {
     try {
       if (!(await window.openNovastarMaster(address))) {
-        enqueueSnackbar('Мастер сменился. Повторите поиск', { variant: 'info' });
+        enqueueSnackbar('Компьютер управления сменился. Повторите поиск', { variant: 'info' });
       }
     } catch {
       enqueueSnackbar('Не удалось открыть окно входа в GMIB', { variant: 'error' });
@@ -218,13 +217,13 @@ function MasterHeader({
         py: 0.5,
         gap: 1,
         whiteSpace: 'normal',
-        borderTop: 1,
+        borderTop: divider ? 1 : 0,
         borderColor: 'divider',
       }}
     >
       <Box sx={{ flex: 1, overflowWrap: 'anywhere' }}>
         <Typography component="h4" variant="body2" id={id}>
-          {groupLabel(address)}{' '}
+          {groupLabel}{' '}
           <Typography
             component="span"
             sx={{ display: 'block' }}
@@ -540,13 +539,14 @@ const Devices: React.FC = () => {
       onChange={currentTab => dispatch(setCurrentTab(currentTab as TabValues))}
     >
       <TransitionGroup>{localRows}</TransitionGroup>
-      {[...groups.values()].map(({ address, rows }) => {
+      {[...groups.values()].map(({ address, rows }, index) => {
         const id = address === master ? 'novastar-master' : `charon-owner-${address}`;
         return (
           <React.Fragment key={address}>
             <MasterHeader
               id={id}
               address={address}
+              divider={index > 0 || localRows.length > 0}
               issue={masterIssue?.address === address ? masterIssue.kind : undefined}
               reloading={reloading}
               onRetry={() => void reload('master')}
