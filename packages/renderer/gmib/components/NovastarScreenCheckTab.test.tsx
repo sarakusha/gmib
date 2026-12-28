@@ -3,17 +3,25 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { Novastar } from '/@common/novastar';
-import { NovastarSelector } from '/@common/helpers';
-import type { CabinetTestRequest, ScreenScanRequest } from '/@common/novastarScreenCheck';
+import { type CabinetInfo, NovastarSelector } from '/@common/helpers';
+import type {
+  CabinetTestRequest,
+  ScanUpdate,
+  ScreenScanRequest,
+} from '/@common/novastarScreenCheck';
 import ToolbarProvider, { useToolbar } from '../providers/ToolbarProvider';
 import NovastarTabs from './NovastarTabs';
 
 const mock = vi.hoisted(() => ({
   remote: false,
   tab: 'devices',
-  scan: vi.fn<(request: ScreenScanRequest) => unknown>(),
+  scan: vi.fn<
+    (request: ScreenScanRequest & { onProgress?: (update: ScanUpdate) => void }) => unknown
+  >(),
+  scanning: false,
   version: '5.8.5',
   telemetry: vi.fn(),
+  snapshot: vi.fn<() => unknown>(),
   cancelTelemetry: vi.fn(),
   reset: vi.fn(),
   test: vi.fn<(request: CabinetTestRequest) => unknown>(),
@@ -23,7 +31,7 @@ vi.mock('../api/classicConfiguration', () => ({
   useStartClassicEthernetMutation: () => [mock.reset, { isLoading: false }],
 }));
 vi.mock('../api/novastarScreenCheck', () => ({
-  useScanScreenMutation: () => [mock.scan, { isLoading: false }],
+  useScanScreenMutation: () => [mock.scan, { isLoading: mock.scanning }],
   useTestCabinetMutation: () => [mock.test],
   useStopCabinetTestMutation: () => [mock.stop],
 }));
@@ -31,7 +39,7 @@ vi.mock('../store', () => ({ useSelector: (selector: () => unknown) => selector(
 vi.mock('../store/selectors', () => ({
   selectCurrentTab: () => mock.tab,
   selectSessionVersion: () => mock.version,
-  selectNovastarTelemetry: () => undefined,
+  selectNovastarTelemetry: () => mock.snapshot(),
 }));
 vi.mock('/@common/remote', () => ({
   get isRemoteSession() {
@@ -129,6 +137,7 @@ const click = async (label: string) =>
   });
 beforeEach(() => {
   vi.resetAllMocks();
+  mock.scanning = false;
   mock.remote = false;
   mock.version = '5.8.5';
   mock.tab = 'devices';
@@ -628,4 +637,98 @@ it('confirms a new Ethernet measurement for the selected address before refreshi
     expect.objectContaining({ targets: [target], expectedRevision: 'layout', confirmReset: true }),
   );
   expect(mock.scan).toHaveBeenCalledTimes(2);
+});
+
+it('keeps waiting, active and completed cells in position and ignores late replies after stop', async () => {
+  const gate = Promise.withResolvers<typeof report>();
+  const abort = vi.fn();
+  mock.scan.mockReturnValue({ unwrap: () => gate.promise, abort });
+  render();
+  await click('Диагностика');
+  await click('Запустить опрос модулей');
+  mock.scanning = true;
+  const progress = mock.scan.mock.calls[0][0].onProgress!;
+  const layout = report.screens[0].map(({ status, modelId, ...position }) => position);
+  act(() => {
+    progress({ layout });
+    progress({ current: '0/0/0' });
+  });
+  const first = button('Порт 1 · Карта 1')!;
+  expect(first.disabled).toBe(true);
+  expect(first.getAttribute('aria-busy')).toBe('true');
+  expect(first.textContent).toContain('Опрос…');
+  expect(container.textContent).toContain('Ожидание');
+  expect(container.textContent).not.toContain('Нет ответа');
+  expect(container.textContent).toContain('0 из 2');
+  act(() => {
+    progress({
+      key: '0/0/0',
+      fields: { modelId: 0x4508, status: report.screens[0][0].status } as Partial<CabinetInfo>,
+      ethernet: { target, status: 'ok' },
+    });
+    progress({ current: '0/0/1' });
+  });
+  expect(button('Порт 1 · Карта 1')).toBe(first);
+  expect(first.textContent).toContain('27 °C');
+  expect(first.textContent).toContain('A5S');
+  expect(container.textContent).toContain('1 из 2');
+  expect(button('Тест RGB')?.disabled).toBe(true);
+  mock.scanning = false;
+  await click('Отменить опрос');
+  expect(abort).toHaveBeenCalledOnce();
+  await act(async () => {
+    progress({
+      key: '0/0/1',
+      fields: { modelId: 0x4106 },
+      ethernet: { target: absent, status: 'ok' },
+    });
+    gate.resolve(report);
+    await gate.promise;
+  });
+  expect(container.textContent).toContain('Опрос прерван');
+  expect(container.textContent).toContain('Не опрошена');
+  expect(container.textContent).not.toContain('2 из 2');
+  expect(first.disabled).toBe(true);
+});
+
+it('fills remote cabinets by physical address and ignores layouts from old hosts', async () => {
+  mock.remote = true;
+  mock.version = '5.9.0';
+  const layout = report.screens[0].map(({ status, modelId, ...position }) => position);
+  mock.snapshot.mockReturnValue({
+    isLoading: true,
+    preview: { layout, current: '0/0/0' },
+    telemetry: [{ ...report.screens[0][0], card: 1 }],
+  });
+  render({ screenCheckAvailable: false });
+  await click('Диагностика');
+  const cell = (card: number) => container.querySelector(`[aria-label="Порт 1 · Карта ${card}"]`);
+  expect(cell(1)?.textContent).toContain('Опрос…');
+  expect(cell(2)?.textContent).toContain('27 °C');
+  expect(container.textContent).toContain('1 из 2');
+  mock.version = '5.8.5';
+  render({ screenCheckAvailable: false });
+  expect(cell(1)).toBeNull();
+  expect(cell(2)?.textContent).toContain('27 °C');
+});
+
+it('shows Taurus monitor readings while its first model is still pending', async () => {
+  const layout = report.screens[0].map((c, i) => ({
+    ...c,
+    modelId: undefined,
+    working: !i,
+    temperature: i ? null : 31,
+  }));
+  mock.snapshot.mockReturnValue({
+    isLoading: true,
+    preview: { layout, current: '0/0/0' },
+    telemetry: [],
+  });
+  render({ taurus: { authenticated: true } as Novastar['taurus'] });
+  await click('Диагностика');
+  expect(container.textContent).toContain('31 °C');
+  expect(container.textContent).toContain('Нет ответа');
+  expect(
+    container.querySelector('[aria-label="Порт 1 · Карта 1"]')?.getAttribute('aria-busy'),
+  ).toBe('true');
 });

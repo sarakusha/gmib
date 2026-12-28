@@ -3,10 +3,13 @@ import { createEntityAdapter, createSlice } from '@reduxjs/toolkit';
 
 import type { CabinetInfo } from '/@common/helpers';
 
+import type { CabinetPreview, CabinetProgress } from '/@common/novastarPoll';
+
 type NovastarTelemetryResult = {
   path: string;
   telemetry: CabinetInfo[];
   isLoading: boolean;
+  preview?: CabinetPreview;
 };
 
 const novastarTelemetryAdapter = createEntityAdapter<NovastarTelemetryResult, string>({
@@ -30,21 +33,36 @@ const telemetrySlice = createSlice({
     startNovastarTelemetry(state, { payload: path }: PayloadAction<string>) {
       novastarTelemetryAdapter.setOne(state.novastar, { path, telemetry: [], isLoading: true });
     },
+    previewNovastarTelemetry(
+      state,
+      { payload: [path, update] }: PayloadAction<[string, CabinetProgress]>,
+    ) {
+      const entity = state.novastar.entities[path];
+      if (!entity?.isLoading) return;
+      if ('layout' in update) entity.preview = update;
+      else if (entity.preview) entity.preview.current = update.current;
+    },
     addCabinetInfo(state, { payload: [path, info] }: PayloadAction<[string, CabinetInfo]>) {
-      const entity = selectNovastarTelemetryById(state.novastar, path);
-      novastarTelemetryAdapter.setOne(state.novastar, {
-        path,
-        telemetry: entity ? [...entity.telemetry, info] : [info],
-        isLoading: true,
-      });
+      const entity = state.novastar.entities[path];
+      if (entity) {
+        if (!entity.isLoading) return;
+        entity.telemetry.push(info);
+        if (entity.preview) delete entity.preview.current;
+      } else
+        novastarTelemetryAdapter.setOne(state.novastar, {
+          path,
+          telemetry: [info],
+          isLoading: true,
+        });
     },
     finishNovastarTelemetry(state, { payload: path }: PayloadAction<string>) {
-      const entity = selectNovastarTelemetryById(state.novastar, path);
-      novastarTelemetryAdapter.setOne(state.novastar, {
-        path,
-        telemetry: entity?.telemetry ?? [],
-        isLoading: false,
-      });
+      const entity = state.novastar.entities[path];
+      if (!entity) return;
+      entity.isLoading = false;
+      if (entity.preview) {
+        delete entity.preview.current;
+        if (entity.telemetry.length === entity.preview.layout.length) delete entity.preview;
+      }
     },
   },
 });
@@ -52,6 +70,7 @@ const telemetrySlice = createSlice({
 export const {
   clearNetworkTelemetry,
   startNovastarTelemetry,
+  previewNovastarTelemetry,
   addCabinetInfo,
   finishNovastarTelemetry,
 } = telemetrySlice.actions;

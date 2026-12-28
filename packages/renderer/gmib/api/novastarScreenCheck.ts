@@ -3,6 +3,7 @@ import type { ClassicConfigurationDevice } from '/@common/classicConfiguration';
 import type {
   CabinetTestRequest,
   CabinetTestResult,
+  ScanUpdate,
   ScreenCheckOperation,
   ScreenCheckReport,
   ScreenScanRequest,
@@ -12,10 +13,13 @@ import { isRemoteSession, version as remoteVersion } from '/@common/remote';
 import baseQuery from '../../common/authBaseQuery';
 import type { RootState } from '../store';
 import novastarApi from './novastar';
+import { readScanResponse } from './readScanResponse';
+
+type Progress = { onProgress?: (update: ScanUpdate) => void };
 
 function checkRequest<Result>(action: 'scan' | 'test' | 'stop') {
   return async (
-    body: ClassicConfigurationDevice,
+    { onProgress, ...body }: ClassicConfigurationDevice & Progress,
     api: Parameters<typeof baseQuery>[1],
     extra: Parameters<typeof baseQuery>[2],
   ) => {
@@ -27,11 +31,22 @@ function checkRequest<Result>(action: 'scan' | 'test' | 'stop') {
         url: 'novastar/screen-check/' + action,
         method: 'POST',
         body,
-        responseHandler: 'content-type',
+        ...(onProgress && { headers: { accept: 'application/x-ndjson' } }),
+        responseHandler: onProgress
+          ? response => readScanResponse(response, onProgress)
+          : 'content-type',
       },
       api,
       extra,
     );
+    if (
+      onProgress &&
+      !result.error &&
+      result.data &&
+      typeof result.data === 'object' &&
+      'message' in result.data
+    )
+      return { error: { status: 502, data: result.data } };
     return result.error ? { error: result.error } : { data: result.data as Result };
   };
 }
@@ -39,7 +54,7 @@ function checkRequest<Result>(action: 'scan' | 'test' | 'stop') {
 export const { useScanScreenMutation, useTestCabinetMutation, useStopCabinetTestMutation } =
   novastarApi.injectEndpoints({
     endpoints: build => ({
-      scanScreen: build.mutation<ScreenCheckReport, ScreenScanRequest>({
+      scanScreen: build.mutation<ScreenCheckReport, ScreenScanRequest & Progress>({
         queryFn: checkRequest<ScreenCheckReport>('scan'),
       }),
       testCabinet: build.mutation<CabinetTestResult, CabinetTestRequest>({

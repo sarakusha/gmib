@@ -21,14 +21,20 @@ export default class NovastarLoader extends Runnable<
     super();
   }
 
-  protected async runImpl({ selectors }: NovastarOptions): Promise<CabinetInfo[]> {
+  protected async runImpl({ selectors, onProgress }: NovastarOptions): Promise<CabinetInfo[]> {
     const result: CabinetInfo[] = [];
     const showModels = selectors.has(NovastarSelector.Model);
+    const screens = this.controller.screens.map((_, index) =>
+      this.controller.getScreenCabinets(index),
+    );
+    onProgress?.({
+      layout: screens.flatMap((items, screen) =>
+        items.map(item => ({ ...item, screen, card: item.receivingCard })),
+      ),
+    });
     const models = diagnosticCardModels(
       this.controller,
-      JSON.stringify(
-        this.controller.screens.map((_, index) => this.controller.getScreenCabinets(index)),
-      ),
+      JSON.stringify(screens),
       this.controller.configurationId,
     );
     const needStatus =
@@ -51,10 +57,11 @@ export default class NovastarLoader extends Runnable<
         const position = getCabinetPosition(screen, SenderIndex, PortIndex, ScanIndex);
         if (!position) throw new Error('Unknown position');
         const info: CabinetInfo = { ...position, screen: screenIndex };
+        const target = { sender: SenderIndex, port: PortIndex, receivingCard: ScanIndex };
+        const key = classicCardKey(target);
+        onProgress?.({ current: key });
         // A request already on the wire can finish after the operator stops the poll.
         if (showModels) {
-          const target = { sender: SenderIndex, port: PortIndex, receivingCard: ScanIndex };
-          const key = classicCardKey(target);
           const cached = models.get(key);
           const reading = await this.controller.diagnoseReceivingCard(target, { model: !cached });
           if (this.isCanceled) return result;

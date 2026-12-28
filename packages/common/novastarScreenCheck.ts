@@ -1,5 +1,6 @@
 import type { ClassicConfigurationDevice } from './classicConfiguration';
 import type { ClassicEthernetCard } from './classicEthernet';
+import type { CabinetProgress } from './novastarPoll';
 import type { CabinetInfo } from './helpers';
 import type { ClassicCardTarget } from './classicReceivingCard';
 
@@ -29,6 +30,16 @@ export type ScreenCheckCabinet = ClassicCardTarget & {
   width: number;
   height: number;
 };
+
+export type ScanUpdate =
+  | CabinetProgress
+  | {
+      key: string;
+      fields: Partial<CabinetInfo>;
+      ethernet?: ClassicEthernetCard;
+    };
+
+export type ScanFrame = ScanUpdate | { report: ScreenCheckReport } | { message: string };
 
 export type ScreenScanRequest = ClassicConfigurationDevice & { selectors: number[] };
 export type ScreenCheckReport = {

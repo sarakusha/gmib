@@ -3,6 +3,7 @@ import { alpha } from '@mui/material/styles';
 import React from 'react';
 import type { CabinetInfo } from '/@common/helpers';
 
+import { cabinetAddress } from '/@common/novastarPoll';
 import { portStripe } from './novastarPort';
 
 type GridCard = Pick<
@@ -19,6 +20,8 @@ export function hasGridPositions(cards: Pick<GridCard, 'column' | 'row'>[]) {
 
 export default function NovastarCardGrid<T extends GridCard>({
   cards,
+  current,
+  pending,
   children,
   model,
   onSelect,
@@ -27,6 +30,8 @@ export default function NovastarCardGrid<T extends GridCard>({
   disabled,
 }: {
   cards: T[];
+  current?: string;
+  pending?: (card: T) => boolean;
   children: (card: T) => React.ReactNode;
   model?: (card: T) => { label: string; title: string } | undefined;
   onSelect?: (card: T) => void;
@@ -51,6 +56,8 @@ export default function NovastarCardGrid<T extends GridCard>({
       >
         {cards.map(c => {
           const selected = isSelected?.(c);
+          const waiting = pending?.(c);
+          const active = current != null && current === cabinetAddress(c);
           const identity = model?.(c);
           const action = actionLabel?.(c);
           const offline = c.working === false;
@@ -65,6 +72,7 @@ export default function NovastarCardGrid<T extends GridCard>({
               type={onSelect ? 'button' : undefined}
               disabled={onSelect && disabled}
               aria-pressed={selected}
+              aria-busy={active || undefined}
               onClick={onSelect && (() => onSelect(c))}
               aria-label={address}
               aria-description={action ?? identity?.title}
@@ -99,10 +107,20 @@ export default function NovastarCardGrid<T extends GridCard>({
                 }),
                 ...stripe,
                 borderColor: alpha(stripe.borderColor, intensity),
+                minHeight: 65,
+                ...(waiting && {
+                  bgcolor: 'action.hover',
+                  borderColor: 'divider',
+                }),
+                ...(active && {
+                  bgcolor: 'action.selected',
+                  borderColor: 'primary.main',
+                  boxShadow: theme => 'inset 0 0 0 2px ' + theme.palette.primary.main,
+                }),
                 px: 1.5,
                 py: 1,
                 color: theme =>
-                  offline
+                  offline || (waiting && !active)
                     ? alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.62 : 0.56)
                     : theme.palette.text.primary,
                 fontVariantNumeric: 'tabular-nums',

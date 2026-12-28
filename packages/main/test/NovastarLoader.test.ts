@@ -136,3 +136,21 @@ it('keeps the catalog candidates when hardware ID times out and retries just tha
     false,
   ]);
 });
+
+it('announces all screens before reading the first physical address', async () => {
+  const { loader, controller, cabinet } = setup();
+  controller.getScreenCabinets.mockImplementation(index => [
+    { index, sender: 0, port: 0, receivingCard: 0 },
+  ]);
+  const onProgress = vi.fn();
+  await loader.run({ ...options, onProgress });
+  expect(onProgress.mock.calls[0][0]).toMatchObject({
+    layout: [
+      { screen: 0, card: 0 },
+      { screen: 1, card: 0 },
+    ],
+  });
+  expect(onProgress.mock.calls[1][0]).toEqual({ current: '0/0/0' });
+  expect(onProgress.mock.invocationCallOrder[1]).toBeLessThan(cabinet.mock.invocationCallOrder[0]);
+  expect(cabinet.mock.invocationCallOrder[0]).toBeLessThan(onProgress.mock.invocationCallOrder[2]);
+});

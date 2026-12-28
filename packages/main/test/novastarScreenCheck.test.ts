@@ -22,18 +22,14 @@ const device = { path: '/USB@0-1.2', connectionId: 'local' };
 const target = { sender: 0, port: 0, receivingCard: 0 };
 const absent = { ...target, receivingCard: 1 };
 const position = { ...target, row: 1, column: 0, top: 192, left: 0, width: 768, height: 192 };
-const report = {
-  senders: [
-    {
-      sender: 0,
-      receivingCards: [
-        { target, status: { outcome: 'ok' }, bitErrors: { outcome: 'ok', value: 4 } },
-        { target: absent, status: { outcome: 'timeout' } },
-      ],
-    },
-  ],
-  summary: { expectedCards: 2, respondingCards: 1, ports: [] },
-};
+const response = (address: typeof target) =>
+  address.receivingCard === 1
+    ? { target: address, status: { outcome: 'timeout' } }
+    : {
+        target: address,
+        status: { outcome: 'ok', value: { temperature: 30 } },
+        bitErrors: { outcome: 'ok', value: 4 },
+      };
 const makeController = () => ({
   isSerial: true,
   configurationId: device.connectionId,
@@ -45,8 +41,15 @@ const makeController = () => ({
   screens: [{}],
   readStoredTopology: vi.fn(async () => {}),
   getScreenCabinets: vi.fn(() => [position, { ...position, ...absent, top: 0, row: 0 }]),
-  diagnoseScreen: vi.fn(async (_options: { model?: boolean }) => report),
-  diagnoseReceivingCard: vi.fn(),
+  diagnoseScreen: vi.fn(async () => ({
+    senders: [
+      { sender: 0, controller: { outcome: 'ok', value: { modelId: 4359 } }, receivingCards: [] },
+    ],
+  })),
+  diagnoseReceivingCard: vi.fn(
+    async (address: typeof target, _options: { model: boolean; bitErrors: boolean }) =>
+      response(address),
+  ),
   GetScreenAllPort: vi.fn(() => [
     { SenderIndex: 0, PortIndex: 0, ScanIndex: 1 },
     { SenderIndex: 0, PortIndex: 0, ScanIndex: 0 },
@@ -72,12 +75,32 @@ beforeEach(() => {
 afterAll(() => devices.delete(device.path));
 
 // Drive the real router and controller lock in-process, without opening a listening socket.
-function post(action: string, body: object = {}, auth = 'local', signal?: AbortSignal) {
+function post(
+  action: string,
+  body: object = {},
+  auth = 'local',
+  signal?: AbortSignal,
+  frames?: unknown[],
+) {
   return new Promise<Response>((resolve, reject) => {
-    const req = { method: 'POST', url: '/' + action, body: { ...device, ...body } };
+    const req = {
+      headers: frames ? { accept: 'application/x-ndjson' } : {},
+      method: 'POST',
+      url: '/' + action,
+      body: { ...device, ...body },
+    };
     const res = Object.assign(new EventEmitter(), {
       locals: { authorization: { kind: auth } },
       statusCode: 200,
+      headersSent: false,
+      type: vi.fn(),
+      write(line: string) {
+        this.headersSent = true;
+        frames!.push(JSON.parse(line));
+      },
+      end() {
+        resolve(new Response());
+      },
       destroyed: false,
       status(code: number) {
         this.statusCode = code;
@@ -111,73 +134,151 @@ it('reads models on demand and keeps them through a counter reset, but not a lay
     outcome: 'ok',
     value: { modelId: 0x4106, hardwareId: { outcome: 'ok', value: 0 } },
   };
-  const sample = {
-    ...report,
-    senders: [
-      {
-        sender: 0,
-        receivingCards: [
-          { ...report.senders[0].receivingCards[0], model: probe },
-          report.senders[0].receivingCards[1],
-        ],
-      },
-    ],
-  };
-  controller.diagnoseScreen.mockImplementation(async () => sample);
+  controller.diagnoseReceivingCard.mockImplementation(async (address, { model }) => ({
+    ...response(address),
+    ...(model && { model: probe }),
+  }));
   const read = async () => {
     const result = await post('scan', { selectors, connectionId: controller.configurationId });
     expect(result.status).toBe(200);
     return (await result.json()).screens[0][0];
   };
+  const enabled = () =>
+    controller.diagnoseReceivingCard.mock.calls.filter(
+      ([address, opts]) => address.receivingCard === 0 && opts.model,
+    ).length;
   expect((await scan()).screens[0][0]).not.toHaveProperty('modelId');
-  expect(controller.diagnoseScreen.mock.lastCall?.[0]).not.toHaveProperty('model');
+  expect(enabled()).toBe(0);
   expect(await read()).toMatchObject({ modelId: 0x4106, hardwareId: 0 });
-  expect(controller.diagnoseScreen.mock.lastCall?.[0]).toHaveProperty('model', true);
-  controller.diagnoseScreen.mockResolvedValue(report);
   invalidateScreenCheck(controller);
   expect(await read()).toMatchObject({ modelId: 0x4106, hardwareId: 0 });
-  expect(controller.diagnoseScreen.mock.lastCall?.[0]).not.toHaveProperty('model');
-  expect(controller.diagnoseReceivingCard).not.toHaveBeenCalled();
+  expect(enabled()).toBe(1);
   expect((await scan()).screens[0][0]).not.toHaveProperty('modelId');
   controller.getScreenCabinets.mockReturnValue([{ ...position, left: 112 }]);
-  controller.diagnoseScreen.mockResolvedValue(sample);
   await read();
-  expect(controller.diagnoseScreen.mock.lastCall?.[0]).toHaveProperty('model', true);
+  expect(enabled()).toBe(2);
   controller.configurationId = 'new-connection';
   await read();
-  expect(controller.diagnoseScreen.mock.lastCall?.[0]).toHaveProperty('model', true);
+  expect(enabled()).toBe(3);
 });
 
-it('retries only missing models on responding cards without losing the initial readings', async () => {
-  const ok = { outcome: 'ok', value: { temperature: 30 } };
-  const sample = {
-    ...report,
-    senders: [
-      {
-        sender: 0,
-        receivingCards: [
-          { target: absent, status: ok, model: { outcome: 'timeout' } },
-          { target, status: ok, model: { outcome: 'ok', value: { modelId: 0x4508 } } },
-        ],
-      },
-    ],
-  };
-  controller.diagnoseScreen.mockImplementation(async () => sample);
-  controller.diagnoseReceivingCard.mockResolvedValueOnce({
-    model: { outcome: 'ok', value: { modelId: 0x4802 } },
-  });
+it('retries only missing models without repeating the status read', async () => {
+  let retry = false;
+  controller.diagnoseReceivingCard.mockImplementation(async (address, { model }) => ({
+    ...response(target),
+    target: address,
+    ...(model && {
+      model:
+        address.receivingCard && !retry
+          ? { outcome: 'timeout' }
+          : { outcome: 'ok', value: { modelId: address.receivingCard ? 0x4802 : 0x4508 } },
+    }),
+  }));
   const read = async () =>
     (await (await post('scan', { selectors: [NovastarSelector.Model] })).json()).screens[0];
   const first = await read();
   expect(first[0].modelId).toBe(0x4508);
   expect(first[1]).not.toHaveProperty('modelId');
-  expect(controller.diagnoseReceivingCard).not.toHaveBeenCalled();
+  retry = true;
   const second = await read();
-  expect(second[1]).toMatchObject({ modelId: 0x4802, status: ok.value });
+  expect(second[1]).toMatchObject({ modelId: 0x4802, status: { temperature: 30 } });
   expect((await read())[1].modelId).toBe(0x4802);
-  expect(controller.diagnoseReceivingCard).toHaveBeenCalledExactlyOnceWith(absent, { model: true });
-  controller.diagnoseScreen.mockResolvedValue(report);
+  expect(controller.diagnoseReceivingCard.mock.calls.map(([, opts]) => opts.model)).toEqual([
+    true,
+    true,
+    false,
+    true,
+    false,
+    false,
+  ]);
+  controller.diagnoseReceivingCard.mockImplementation(async address => response(address));
   expect((await read())[1]).not.toHaveProperty('modelId');
+});
+
+it('probes in cable order, preserving reversed grid positions and shared targets', async () => {
+  const end = { ...position, ...absent, row: 0 };
+  controller.screens = [{}, {}];
+  controller.getScreenCabinets.mockImplementation((screen?: number) =>
+    screen === 1 ? [position] : [end, position],
+  );
+  const result = await scan();
+  expect(controller.diagnoseReceivingCard.mock.calls.map(([address]) => address)).toEqual([
+    target,
+    absent,
+  ]);
+  expect(result.screens[0]).toMatchObject([
+    { card: 1, status: null },
+    { card: 0, status: { temperature: 30 } },
+  ]);
+  expect(result.screens[1][0]).toMatchObject({ card: 0, status: { temperature: 30 } });
+  expect(result.summary.expectedCards).toBe(2);
+});
+
+it('shows known positions while reloading, then replaces them before probing a changed layout', async () => {
+  const gate = Promise.withResolvers<void>();
+  controller.readStoredTopology.mockImplementationOnce(async () => {
+    await gate.promise;
+    controller.getScreenCabinets.mockReturnValue([position]);
+  });
+  const frames: unknown[] = [];
+  const request = post('scan', {}, 'local', undefined, frames);
+  await vi.waitFor(() => expect(frames).toMatchObject([{ layout: [{ card: 0 }, { card: 1 }] }]));
+  expect(controller.diagnoseReceivingCard).not.toHaveBeenCalled();
+  gate.resolve();
+  await request;
+  expect(frames.slice(1, 3)).toMatchObject([{ layout: [{ card: 0 }] }, { current: '0/0/0' }]);
+  expect(controller.diagnoseReceivingCard).toHaveBeenCalledOnce();
+});
+
+it('streams the layout, active address and first result before the next reply', async () => {
+  const gate = Promise.withResolvers<ReturnType<typeof response>>();
+  controller.diagnoseReceivingCard.mockImplementation(async address =>
+    address.receivingCard ? gate.promise : response(address),
+  );
+  const frames: unknown[] = [];
+  const request = post('scan', {}, 'local', undefined, frames);
+  await vi.waitFor(() => expect(frames).toHaveLength(4));
+  expect(frames).toMatchObject([
+    {
+      layout: [
+        { card: 0, row: 1 },
+        { card: 1, row: 0 },
+      ],
+    },
+    { current: '0/0/0' },
+    { key: '0/0/0', fields: { status: { temperature: 30 } }, ethernet: { status: 'ok' } },
+    { current: '0/0/1' },
+  ]);
+  expect(controller.isBusy).toBe(true);
+  gate.resolve(response(absent));
+  await request;
+  expect(frames.slice(4)).toMatchObject([
+    { key: '0/0/1', fields: { status: null }, ethernet: { status: 'timeout' } },
+    { report: { scanId: expect.any(String), summary: { respondingCards: 1, expectedCards: 2 } } },
+  ]);
+});
+
+it('drops an in-flight reply and stops before the next address after cancellation', async () => {
+  const gate = Promise.withResolvers<ReturnType<typeof response>>();
+  controller.diagnoseReceivingCard.mockReturnValueOnce(gate.promise);
+  const frames: unknown[] = [];
+  const cancel = new AbortController();
+  const request = post('scan', {}, 'local', cancel.signal, frames);
+  await vi.waitFor(() => expect(frames).toHaveLength(2));
+  cancel.abort();
+  await expect(request).rejects.toBe(cancel.signal.reason);
+  gate.resolve(response(target));
+  await vi.waitFor(() => expect(controller.isBusy).toBe(false));
+  expect(frames).toHaveLength(2);
+  expect(controller.diagnoseReceivingCard).toHaveBeenCalledOnce();
+});
+
+it('finishes a failed stream with an error and no usable scan', async () => {
+  controller.diagnoseReceivingCard.mockRejectedValueOnce(new Error('Связь потеряна'));
+  const frames: unknown[] = [];
+  await post('scan', {}, 'local', undefined, frames);
+  expect(frames.at(-1)).toEqual({ message: 'Связь потеряна' });
+  expect(frames.some(frame => Object.hasOwn(frame as object, 'report'))).toBe(false);
 });
 
 it('rejects remote requests, forwarded ports, stale sessions and old libraries', async () => {
@@ -199,19 +300,17 @@ it('scans exact physical addresses without a reset and only compares matching la
   expect(first.cards[1].status).toBe('timeout');
   expect(first.revision).toBe('layout');
   expect(first.screens[0][0]).toMatchObject({ left: 0, top: 192, ...target });
-  const options = { bitErrors: true, summary: true, receivingCards: [target, absent] };
-  expect(controller.diagnoseScreen).toHaveBeenLastCalledWith({ ...options, previous: undefined });
+  expect(controller.diagnoseScreen).toHaveBeenLastCalledWith({ senders: [0], receivingCards: [] });
+  expect(controller.diagnoseReceivingCard.mock.calls).toEqual(
+    [target, absent].map(address => [address, { model: false, bitErrors: true }]),
+  );
+  expect(first.summary.ports[0].bitErrors[0].change).toBe('baseline');
   const second = await scan();
-  expect(controller.diagnoseScreen).toHaveBeenLastCalledWith({ ...options, previous: report });
+  expect(second.summary.ports[0].bitErrors[0].delta).toBe(0);
   expect((await post('test', { ...test, scanId: first.scanId })).status).toBe(409);
   controller.getScreenCabinets.mockReturnValue([position]);
   expect((await post('test', { ...test, scanId: second.scanId })).status).toBe(409);
-  await scan();
-  expect(controller.diagnoseScreen).toHaveBeenLastCalledWith({
-    ...options,
-    receivingCards: [target],
-    previous: undefined,
-  });
+  expect((await scan()).summary.ports[0].bitErrors[0].change).toBe('baseline');
   expect(controller.runCabinetTest).not.toHaveBeenCalled();
 });
 
@@ -243,19 +342,6 @@ it('limits a group to responders on the verified screen, even for partial layout
       ? [{ ...position, ...other }]
       : [position, { ...position, ...absent }, { ...position, ...second }],
   );
-  controller.diagnoseScreen.mockResolvedValue({
-    ...report,
-    senders: [
-      {
-        sender: 0,
-        receivingCards: [
-          ...report.senders[0].receivingCards,
-          { target: second, status: { outcome: 'ok' } },
-          { target: other, status: { outcome: 'ok' } },
-        ],
-      },
-    ],
-  });
   const { scanId, groupTestAvailable } = await scan();
   expect(groupTestAvailable).toBe(true);
   const request = { ...test, scanId, groupScreen: 0 };
@@ -360,12 +446,11 @@ it('joins optional firmware by address and starts a fresh baseline after a count
     selectors: [NovastarSelector.FPGA_Version, NovastarSelector.MCU_Version],
   });
   expect(result.status).toBe(200);
-  expect((await result.json()).screens[0][0]).toMatchObject({
+  const final = await result.json();
+  expect(final.screens[0][0]).toMatchObject({
     card: 0,
     fpgaVersion: 'FPGA-X1',
     mcuVersion: 'MCU-X1',
   });
-  expect(controller.diagnoseScreen).toHaveBeenLastCalledWith(
-    expect.objectContaining({ previous: undefined }),
-  );
+  expect(final.summary.ports[0].bitErrors[0].change).toBe('baseline');
 });

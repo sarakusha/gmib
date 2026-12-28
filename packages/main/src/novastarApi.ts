@@ -346,15 +346,20 @@ api.post('/serial', (req, res) => {
 });
 
 api.post('/telemetry/start', (req, res) => {
-  const { path, selectors } = req.body;
+  const { path, selectors, progress } = req.body;
   const telemetry = master.telemetry(path);
   if (!telemetry) {
     res.sendStatus(404);
   } else {
     try {
-      void telemetry.start({ selectors: new Set(selectors) }).catch(error => {
-        console.error('NovaStar telemetry failed', error);
-      });
+      void telemetry
+        .start({
+          selectors: new Set(selectors),
+          ...(progress === true && { progress: true }),
+        })
+        .catch(error => {
+          console.error('NovaStar telemetry failed', error);
+        });
       res.end();
     } catch (error) {
       if (!(error instanceof ScreenWriteTargetError)) throw error;

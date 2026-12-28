@@ -3,6 +3,7 @@ import type { TaurusClient } from '@novastar/taurus';
 import type { RunnableEvents } from '/@common/Runnable';
 import Runnable from '/@common/Runnable';
 import type { CabinetInfo, NovastarOptions } from '/@common/helpers';
+import { cabinetAddress } from '/@common/novastarPoll';
 import { NovastarSelector } from '/@common/helpers';
 import { diagnosticCardModels, validModelId } from './diagnosticCardModels';
 
@@ -70,6 +71,8 @@ export const readTaurusReceivingCards = async (
   client: TaurusClient,
   selectors: Set<NovastarSelector>,
   isCanceled: () => boolean = () => false,
+  onProgress?: NovastarOptions['onProgress'],
+  onCard?: (card: CabinetInfo) => void,
 ): Promise<CabinetInfo[]> => {
   if (isCanceled()) return [];
   const topology = await client.connection.requestJson<TaurusTopology>({
@@ -78,6 +81,20 @@ export const readTaurusReceivingCards = async (
     action: 5,
   });
   if (isCanceled()) return [];
+  const regions = topology.receiveCardRegionInfo ?? [];
+  const layout = regions.map(region => ({
+    screen: 0,
+    column: number(region.colIndexInScreen),
+    row: number(region.rowIndexInScreen),
+    left: number(region.X),
+    top: number(region.Y),
+    sender: number(region.senderIndex),
+    port: number(region.portIndex),
+    card: number(region.connectIndex),
+    width: number(region.width),
+    height: number(region.height),
+  }));
+  onProgress?.({ layout });
   const telemetry = await client.connection.requestJson<TaurusMonitorResult>(
     { what: 33, type: 8, action: 5 },
     topology,
@@ -90,23 +107,12 @@ export const readTaurusReceivingCards = async (
     ]),
   );
 
-  const regions = topology.receiveCardRegionInfo ?? [];
   const models = diagnosticCardModels(client, JSON.stringify(regions));
-  const cards: CabinetInfo[] = regions.map(region => {
-    const port = number(region.portIndex);
-    const card = number(region.connectIndex);
+  const cards: CabinetInfo[] = layout.map(region => {
+    const { port, card } = region;
     const monitor = monitorByAddress.get(`${port}:${card}`);
     return {
-      screen: 0,
-      column: number(region.colIndexInScreen),
-      row: number(region.rowIndexInScreen),
-      left: number(region.X),
-      top: number(region.Y),
-      sender: number(region.senderIndex),
-      port,
-      card,
-      width: number(region.width),
-      height: number(region.height),
+      ...region,
       working: number(monitor?.deviceWorkState, 1) === 0,
       temperature: selectors.has(NovastarSelector.Temperature)
         ? validReading(monitor?.temprature)
@@ -121,19 +127,24 @@ export const readTaurusReceivingCards = async (
       remarksVersion: text(monitor?.remarksVersionInfo),
     };
   });
-  if (selectors.has(NovastarSelector.Model)) {
-    const attempted = new Set<string>();
-    for (const info of cards) {
-      if (!info.working) continue;
+  const showModels = selectors.has(NovastarSelector.Model);
+  // Monitoring answers for the whole screen. Show these readings while model probes run.
+  if (showModels) onProgress?.({ layout: cards.map(info => ({ ...info })) });
+  const attempted = new Set<string>();
+  for (const info of cards) {
+    if (isCanceled()) return [];
+    if (showModels && info.working) {
       const key = `${info.port}:${info.card}`;
       if (!models.has(key) && !attempted.has(key)) {
         attempted.add(key);
+        onProgress?.({ current: cabinetAddress(info) });
         const modelId = await readModelId(client, info.port, info.card);
         if (isCanceled()) return [];
         if (validModelId(modelId)) models.set(key, { modelId });
       }
       Object.assign(info, models.get(key));
     }
+    onCard?.(info);
   }
   return cards;
 };
@@ -151,12 +162,13 @@ export default class TaurusTelemetryLoader extends Runnable<
     super();
   }
 
-  protected async runImpl({ selectors }: NovastarOptions): Promise<CabinetInfo[]> {
-    const result = await readTaurusReceivingCards(this.client, selectors, () => this.isCanceled);
-    for (const info of result) {
-      if (this.isCanceled) break;
-      this.emit('cabinet', info);
-    }
-    return this.isCanceled ? [] : result;
+  protected async runImpl({ selectors, onProgress }: NovastarOptions): Promise<CabinetInfo[]> {
+    return readTaurusReceivingCards(
+      this.client,
+      selectors,
+      () => this.isCanceled,
+      onProgress,
+      info => this.emit('cabinet', info),
+    );
   }
 }

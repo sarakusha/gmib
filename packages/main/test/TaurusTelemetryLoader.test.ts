@@ -172,3 +172,31 @@ it('stops before the next Taurus model request and discards a pending reply', as
   expect(version).toHaveBeenCalledTimes(1);
   expect((await loader.run({ selectors }))[0].modelId).toBe(0x4508);
 });
+
+it('publishes the Taurus layout and monitor values before the model replies', async () => {
+  const { client, version } = taurusClient();
+  const loader = new TaurusTelemetryLoader(client);
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  version.mockImplementationOnce(async ({ receiveCardList: [card] }) => {
+    started.resolve();
+    await gate.promise;
+    return { receiveCardList: [{ ...card, modelId: 0x4508 }] };
+  });
+  const updates = vi.fn();
+  const result = vi.fn();
+  loader.on('cabinet', result);
+  const run = loader.run({ selectors, onProgress: updates });
+  await started.promise;
+  expect(updates.mock.calls.map(([value]) => value)).toMatchObject([
+    { layout: [{ card: 0 }, { card: 1 }, { card: 2 }] },
+    { layout: [{ working: true, voltage: 3.3 }, { working: true }, { working: false }] },
+    { current: '0/1/0' },
+  ]);
+  expect(result).not.toHaveBeenCalled();
+  gate.resolve();
+  await run;
+  expect(result).toHaveBeenCalledTimes(3);
+  expect(result.mock.calls[0][0].modelId).toBe(0x4508);
+  expect(updates.mock.calls[1][0].layout[0]).not.toHaveProperty('modelId');
+});

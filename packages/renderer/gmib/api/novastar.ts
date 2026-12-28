@@ -15,6 +15,7 @@ import type {
   TaurusNcpSaveRequest,
   TaurusScrInspection,
 } from '/@common/taurusConfiguration';
+import type { CabinetProgress } from '/@common/novastarPoll';
 import type { CabinetInfo } from '/@common/helpers';
 import { NovastarSelector, reIPv4 } from '/@common/helpers';
 import { supportsFeature } from '/@common/capabilities';
@@ -38,6 +39,7 @@ import {
   addCabinetInfo,
   clearNetworkTelemetry,
   finishNovastarTelemetry,
+  previewNovastarTelemetry,
   startNovastarTelemetry,
 } from '../store/telemetrySlice';
 
@@ -308,7 +310,13 @@ const novastarApi = createApi({
         const { error } = await query({
           url: 'novastar/telemetry/start',
           method: 'POST',
-          body: { path, selectors: allowed },
+          body: {
+            path,
+            selectors: allowed,
+            ...(supportsFeature('novastarTelemetryLayout', version, isRemoteSession) && {
+              progress: true,
+            }),
+          },
         });
         return error ? { error } : { data: undefined };
       },
@@ -553,8 +561,13 @@ export const sse: Middleware = api => {
   });
   evtSource.addEventListener('telemetry', e => {
     try {
-      const [path, action] = (e as CustomEvent<[string, 'started' | 'finished']>).detail;
+      const [path, action, update] = (
+        e as CustomEvent<[string, 'started' | 'finished' | 'progress', CabinetProgress?]>
+      ).detail;
       switch (action) {
+        case 'progress':
+          if (update) dispatch(previewNovastarTelemetry([path, update]));
+          break;
         case 'started':
           dispatch(startNovastarTelemetry(path));
           break;

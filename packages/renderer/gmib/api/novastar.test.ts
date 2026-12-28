@@ -86,6 +86,7 @@ it.each([
     expect(transport.baseQuery.mock.calls[0][0].body).toEqual({
       path,
       selectors: supported ? selectors : [NovastarSelector.Voltage],
+      ...(supported && { progress: true }),
     });
     if (!supported) {
       await expect(
@@ -288,6 +289,23 @@ describe('NovaStar local USB and network master', () => {
     network.onMessage(event('telemetry', remote.path, 'started'));
     const telemetry = () => store.getState().telemetry.novastar.entities;
     expect(telemetry()[remote.path]?.isLoading).toBe(true);
+    const layout = [
+      { card: 0, port: 0 },
+      { card: 1, port: 0 },
+    ];
+    network.onMessage(event('telemetry', remote.path, 'progress', { layout }));
+    network.onMessage(event('telemetry', remote.path, 'progress', { current: '0/0/0' }));
+    expect(telemetry()[remote.path]?.preview).toEqual({ layout, current: '0/0/0' });
+    network.onMessage(event('cabinet', remote.path, { ...layout[0], temperature: 32 }));
+    expect(telemetry()[remote.path]?.preview).toEqual({ layout });
+    network.onMessage(event('telemetry', remote.path, 'finished'));
+    network.onMessage(event('telemetry', remote.path, 'progress', { current: '0/0/1' }));
+    expect(telemetry()[remote.path]).toMatchObject({
+      isLoading: false,
+      preview: { layout },
+      telemetry: [{ card: 0, temperature: 32 }],
+    });
+
     transport.baseQuery.mockResolvedValue(partial());
     network.onMessage(event('add', { path: 'taurus:stale' }));
     localEvents.onMessage(event('novastarSourceChanged'));

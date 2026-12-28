@@ -27,8 +27,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClassicConfigurationDevice } from '/@common/classicConfiguration';
 import { canStartMeasurement } from '/@common/classicEthernet';
 import { classicCardKey } from '/@common/classicReceivingCard';
+import { type CabinetPreview, cabinetAddress as keyOf } from '/@common/novastarPoll';
 import type { CabinetInfo } from '/@common/helpers';
-import type { CabinetTestRequest, ScreenCheckReport } from '/@common/novastarScreenCheck';
+import type {
+  CabinetTestRequest,
+  ScanUpdate,
+  ScreenCheckReport,
+} from '/@common/novastarScreenCheck';
 
 import { useStartClassicEthernetMutation } from '../api/classicConfiguration';
 import {
@@ -115,8 +120,21 @@ function TestIndicator({ label, compact = false }: { label: string; compact?: bo
   );
 }
 
-const keyOf = ({ sender, port, card }: CabinetInfo) =>
-  classicCardKey({ sender, port, receivingCard: card });
+type Preview = CabinetPreview & {
+  results: Map<string, Partial<CabinetInfo>>;
+  cards: Map<string, ScreenCheckReport['cards'][number]>;
+};
+
+function applyScanUpdate(prev: Preview | undefined, update: ScanUpdate): Preview | undefined {
+  if ('layout' in update) return { ...update, results: new Map(), cards: new Map() };
+  if (!prev) return undefined;
+  if ('current' in update) return { ...prev, current: update.current };
+  const { key, fields, ethernet } = update;
+  const results = new Map(prev.results);
+  results.set(key, { ...results.get(key), ...fields });
+  const cards = ethernet ? new Map(prev.cards).set(key, ethernet) : prev.cards;
+  return { ...prev, results, cards, current: undefined };
+}
 
 /** Follow the visible rows, or the grid's fallback order when positions are missing. */
 function gridOrder(items: CabinetInfo[]) {
@@ -149,6 +167,7 @@ export default function NovastarScreenCheckTab({
   const [test] = useTestCabinetMutation();
   const [stop] = useStopCabinetTestMutation();
   const [startMeasurement, { isLoading: resetting }] = useStartClassicEthernetMutation();
+  const [preview, setPreview] = useState<Preview>();
   const [report, setReport] = useState<ScreenCheckReport>();
   const [selected, setSelected] = useState('');
   const [resetSelection, setResetSelection] = useState<Set<string>>();
@@ -172,6 +191,7 @@ export default function NovastarScreenCheckTab({
     return () => {
       mounted.current = false;
       reading.current?.abort();
+      reading.current = undefined;
       // Closing this view aborts the HTTP request. The main process still awaits restoration.
       active.current?.task.abort();
       active.current = undefined;
@@ -208,11 +228,21 @@ export default function NovastarScreenCheckTab({
   const check = useCallback(async () => {
     if (reading.current || active.current) return;
     setError('');
-    const task = scan({ path, connectionId, selectors: [...selectors] });
+    setReport(undefined);
+    setPreview(undefined);
+    const task = scan({
+      path,
+      connectionId,
+      selectors: [...selectors],
+      onProgress: update => {
+        if (reading.current === task) setPreview(prev => applyScanUpdate(prev, update));
+      },
+    });
     reading.current = task;
     try {
       const result = await task.unwrap();
       if (reading.current !== task) return;
+      setPreview(undefined);
       setReport(result);
       if (!result.groupTestAvailable) setWholeScreen(false);
       const next =
@@ -223,6 +253,7 @@ export default function NovastarScreenCheckTab({
     } catch (reason) {
       if (reading.current === task) {
         setReport(undefined);
+        setPreview(undefined);
         setError(errorText(reason, 'Не удалось проверить связь с картами.'));
       }
     } finally {
@@ -338,7 +369,7 @@ export default function NovastarScreenCheckTab({
   );
 
   useEffect(() => {
-    const disabled = testBlocked || (!pinned && card?.status !== 'ok');
+    const disabled = !report || testBlocked || (!pinned && card?.status !== 'ok');
     const choose = (pattern: Pattern) => {
       if (!pinned) void run(selected, pattern);
       else if (pinned !== pattern) {
@@ -359,6 +390,9 @@ export default function NovastarScreenCheckTab({
           cancel={() => {
             reading.current?.abort();
             reading.current = undefined;
+            setPinned(undefined);
+            setWholeScreen(false);
+            setPreview(prev => prev && { ...prev, current: undefined });
             setReport(undefined);
           }}
         />
@@ -457,6 +491,20 @@ export default function NovastarScreenCheckTab({
   ]);
 
   const summary = report?.summary;
+  const screens = useMemo((): [string, CabinetInfo[]][] => {
+    if (!preview) return report?.screens.map((items, index) => [String(index), items]) ?? [];
+    const groups = new Map<string, CabinetInfo[]>();
+    for (const cell of preview.layout) {
+      const id = String(cell.screen);
+      const items = groups.get(id) ?? [];
+      const result = preview.results.get(keyOf(cell));
+      const card = result ? { ...cell, ...result } : { ...cell, pending: true };
+      items.push(card);
+      groups.set(id, items);
+    }
+    return [...groups];
+  }, [preview, report]);
+  const total = useMemo(() => new Set(preview?.layout.map(keyOf)).size, [preview?.layout]);
   const testing = pinned && running;
   return (
     <>
@@ -465,9 +513,10 @@ export default function NovastarScreenCheckTab({
         taurus={false}
         loading={scanning || resetting}
         selectors={selectors}
-        screens={report?.screens.map((items, index) => [String(index), items]) ?? []}
+        screens={screens}
+        progress={preview && { current: preview.current, done: preview.cards.size, total }}
         diagnostics={{
-          disabled: testBlocked || Boolean(running && !pinned),
+          disabled: !!preview || testBlocked || Boolean(running && !pinned),
           onSelect: c => {
             const key = keyOf(c);
             setSelected(key);
@@ -475,9 +524,11 @@ export default function NovastarScreenCheckTab({
             else setWholeScreen(false);
           },
           isSelected: c =>
-            group && !pinned
-              ? c.screen === selectedScreen && cards.get(keyOf(c))?.status === 'ok'
-              : keyOf(c) === selected,
+            preview
+              ? false
+              : group && !pinned
+                ? c.screen === selectedScreen && cards.get(keyOf(c))?.status === 'ok'
+                : keyOf(c) === selected,
           actionLabel: c =>
             testing?.card === keyOf(c)
               ? stopping === 'stop'
@@ -495,7 +546,7 @@ export default function NovastarScreenCheckTab({
           ),
           help: <NovastarScreenCheckHelp groupAvailable={report?.groupTestAvailable !== false} />,
           details: c => {
-            const item = cards.get(keyOf(c));
+            const item = (preview?.cards ?? cards).get(keyOf(c));
             if (!item) return null;
             if (item.status !== 'ok') return statusText[item.status];
             if (testing?.card === keyOf(c)) {

@@ -5,6 +5,7 @@ import type { PayloadAction } from '@reduxjs/toolkit';
 import propertyOf from 'lodash/propertyOf';
 import type React from 'react';
 
+import type { CabinetProgress } from './novastarPoll';
 import type { TaurusScreenConfiguration } from './taurusConfiguration';
 import type { SignedLicense } from './license';
 
@@ -426,7 +427,8 @@ export enum NovastarSelector {
 }
 
 export type NovastarOptions = {
-  // screenIndex: number;
+  onProgress?: (progress: CabinetProgress) => void;
+  progress?: boolean;
   selectors: Set<NovastarSelector>;
 };
 

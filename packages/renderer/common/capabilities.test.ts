@@ -197,6 +197,8 @@ describe('local NovaStar screen diagnostics', () => {
   ] as const)(
     'gates card models independently of local cabinet tests for %s',
     (version, supported) => {
+      expect(supportsFeature('novastarTelemetryLayout', version, true)).toBe(supported);
+      expect(supportsFeature('novastarTelemetryLayout', version, false)).toBe(true);
       expect(supportsFeature('novastarCardModels', version, true)).toBe(supported);
       expect(supportsFeature('novastarCardModels', version, false)).toBe(true);
     },

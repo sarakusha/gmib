@@ -1,9 +1,11 @@
 import express from 'express';
 
+import type { ScanFrame } from '/@common/novastarScreenCheck';
 import { readClassicTopology } from './classicTopology';
 import type { AuthorizationContext } from './auth';
 import master, { ScreenWriteTargetError } from './MasterBrowser';
 import {
+  previewScreen,
   scanScreen,
   StaleScreenCheck,
   supportsScreenCheck,
@@ -50,6 +52,12 @@ api.post('/:action', async (req, res) => {
     return;
   }
 
+  // One response per local scan. A partial stream never grants a scanId for tests.
+  const stream = action === 'scan' && req.headers?.accept === 'application/x-ndjson';
+  const writeFrame = (frame: ScanFrame) => {
+    if (!res.headersSent) res.type('application/x-ndjson');
+    res.write(JSON.stringify(frame) + '\n');
+  };
   const abort = new AbortController();
   const onClose = () => abort.abort();
   res.once('close', onClose);
@@ -61,6 +69,7 @@ api.post('/:action', async (req, res) => {
         if (!supportsScreenCheck(controller, path))
           throw new ScreenWriteTargetError(404, 'Проверка экрана недоступна на этом подключении.');
         if (action === 'scan') {
+          const previewLayout = stream ? previewScreen(controller, writeFrame) : undefined;
           // Share the revision used by the existing confirmed Ethernet reset.
           const { revision } = await readClassicTopology(controller);
           assertCurrent();
@@ -73,13 +82,19 @@ api.post('/:action', async (req, res) => {
             },
             revision,
             Array.isArray(selectors) ? selectors : [],
+            stream ? writeFrame : undefined,
+            previewLayout,
           );
         }
         running.set(path, { connectionId, operationId, abort });
         return testCabinet(controller, req.body, assertCurrent, abort.signal);
       },
     );
-    if (!res.destroyed) res.json(result);
+    if (res.destroyed) return;
+    if (stream && 'scanId' in result) {
+      writeFrame({ report: result });
+      res.end();
+    } else res.json(result);
   } catch (error) {
     if (res.destroyed) return;
     const status =
@@ -90,7 +105,11 @@ api.post('/:action', async (req, res) => {
           : error instanceof RangeError
             ? 400
             : 502;
-    res.status(status).json({ message: error instanceof Error ? error.message : String(error) });
+    const message = error instanceof Error ? error.message : String(error);
+    if (res.headersSent) {
+      writeFrame({ message });
+      res.end();
+    } else res.status(status).json({ message });
   } finally {
     res.off('close', onClose);
     if (running.get(path)?.abort === abort) running.delete(path);

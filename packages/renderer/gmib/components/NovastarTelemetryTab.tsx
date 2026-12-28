@@ -10,6 +10,7 @@ import {
   selectSessionVersion,
 } from '../store/selectors';
 
+import { cabinetAddress } from '/@common/novastarPoll';
 import { supportsFeature } from '/@common/capabilities';
 import { noop, NovastarSelector } from '/@common/helpers';
 import { isRemoteSession, version as remoteVersion } from '/@common/remote';
@@ -54,8 +55,14 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
     (taurus ? taurus.authenticated : screens.length > 0) &&
     supportsFeature('novastarEthernetDiagnostics', version, isRemoteSession);
 
-  const { isLoading, telemetry: cabinets = [] } =
-    useSelector(state => selectNovastarTelemetry(state, path ?? '')) ?? {};
+  const {
+    isLoading,
+    preview: layout,
+    telemetry: cabinets = [],
+  } = useSelector(state => selectNovastarTelemetry(state, path ?? '')) ?? {};
+  const preview = supportsFeature('novastarTelemetryLayout', version, isRemoteSession)
+    ? layout
+    : undefined;
   useEffect(() => {
     if (!active || !ready) return noop;
     setToolbar(
@@ -109,13 +116,19 @@ const NovastarTelemetryTab: React.FC<{ device: Novastar | undefined; selected?: 
     cardProgress,
   ]);
 
-  const grouped = useMemo(
-    () => Object.entries(groupBy(cabinets, cabinet => cabinet.screen)),
-    [cabinets],
-  );
+  const grouped = useMemo(() => {
+    if (!preview) return Object.entries(groupBy(cabinets, cabinet => cabinet.screen));
+    const key = (card: (typeof cabinets)[number]) => card.screen + '/' + cabinetAddress(card);
+    const results = new Map(cabinets.map(card => [key(card), card]));
+    const cells = preview.layout.map(card => results.get(key(card)) ?? { ...card, pending: true });
+    return Object.entries(groupBy(cells, card => card.screen));
+  }, [cabinets, preview]);
   return active ? (
     <NovastarCardTelemetry
       screens={grouped}
+      progress={
+        preview && { current: preview.current, done: cabinets.length, total: preview.layout.length }
+      }
       selectors={selectors}
       loading={isLoading}
       taurus={isTaurus}

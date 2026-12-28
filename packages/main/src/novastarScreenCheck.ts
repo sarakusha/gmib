@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { TestModeEnum } from '@novastar/native/TestMode';
-import type {
-  ScreenConfigurator,
-  ScreenDiagnosticsOptions,
-  ScreenDiagnosticsReport,
+import {
+  analyzeScreenDiagnostics,
+  type ReceivingCardDiagnostic,
+  type ScreenConfigurator,
+  type ScreenDiagnosticsReport,
 } from '@novastar/screen';
 
 import { type CabinetInfo, NovastarSelector } from '/@common/helpers';
@@ -11,9 +12,9 @@ import { classicCardKey, type ClassicCardTarget } from '/@common/classicReceivin
 import type {
   CabinetTestRequest,
   CabinetTestResult,
+  ScanUpdate,
   ScreenCheckCabinet,
   ScreenCheckReport,
-  ScreenCheckSummary,
 } from '/@common/novastarScreenCheck';
 
 import { diagnosticCardModels, rememberCardModel } from './diagnosticCardModels';
@@ -35,17 +36,12 @@ interface CheckController extends Pick<
   | 'ReadReceivingCardFPGARemarks'
   | 'ReadReceivingCardMCURemarks'
   | 'diagnoseReceivingCard'
+  | 'diagnoseScreen'
 > {
   configurationId: string;
   screens: readonly unknown[];
   readStoredTopology(): Promise<void>;
   getScreenCabinets(index: number): ScreenCheckCabinet[];
-  diagnoseScreen(
-    options: ScreenDiagnosticsOptions & {
-      summary: true;
-      previous?: ScreenDiagnosticsReport;
-    },
-  ): Promise<ScreenDiagnosticsReport & { summary?: ScreenCheckSummary }>;
   identifyCabinet(
     target: ClassicCardTarget,
     options: TestOptions & { mode: TestModeEnum.White_Mode },
@@ -60,6 +56,8 @@ export function supportsScreenCheck(
 ): controller is CheckController & { isSerial?: boolean } {
   if (controller.isSerial && !address.startsWith('/')) return false;
   return (
+    'diagnoseReceivingCard' in controller &&
+    typeof controller.diagnoseReceivingCard === 'function' &&
     'getScreenCabinets' in controller &&
     typeof controller.getScreenCabinets === 'function' &&
     'identifyCabinet' in controller &&
@@ -83,10 +81,24 @@ export class StaleScreenCheck extends Error {
   }
 }
 
-// Use the library's routing order and grid coordinates for both display and targeting.
+const positions = (controller: CheckController) =>
+  controller.screens.map((_, index) => controller.getScreenCabinets(index));
+
+const cells = (screens: ScreenCheckCabinet[][]): CabinetInfo[][] =>
+  screens.map((items, screen) => items.map(c => ({ ...c, screen, card: c.receivingCard })));
+
+// Already known positions are safe to display while we verify the current layout.
+// Never use this preview to address a card or enable a write.
+export function previewScreen(controller: CheckController, send: (update: ScanUpdate) => void) {
+  const known = positions(controller);
+  const fingerprint = JSON.stringify(known);
+  if (known.some(items => items.length)) send({ layout: cells(known).flat() });
+  return fingerprint;
+}
+
 function screenLayout(controller: CheckController) {
   const targets = new Map<string, ClassicCardTarget>();
-  const screens = controller.screens.map((_, index) => controller.getScreenCabinets(index));
+  const screens = positions(controller);
   for (const screen of screens) {
     for (const { sender, port, receivingCard } of screen) {
       const target = { sender, port, receivingCard };
@@ -107,53 +119,71 @@ export async function scanScreen(
   assertCurrent: () => void,
   revision: string | undefined,
   selectors: number[],
+  progress?: (update: ScanUpdate) => void,
+  previewLayout?: string,
 ): Promise<ScreenCheckReport> {
   const previous = scans.get(controller);
   scans.delete(controller);
   const { screens, targets, layout } = screenLayout(controller);
   const models = diagnosticCardModels(controller, layout, controller.configurationId);
   const showModels = selectors.includes(NovastarSelector.Model);
-  const probeAllModels = showModels && !models.size;
   if (!targets.size) throw new RangeError('В схеме экрана нет приёмных карт.');
-  const report = await controller.diagnoseScreen({
-    receivingCards: [...targets.values()],
-    ...(probeAllModels && { model: true }),
-    bitErrors: true,
-    summary: true,
-    previous:
-      previous?.connectionId === controller.configurationId && previous.layout === layout
-        ? previous.report
-        : undefined,
+  assertCurrent();
+  const telemetry = cells(screens);
+  if (layout !== previewLayout) progress?.({ layout: cells(screens).flat() });
+
+  // Probe senders once. Splitting the bulk read at card boundaries lets us publish
+  // completed addresses, check cancellation and skip cached model reads individually.
+  const bySender = new Map<number, ReceivingCardDiagnostic[]>();
+  for (const { sender } of targets.values()) {
+    if (!bySender.has(sender)) bySender.set(sender, []);
+  }
+  const headers = await controller.diagnoseScreen({
+    senders: [...bySender.keys()],
+    receivingCards: [],
   });
   assertCurrent();
-  if (!report.summary) throw new Error('Библиотека NovaStar не вернула сводку проверки.');
-  const readings = new Map<string, Pick<CabinetInfo, 'status' | 'modelId' | 'hardwareId'>>();
-  for (const sender of report.senders) {
-    for (const { target, status, model } of sender.receivingCards) {
-      const key = classicCardKey(target);
-      const reading = { status: status.outcome === 'ok' ? status.value : null };
-      readings.set(key, reading);
-      if (!showModels || status.outcome !== 'ok') continue;
-      let identity = models.get(key);
-      if (!identity) {
-        // The bulk API enables the probe for the whole screen. On a partial hit, retry only
-        // missing addresses, keeping the original status and Ethernet counter baseline.
-        const probe = probeAllModels
-          ? model
-          : (await controller.diagnoseReceivingCard(target, { model: true })).model;
-        assertCurrent();
-        identity = rememberCardModel(models, key, probe);
-      }
-      Object.assign(reading, identity);
-    }
+  const readings = new Map<string, Partial<CabinetInfo>>();
+  const cards: ScreenCheckReport['cards'] = [];
+  // Start at the head of each cable, even if a reversed row comes first on screen.
+  const chain = [...targets.values()].sort(
+    (a, b) => a.sender - b.sender || a.port - b.port || a.receivingCard - b.receivingCard,
+  );
+  for (const target of chain) {
+    const key = classicCardKey(target);
+    const cached = showModels ? models.get(key) : undefined;
+    progress?.({ current: key });
+    const diagnostic = await controller.diagnoseReceivingCard(target, {
+      bitErrors: true,
+      model: showModels && !cached,
+    });
+    assertCurrent();
+    bySender.get(target.sender)!.push(diagnostic);
+    const { status, bitErrors, model } = diagnostic;
+    const fields: Partial<CabinetInfo> = {
+      status: status.outcome === 'ok' ? status.value : null,
+    };
+    if (showModels && status.outcome === 'ok')
+      Object.assign(fields, cached ?? rememberCardModel(models, key, model));
+    readings.set(key, fields);
+    const ethernet = { target, status: status.outcome, bitErrors };
+    cards.push(ethernet);
+    progress?.({ key, fields, ethernet });
   }
-  const telemetry: CabinetInfo[][] = screens.map((items, screen) =>
-    items.map(c => ({
-      ...c,
-      screen,
-      card: c.receivingCard,
-      ...readings.get(classicCardKey(c)),
+  for (const [screen, items] of screens.entries()) {
+    items.forEach((c, i) => Object.assign(telemetry[screen][i], readings.get(classicCardKey(c))));
+  }
+  const report: ScreenDiagnosticsReport = {
+    senders: headers.senders.map(sender => ({
+      ...sender,
+      receivingCards: bySender.get(sender.sender) ?? [],
     })),
+  };
+  const summary = analyzeScreenDiagnostics(
+    report,
+    previous?.connectionId === controller.configurationId && previous.layout === layout
+      ? previous.report
+      : undefined,
   );
   // The library iterates firmware remarks in physical chain order, not grid order.
   const fpga = selectors.includes(NovastarSelector.FPGA_Version);
@@ -171,27 +201,31 @@ export async function scanScreen(
         ScanIndex: receivingCard,
       } of controller.GetScreenAllPort(screen, true)) {
         assertCurrent();
-        const item = byAddress.get(classicCardKey({ sender, port, receivingCard }));
+        const key = classicCardKey({ sender, port, receivingCard });
+        const item = byAddress.get(key);
         if (!item) throw new StaleScreenCheck();
-        if (fpga) item.fpgaVersion = (await fpgaVersions.next()).value;
-        if (mcu) item.mcuVersion = (await mcuVersions.next()).value;
+        progress?.({ current: key });
+        const fields: Partial<CabinetInfo> = {};
+        if (fpga) {
+          fields.fpgaVersion = (await fpgaVersions.next()).value;
+          assertCurrent();
+        }
+        if (mcu) {
+          fields.mcuVersion = (await mcuVersions.next()).value;
+          assertCurrent();
+        }
+        Object.assign(item, fields);
+        progress?.({ key, fields });
       }
     }
   }
   assertCurrent();
   const scanId = randomUUID();
   scans.set(controller, { connectionId: controller.configurationId, layout, scanId, report });
-  const cards = report.senders.flatMap(sender =>
-    sender.receivingCards.map(({ target, status, bitErrors }) => ({
-      target,
-      status: status.outcome,
-      bitErrors,
-    })),
-  );
   return {
     scanId,
     revision,
-    summary: report.summary,
+    summary,
     cards,
     screens: telemetry,
     groupTestAvailable: typeof controller.runCabinetGroupTest === 'function',

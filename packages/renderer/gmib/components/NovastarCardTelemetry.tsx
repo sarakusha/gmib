@@ -3,13 +3,16 @@ import { Alert, LinearProgress, Stack, Typography } from '@mui/material';
 import React from 'react';
 
 import { type CabinetInfo, NovastarSelector } from '/@common/helpers';
+import { cabinetAddress } from '/@common/novastarPoll';
 import { describeReceivingCardModel } from '/@common/receivingCardModel';
 
 import { ConfigurationSection } from './ConfigurationSection';
 import NovastarCardGrid from './NovastarCardGrid';
 
+type Cell = CabinetInfo & { pending?: boolean };
 type Props = {
-  screens: [string, CabinetInfo[]][];
+  screens: [string, Cell[]][];
+  progress?: { current?: string; done: number; total: number };
   selectors: Set<NovastarSelector>;
   loading?: boolean;
   failed?: boolean;
@@ -46,7 +49,8 @@ function versions(c: CabinetInfo, selectors: Set<NovastarSelector>) {
   return values;
 }
 
-function classicReadings(c: CabinetInfo): CabinetInfo {
+function classicReadings(c: Cell): Cell {
+  if (c.pending) return c;
   const temperature = c.status?.tempInfoInScanCard;
   const voltage = c.status?.voltageInfoInScanCard;
   return {
@@ -59,6 +63,7 @@ function classicReadings(c: CabinetInfo): CabinetInfo {
 
 export default function NovastarCardTelemetry({
   screens: input,
+  progress,
   selectors,
   loading,
   failed,
@@ -68,12 +73,14 @@ export default function NovastarCardTelemetry({
 }: Props) {
   const screens = taurus
     ? input
-    : input.map(([id, items]): [string, CabinetInfo[]] => [id, items.map(classicReadings)]);
+    : input.map(([id, items]): [string, Cell[]] => [id, items.map(classicReadings)]);
   const cards = screens.flatMap(([, items]) => items);
   const known = cards.length > 0 && cards.every(c => c.working != null);
+  const showModels = selectors.has(NovastarSelector.Model);
+  const readingVersions = diagnostics && progress?.current && progress.done === progress.total;
   const models = new Map<CabinetInfo, ReturnType<typeof describeReceivingCardModel>>();
   const counts = new Map<string, number>();
-  if (selectors.has(NovastarSelector.Model)) {
+  if (showModels) {
     for (const card of cards) {
       if (card.modelId == null || card.working === false) continue;
       const model = describeReceivingCardModel(card.modelId, card.hardwareId);
@@ -85,16 +92,23 @@ export default function NovastarCardTelemetry({
     <ConfigurationSection
       title="Приёмные карты"
       action={
-        diagnostics
-          ? diagnostics.summary
-          : ready &&
-            known &&
-            !loading &&
-            !failed && (
-              <Typography variant="body2">
-                На связи {cards.filter(c => c.working).length} из {cards.length}
-              </Typography>
-            )
+        progress && progress.total > 0 ? (
+          <Typography variant="body2" role="status" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+            {loading ? (readingVersions ? 'Чтение версий' : 'Опрос карт') : 'Опрос прерван'} ·{' '}
+            {progress.done} из {progress.total}
+          </Typography>
+        ) : diagnostics ? (
+          diagnostics.summary
+        ) : (
+          ready &&
+          known &&
+          !loading &&
+          !failed && (
+            <Typography variant="body2">
+              На связи {cards.filter(c => c.working).length} из {cards.length}
+            </Typography>
+          )
+        )
       }
       help={
         diagnostics?.help ?? (cards.length > 0 && <p>После смены параметров повторите опрос.</p>)
@@ -104,7 +118,17 @@ export default function NovastarCardTelemetry({
         <Alert severity="info">Войдите в Taurus на вкладке «Свойства».</Alert>
       ) : (
         <>
-          {loading && <LinearProgress aria-label="Опрос карт" />}
+          {loading && (
+            <LinearProgress
+              aria-label="Опрос карт"
+              {...(progress &&
+                progress.total > 0 &&
+                progress.done < progress.total && {
+                  variant: 'determinate',
+                  value: (progress.done * 100) / progress.total,
+                })}
+            />
+          )}
           {failed && !loading && <Alert severity="error">Не удалось запустить опрос карт.</Alert>}
           {!loading && !failed && !cards.length && (
             <Typography variant="body2" color="text.secondary">
@@ -117,7 +141,7 @@ export default function NovastarCardTelemetry({
               на панели инструментов.
             </Typography>
           )}
-          {counts.size > 0 && (
+          {(counts.size > 0 || (showModels && loading && progress)) && (
             <Stack
               direction="row"
               useFlexGap
@@ -126,6 +150,11 @@ export default function NovastarCardTelemetry({
               <Typography variant="body2" sx={{ color: 'text.secondary' }}>
                 Модели карт
               </Typography>
+              {!counts.size && (
+                <Typography variant="body2" color="text.secondary">
+                  —
+                </Typography>
+              )}
               {Array.from(counts, ([name, count]) => (
                 <Typography key={name} variant="body2">
                   <strong style={{ fontWeight: 500 }}>{name}</strong> × {count}
@@ -140,6 +169,8 @@ export default function NovastarCardTelemetry({
               )}
               <NovastarCardGrid
                 cards={items}
+                current={progress?.current}
+                pending={card => !!card.pending && card.working == null}
                 model={card => models.get(card)}
                 onSelect={diagnostics?.onSelect}
                 isSelected={diagnostics?.isSelected}
@@ -147,6 +178,17 @@ export default function NovastarCardTelemetry({
                 disabled={diagnostics?.disabled}
               >
                 {card => {
+                  const active = progress?.current === cabinetAddress(card);
+                  if (card.pending && card.working == null)
+                    return (
+                      <Typography
+                        component="span"
+                        variant="body2"
+                        color={active ? 'primary' : 'text.secondary'}
+                      >
+                        {active ? 'Опрос…' : loading ? 'Ожидание' : 'Не опрошена'}
+                      </Typography>
+                    );
                   const values = readings(card, selectors);
                   const firmware = versions(card, selectors);
                   return (

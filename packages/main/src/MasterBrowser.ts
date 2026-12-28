@@ -11,6 +11,7 @@ import {
 } from '/@common/novastar';
 import { formatNcpCardModel, formatReceivingCardModel } from '/@common/receivingCardModel';
 import { asyncSerial, delay, notEmpty, reIPv4 } from '/@common/helpers';
+import type { CabinetProgress } from '/@common/novastarPoll';
 import type { CabinetInfo, NovastarTelemetry } from '/@common/helpers';
 import type { ClassicTopologyState } from '/@common/classicTopology';
 import { invalidateCalibration } from './cardCalibration';
@@ -107,7 +108,11 @@ interface MasterBrowserEvents {
   change: (path: string, update: Partial<Novastar>) => void;
   screen: <K extends keyof Screen>(screenId: ScreenId, key: K, value: Screen[K]) => void;
   illuminance: (address: string, value: number) => void;
-  telemetry: (address: string, action: 'started' | 'finished') => void;
+  telemetry: (
+    address: string,
+    action: 'started' | 'finished' | 'progress',
+    update?: CabinetProgress,
+  ) => void;
   cabinet: (address: string, info: CabinetInfo) => void;
   open: () => void;
   close: () => void;
@@ -324,15 +329,22 @@ class MasterBrowser extends TypedEmitter<MasterBrowserEvents> {
           assertTaurusIdle(taurusControl);
           taurusControl.telemetryBusy = true;
         }
+        const current = () =>
+          controller
+            ? this.novastarControls.get(address) === controller
+            : this.taurusControls.get(address)?.client === taurusClient;
         const cabinetHandler = (info: CabinetInfo): void => {
-          if (controller && this.novastarControls.get(address) !== controller) return;
-          if (taurusControl && this.taurusControls.get(address)?.client !== taurusClient) return;
-          this.emit('cabinet', address, info);
+          if (current()) this.emit('cabinet', address, info);
         };
+        const onProgress = options.progress
+          ? (update: CabinetProgress) => {
+              if (current()) this.emit('telemetry', address, 'progress', update);
+            }
+          : undefined;
         loader.on('cabinet', cabinetHandler);
         this.emit('change', address, { isBusy: true });
         this.emit('telemetry', address, 'started');
-        return loader.run(options).finally(() => {
+        return loader.run({ selectors: options.selectors, onProgress }).finally(() => {
           loader.off('cabinet', cabinetHandler);
           if (controller) {
             controller.telemetryBusy = false;
