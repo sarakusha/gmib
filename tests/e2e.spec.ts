@@ -70,7 +70,5 @@ test('Preload versions', async () => {
 test('Inactive runtime recovery', async () => {
   const licenseState = await mainPage.evaluate(() => globalThis.getLicenseState());
   expect(licenseState?.status).toBe('unlicensed');
-  await expect(mainPage.getByRole('heading', { name: 'Активация' }).isVisible()).resolves.toBe(
-    true,
-  );
+  await mainPage.getByRole('heading', { name: 'Активация' }).waitFor({ state: 'visible' });
 });
